@@ -20,6 +20,7 @@
 
 #import "krw_hosted_window.h"
 #import "cyanide_minimal.h"
+#import "krw_hosted_diag.h"
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -41,15 +42,38 @@
 
 @end
 
+// Variant 1: also override _isSecure/_shouldCreateContextAsSecure exactly like
+// TrollSpeed's HUDMainWindow / SkydiveiOS's SystemWindow (requires
+// com.apple.QuartzCore.secure-mode to actually create a secure context).
+@interface KRWHostedSecureTestWindow : KRWHostedTestWindow
+@end
+
+@implementation KRWHostedSecureTestWindow
+- (BOOL)_isSecure { return YES; }
+- (BOOL)_shouldCreateContextAsSecure { return YES; }
+@end
+
 static KRWHostedTestWindow *gHostedWindow = nil;
 static UIWindow *gPreviousKeyWindow = nil;
 static UIViewController *gRootController = nil;
 static UILabel *gTickLabel = nil;
 static UILabel *gStatusLabel = nil;
+static UIView *gFrameIndicator = nil;
 static NSTimer *gTickTimer = nil;
 static unsigned int gContextId = 0;
 static unsigned long gTickCount = 0;
 static BOOL gVisible = NO;
+static NSUInteger gVariant = 0;
+static CFTimeInterval gLastTickTime = 0;
+
+void KRWHostedWindowSetVariant(NSUInteger variant) {
+    gVariant = (variant == 0) ? 0 : 1;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] local window variant=%lu (%s)",
+        (unsigned long)gVariant,
+        gVariant ? "secure_overrides=_isSecure/_shouldCreateContextAsSecure=YES" :
+                   "normal_override=_isWindowServerHostingManaged=NO_only"]);
+}
 
 static long KRWHostedAppState(void) {
     return (long)[UIApplication sharedApplication].applicationState;
@@ -78,6 +102,54 @@ static unsigned int KRWHostedReadContextId(UIWindow *window) {
     return fn(window, ctxSel);
 }
 
+static long KRWHostedCallBoolSelector(id obj, const char *selName) {
+    if (!obj || !selName) return -1;
+    SEL sel = NSSelectorFromString([NSString stringWithUTF8String:selName]);
+    if (![obj respondsToSelector:sel]) return -1;
+    IMP imp = [obj methodForSelector:sel];
+    if (!imp) return -1;
+    BOOL (*fn)(id, SEL) = (BOOL (*)(id, SEL))imp;
+    return fn(obj, sel) ? 1 : 0;
+}
+
+static NSString *KRWHostedDescribePrivateObject(id obj, const char *selName) {
+    if (!obj || !selName) return @"n/a";
+    SEL sel = NSSelectorFromString([NSString stringWithUTF8String:selName]);
+    if (![obj respondsToSelector:sel]) return @"absent";
+    IMP imp = [obj methodForSelector:sel];
+    if (!imp) return @"no-imp";
+    id (*fn)(id, SEL) = (id (*)(id, SEL))imp;
+    id result = nil;
+    @try {
+        result = fn(obj, sel);
+    } @catch (NSException *exception) {
+        return [NSString stringWithFormat:@"exception:%@", exception.name];
+    }
+    if (!result) return @"nil";
+    NSString *desc = nil;
+    @try {
+        desc = [result description];
+    } @catch (NSException *exception) {
+        desc = nil;
+    }
+    if (!desc.length) return [NSString stringWithFormat:@"<%@>", NSStringFromClass([result class])];
+    if (desc.length > 240) desc = [[desc substringToIndex:240] stringByAppendingString:@"…"];
+    return desc;
+}
+
+static NSString *KRWHostedPrivateOverridesSummary(UIWindow *window) {
+    return [NSString stringWithFormat:
+        @"_isSystemWindow=%ld _isWindowServerHostingManaged=%ld _ignoresHitTest=%ld _isSecure=%ld _shouldCreateContextAsSecure=%ld _hasContext=%ld _hostingHandle=%@ layer=%@",
+        KRWHostedCallBoolSelector(window, "_isSystemWindow"),
+        KRWHostedCallBoolSelector(window, "_isWindowServerHostingManaged"),
+        KRWHostedCallBoolSelector(window, "_ignoresHitTest"),
+        KRWHostedCallBoolSelector(window, "_isSecure"),
+        KRWHostedCallBoolSelector(window, "_shouldCreateContextAsSecure"),
+        KRWHostedCallBoolSelector(window, "_hasContext"),
+        KRWHostedDescribePrivateObject(window, "_hostingHandle"),
+        [window.layer description]];
+}
+
 unsigned int KRWHostedWindowShow(void) {
     if (![NSThread isMainThread]) {
         KRECyanideMinimalLogLine(@"[hosted] local show REFUSED: not on main thread");
@@ -96,9 +168,11 @@ unsigned int KRWHostedWindowShow(void) {
     gRootController = nil;
     gTickLabel = nil;
     gStatusLabel = nil;
+    gFrameIndicator = nil;
     gContextId = 0;
     gTickCount = 0;
     gVisible = NO;
+    gLastTickTime = 0;
 
     UIApplication *app = [UIApplication sharedApplication];
     NSSet<UIScene *> *scenes = app.connectedScenes;
@@ -124,6 +198,8 @@ unsigned int KRWHostedWindowShow(void) {
         return 0;
     }
 
+    (void)KRWHostedEntitlementSummary();
+
     UIWindow *previousKey = nil;
     for (UIWindow *w in scene.windows) {
         if (w.isKeyWindow) {
@@ -143,11 +219,17 @@ unsigned int KRWHostedWindowShow(void) {
         bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height,
         previousKey ? NSStringFromClass(previousKey.class) : @"nil"]);
 
-    KRWHostedTestWindow *window = [[KRWHostedTestWindow alloc] initWithWindowScene:scene];
+    KRWHostedTestWindow *window = (gVariant == 0) ?
+        [[KRWHostedTestWindow alloc] initWithWindowScene:scene] :
+        [[KRWHostedSecureTestWindow alloc] initWithWindowScene:scene];
     window.frame = bounds;
     window.windowLevel = 10000010.0;
     window.backgroundColor = [UIColor clearColor];
     window.opaque = NO;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] local step2b variant=%lu window=%@ before_order: %@",
+        (unsigned long)gVariant, NSStringFromClass(window.class),
+        KRWHostedPrivateOverridesSummary(window)]);
 
     UIViewController *root = [[UIViewController alloc] init];
     root.view.backgroundColor = [UIColor clearColor];
@@ -186,7 +268,15 @@ unsigned int KRWHostedWindowShow(void) {
     gStatusLabel.text = @"ctx pending\nSpringBoard: —";
     [panel addSubview:gStatusLabel];
 
+    // 10x10 color strip toggled every tick, so a background renderer can be
+    // visually distinguished from a frozen frame (together with the counter).
+    gFrameIndicator = [[UIView alloc] initWithFrame:CGRectMake(panelSize - 22.0, 8.0, 14.0, 14.0)];
+    gFrameIndicator.backgroundColor = [UIColor colorWithRed:1.0 green:0.9 blue:0.1 alpha:1.0];
+    gFrameIndicator.userInteractionEnabled = NO;
+    [panel addSubview:gFrameIndicator];
+
     gHostedWindow = window;
+    unsigned int ctxBeforeOrder = KRWHostedReadContextId(window);
     [window setHidden:NO];
     [window makeKeyAndVisible];
 
@@ -200,14 +290,17 @@ unsigned int KRWHostedWindowShow(void) {
     gContextId = ctx;
 
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[hosted] local step3 window=%@ frame=@(%.0f,%.0f %.0fx%.0f) window_level=%.1f hidden=%d key=%d responds_contextId=%d _contextId=0x%08x panel=@(%.0f,%.0f %.0fx%.0f) panel_color=bright_green",
+        @"[hosted] local step3 window=%@ frame=@(%.0f,%.0f %.0fx%.0f) window_level=%.1f hidden=%d key=%d responds_contextId=%d _contextId_before_order=0x%08x _contextId=0x%08x panel=@(%.0f,%.0f %.0fx%.0f) panel_color=bright_green",
         NSStringFromClass(window.class),
         window.frame.origin.x, window.frame.origin.y,
         window.frame.size.width, window.frame.size.height,
         window.windowLevel, window.hidden ? 1 : 0, window.isKeyWindow ? 1 : 0,
-        respondsCtx, ctx,
+        respondsCtx, ctxBeforeOrder, ctx,
         panelFrame.origin.x, panelFrame.origin.y,
         panelFrame.size.width, panelFrame.size.height]);
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] local step3c after_order: %@",
+        KRWHostedPrivateOverridesSummary(window)]);
 
     if (ctx == 0) {
         KRECyanideMinimalLogLine(@"[hosted] local WARNING: _contextId returned 0 (class window still shown; scheduling a 0.25 s retry log)");
@@ -234,14 +327,27 @@ unsigned int KRWHostedWindowShow(void) {
         (void)timer;
         if (!gHostedWindow) return;
         gTickCount++;
+        CFTimeInterval now = CACurrentMediaTime();
+        CFTimeInterval delta = gLastTickTime > 0 ? (now - gLastTickTime) : 0.0;
+        gLastTickTime = now;
+        // Explicit CoreAnimation transaction + flush, so the layer update is
+        // committed even without waiting for a UIKit run-loop commit.
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         gTickLabel.text = [NSString stringWithFormat:@"KRW HOSTED #%lu",
                            gTickCount];
+        gFrameIndicator.backgroundColor = (gTickCount % 2 == 0) ?
+            [UIColor colorWithRed:1.0 green:0.9 blue:0.1 alpha:1.0] :
+            [UIColor colorWithRed:0.1 green:0.2 blue:1.0 alpha:1.0];
+        [CATransaction commit];
+        [CATransaction flush];
         long appState = KRWHostedAppState();
         KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[hosted] tick #%lu app_state=%ld(%@) window_hidden=%d ctx=0x%08x bg_time_remaining=%.1f",
+            @"[hosted] tick #%lu app_state=%ld(%@) window_hidden=%d ctx=0x%08x bg_time_remaining=%.1f dt_ms=%.1f ca_flush=1 indicator=%s",
             gTickCount, appState, KRWHostedAppStateName(appState),
             gHostedWindow.hidden ? 1 : 0, gContextId,
-            KRWHostedBackgroundTimeRemaining()]);
+            KRWHostedBackgroundTimeRemaining(), delta * 1000.0,
+            (gTickCount % 2 == 0) ? "yellow" : "blue"]);
     }];
     [[NSRunLoop mainRunLoop] addTimer:gTickTimer forMode:NSRunLoopCommonModes];
     gVisible = YES;
@@ -321,8 +427,9 @@ unsigned long KRWHostedWindowTickCount(void) {
 NSString *KRWHostedWindowSummary(void) {
     if (!gHostedWindow) return @"no local window";
     return [NSString stringWithFormat:
-        @"visible=%d hidden=%d ctx=0x%08x ticks=%lu level=%.1f app_state=%ld(%@)",
+        @"visible=%d hidden=%d ctx=0x%08x ticks=%lu level=%.1f variant=%lu app_state=%ld(%@)",
         gVisible ? 1 : 0, gHostedWindow.hidden ? 1 : 0, gContextId,
         gTickCount, gHostedWindow.windowLevel,
+        (unsigned long)gVariant,
         KRWHostedAppState(), KRWHostedAppStateName(KRWHostedAppState())];
 }

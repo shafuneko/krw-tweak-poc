@@ -28,6 +28,13 @@ FOUNDATION_EXPORT void KRWHostedWindowHide(void);
 // Updates the small status text inside the green panel (thread-safe).
 FOUNDATION_EXPORT void KRWHostedWindowSetStatus(NSString *status);
 
+// Window class variant: 0 = KRWHostedTestWindow (TrollSpeed
+// _isWindowServerHostingManaged NO + passthrough, no secure overrides),
+// 1 = KRWHostedSecureTestWindow (also _isSecure YES and
+// _shouldCreateContextAsSecure YES, exactly like TrollSpeed/SkydiveiOS; this
+// needs com.apple.QuartzCore.secure-mode to succeed).
+FOUNDATION_EXPORT void KRWHostedWindowSetVariant(NSUInteger variant);
+
 FOUNDATION_EXPORT BOOL KRWHostedWindowIsVisible(void);
 FOUNDATION_EXPORT unsigned int KRWHostedWindowContextId(void);
 FOUNDATION_EXPORT unsigned long KRWHostedWindowTickCount(void);

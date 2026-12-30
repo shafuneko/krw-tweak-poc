@@ -48,6 +48,7 @@
 #import "../vendor/cyanide/Cyanide/tweaks/remote_objc.h"
 
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <dispatch/dispatch.h>
 #import <dlfcn.h>
 #import <errno.h>
@@ -71,6 +72,7 @@ typedef NS_ENUM(NSInteger, KRECyanideOneShotStep) {
     KRECyanideOneShotStepBatch2c2f,
     KRECyanideOneShotStepInjectTweak,
     KRECyanideOneShotStepHostedWindow,
+    KRECyanideOneShotStepSpringBoardWindow,
 };
 
 // SpringBoard-side state kept for the Hosted Window Test (keep-session mode):
@@ -79,7 +81,24 @@ typedef NS_ENUM(NSInteger, KRECyanideOneShotStep) {
 // still open. Only touched from the single work-queue session thread.
 static uint64_t gKRWHostedCtrl = 0;
 static unsigned int gKRWHostedContextId = 0;
+static unsigned int gKRWHostedContextId2 = 0;
 static int gKRWHostedCtrlPID = 0;
+
+// SpringBoard-owned test windows created by Test A (kept alive in SpringBoard
+// until Stop/cleanup hides and releases them on SpringBoard's main thread).
+static uint64_t gKRWSBTestWindow1 = 0;
+static uint64_t gKRWSBTestWindow2 = 0;
+
+// Test A result cache copied into the one-shot result dictionary.
+static BOOL gKRWSBReg1OK = NO, gKRWSBReg2OK = NO;
+static unsigned int gKRWSBContext1 = 0, gKRWSBContext2 = 0;
+static long gKRWSBInfo1ClientCount = -1, gKRWSBInfo2ClientCount = -1;
+static BOOL gKRWSBInfo1ClientHas = NO, gKRWSBInfo2ClientHas = NO;
+static BOOL gKRWSBInfo1ServerHas = NO, gKRWSBInfo2ServerHas = NO;
+static long gKRWSBInfo1SceneCount = -1, gKRWSBInfo2SceneCount = -1;
+static BOOL gKRWSBInfo1SceneActive = NO, gKRWSBInfo2SceneActive = NO;
+static BOOL gKRWSBInfo1SceneValid = NO, gKRWSBInfo2SceneValid = NO;
+static uint64_t gKRWSBInfo1ScenePtr = 0, gKRWSBInfo2ScenePtr = 0;
 
 static NSString *KRECyanideHex(uint64_t value) {
     return [NSString stringWithFormat:@"0x%016llx", value];
@@ -180,6 +199,7 @@ static NSString *KRECyanideStepName(KRECyanideOneShotStep step) {
         case KRECyanideOneShotStepBatch2c2f: return @"batch-2c-2f";
         case KRECyanideOneShotStepInjectTweak: return @"inject-tweak-all-variants";
         case KRECyanideOneShotStepHostedWindow: return @"hosted-window-register";
+        case KRECyanideOneShotStepSpringBoardWindow: return @"springboard-window-test-A";
     }
     return @"unknown";
 }
@@ -607,6 +627,18 @@ typedef struct {
     BOOL sigFromFallback;
     uint64_t numberOfArguments;
     uint64_t methodReturnLength;
+    // post-invoke client/server verification
+    uint64_t clientConnection;
+    long clientDictCount;
+    BOOL clientHasContext;
+    uint64_t serverPtr;
+    long serverActiveConnections;
+    long serverConnectionMapCount;
+    long serverSceneCount;
+    BOOL serverHasContext;
+    uint64_t scenePtr;
+    BOOL sceneActive;
+    BOOL sceneValid;
 } KRECyanideHostedOpInfo;
 
 // Looks up a class in SpringBoard: r_class (objc_getClass via do_remote_call),
@@ -668,91 +700,385 @@ static BOOL KRECyanideHostedLookupClass(const char *clsName, uint64_t *outCls) {
     return NO;
 }
 
-// Calls
-//   SBSAccessibilityWindowHostingController
-//     -registerWindowWithContextID:(unsigned int)ctx atLevel:(double)level
-// inside SpringBoard through Cyanide's unmodified remote_objc bridge:
-//   ctrlCls = r_class("SBSAccessibilityWindowHostingController")
-//   ctrl = [[ctrlCls alloc] init]               (kept alive in SpringBoard)
-//   sig = [ctrl methodSignatureForSelector:sel] (fallback "v@:Id")
-//   inv = [NSInvocation invocationWithMethodSignature:sig] (retained)
-//   malloc/calloc two 16-byte buffers in SpringBoard, remote_write the
-//   zero-extended uint32 context id and the double bit pattern, read them back
-//   setTarget:/setSelector:/setArgument:atIndex: 2 and 3
-//   invoke on SpringBoard's main thread via r_msg2_main(inv, "invoke")
-//   (fallback r_msg2(inv, "invoke") off-main if main dispatch fails)
-// The double argument cannot go through r_msg2's x-register arguments, hence
-// NSInvocation + setArgument: pointers exactly like TrollSpeed does locally.
-static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
-                                          KRECyanideHostedOpInfo *info,
-                                          BOOL *okOut,
-                                          NSString **detailOut) {
-    const double level = 10000010.0;
-    uint64_t ctrlCls = 0, ctrl = 0, sel = 0, sig = 0, sigRetainedValue = 0;
-    uint64_t invCls = 0, inv = 0, invRetainedValue = 0;
+// Reads a remote C string (falls back to 64-byte remote_read chunks).
+static BOOL KRECyanideRemoteReadCString(uint64_t addr, char *out, size_t maxLen) {
+    if (!addr || !out || maxLen == 0) return NO;
+    memset(out, 0, maxLen);
+    if (remote_read_string(addr, out, maxLen - 1)) {
+        out[maxLen - 1] = '\0';
+        return out[0] != '\0';
+    }
+    size_t chunk = 0;
+    while (chunk + 1 < maxLen) {
+        size_t step = maxLen - 1 - chunk;
+        if (step > 64) step = 64;
+        if (!remote_read(addr + chunk, out + chunk, step)) break;
+        out[chunk + step] = '\0';
+        if (strlen(out) < chunk + step) break;
+        chunk += step;
+    }
+    return out[0] != '\0';
+}
+
+// Compares a remote C string with a local expected string using the remote
+// strcmp (avoids remote_read of dyld-shared-cache strings, which the older
+// shmem mapping could not read; remote_objc's r_msg_main_raw does the same
+// for methodReturnType).
+static BOOL KRECyanideRemoteCStringEquals(uint64_t ptr, const char *expected) {
+    if (!ptr || !expected) return NO;
+    uint64_t expBuf = r_alloc_str(expected);
+    if (!expBuf) return NO;
+    uint64_t ret = r_dlsym_call(R_TIMEOUT, "strcmp", ptr, expBuf,
+                                0, 0, 0, 0, 0, 0);
+    BOOL ok = (r_last_call_ok() ? YES : NO);
+    r_free(expBuf);
+    return ok && ret == 0;
+}
+
+static NSString *KRECyanideRemoteTypeName(uint64_t ptr,
+                                          const char *const *candidates,
+                                          size_t count) {
+    if (!ptr) return @"nil";
+    for (size_t i = 0; i < count; i++) {
+        if (KRECyanideRemoteCStringEquals(ptr, candidates[i])) {
+            return [NSString stringWithUTF8String:candidates[i]];
+        }
+    }
+    return @"?(unmatched)";
+}
+
+static NSString *KRECyanideRemoteObjectDescription(uint64_t obj, NSUInteger maxLen) {
+    if (!r_is_objc_ptr(obj)) return @"nil";
+    if (!r_responds(obj, "description")) return @"no-description";
+    uint64_t desc = r_msg2(obj, "description", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(desc) || !(r_last_call_ok() ? YES : NO)) {
+        return @"description-failed";
+    }
+    char buf[1024];
+    if (!r_read_nsstring(desc, buf, sizeof(buf))) {
+        return [NSString stringWithFormat:@"desc@0x%llx",
+                (unsigned long long)desc];
+    }
+    NSString *s = [NSString stringWithUTF8String:buf] ?: @"(non-UTF8)";
+    if (s.length > maxLen) {
+        s = [[s substringToIndex:maxLen] stringByAppendingString:@"…"];
+    }
+    return s;
+}
+
+static long KRECyanideRemoteCount(uint64_t obj, BOOL *okOut) {
+    if (okOut) *okOut = NO;
+    if (!r_is_objc_ptr(obj) || !r_responds(obj, "count")) return -1;
+    uint64_t c = r_msg2(obj, "count", 0, 0, 0, 0);
+    BOOL ok = (r_last_call_ok() ? YES : NO);
+    if (okOut) *okOut = ok;
+    if (!ok) return -2;
+    return (long)(c & 0xffffffffULL);
+}
+
+// Enumerates ivar names of a remote object/class via class_copyIvarList.
+static NSArray<NSString *> *KRECyanideRemoteIvarNames(uint64_t objOrClass,
+                                                       BOOL isClass,
+                                                       BOOL *okOut) {
+    if (okOut) *okOut = NO;
+    if (!r_is_objc_ptr(objOrClass)) return nil;
+    uint64_t cls = objOrClass;
+    if (!isClass) {
+        cls = r_dlsym_call(R_TIMEOUT, "object_getClass", objOrClass,
+                           0, 0, 0, 0, 0, 0, 0);
+        if (!(r_last_call_ok() ? YES : NO) || !r_is_objc_ptr(cls)) return nil;
+    }
+    uint64_t countPtr = r_dlsym_call(R_TIMEOUT, "calloc", 1, 8,
+                                     0, 0, 0, 0, 0, 0);
+    if (!countPtr || !(r_last_call_ok() ? YES : NO)) return nil;
+    uint32_t zero = 0;
+    remote_write(countPtr, &zero, sizeof(zero));
+    uint64_t array = r_dlsym_call(R_TIMEOUT, "class_copyIvarList", cls,
+                                  countPtr, 0, 0, 0, 0, 0, 0);
+    BOOL arrayOK = (array != 0) && (r_last_call_ok() ? YES : NO);
+    uint32_t count = 0;
+    remote_read(countPtr, &count, sizeof(count));
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    if (arrayOK) {
+        if (count > 128) count = 128;
+        for (uint32_t i = 0; i < count; i++) {
+            uint64_t ivar = 0;
+            if (!remote_read(array + (uint64_t)i * 8, &ivar, sizeof(ivar)) || !ivar) {
+                continue;
+            }
+            uint64_t namePtr = r_dlsym_call(R_TIMEOUT, "ivar_getName", ivar,
+                                            0, 0, 0, 0, 0, 0, 0);
+            if (!(r_last_call_ok() ? YES : NO) || !namePtr) continue;
+            char buf[160];
+            if (KRECyanideRemoteReadCString(namePtr, buf, sizeof(buf))) {
+                NSString *name = [NSString stringWithUTF8String:buf];
+                if (name.length) [names addObject:name];
+            }
+        }
+    }
+    if (array) {
+        (void)r_dlsym_call(R_TIMEOUT, "free", array, 0, 0, 0, 0, 0, 0, 0);
+    }
+    (void)r_dlsym_call(R_TIMEOUT, "free", countPtr, 0, 0, 0, 0, 0, 0, 0);
+    if (okOut) *okOut = arrayOK ? YES : NO;
+    return [names copy];
+}
+
+// Reads an object ivar by exact name, falling back to the first ivar whose
+// name contains `substring` when the exact name is absent (iOS 27 rename
+// resilience), then falls back to the exact name directly if enumeration
+// failed. Logs nothing; callers log the picked name / all names.
+static uint64_t KRECyanideRemoteObjectIvar(uint64_t obj,
+                                            const char *exactName,
+                                            const char *substring,
+                                            NSString **nameOut,
+                                            NSString **allNamesOut) {
+    if (nameOut) *nameOut = @"";
+    if (allNamesOut) *allNamesOut = @"";
+    if (!r_is_objc_ptr(obj)) return 0;
+    BOOL namesOK = NO;
+    NSArray<NSString *> *names = KRECyanideRemoteIvarNames(obj, NO, &namesOK);
+    if (allNamesOut) {
+        *allNamesOut = names.count ? [names componentsJoinedByString:@", "] : @"?";
+    }
+    NSString *pick = nil;
+    if (namesOK) {
+        if (exactName) {
+            for (NSString *n in names) {
+                if (strcmp(n.UTF8String, exactName) == 0) { pick = n; break; }
+            }
+        }
+        if (!pick && substring) {
+            for (NSString *n in names) {
+                if (strstr(n.UTF8String, substring)) { pick = n; break; }
+            }
+        }
+    }
+    if (!pick && exactName) pick = [NSString stringWithUTF8String:exactName];
+    if (nameOut) *nameOut = pick ?: @"";
+    if (!pick) return 0;
+    return r_ivar_value(obj, pick.UTF8String);
+}
+
+static void KRECyanideInspectHostingClient(uint64_t ctrl,
+                                            unsigned int contextId,
+                                            KRECyanideHostedOpInfo *info,
+                                            NSMutableString *summary) {
+    if (!r_is_objc_ptr(ctrl)) return;
+    NSString *connName = nil;
+    NSString *allNames = nil;
+    uint64_t conn = KRECyanideRemoteObjectIvar(ctrl, "_connection", "connection",
+                                               &connName, &allNames);
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] verify client ctrl=0x%llx ivars=[%@] conn_ivar=%@ _connection=0x%llx conn_desc=%@",
+        (unsigned long long)ctrl, allNames,
+        connName.length ? connName : @"?",
+        (unsigned long long)conn,
+        conn ? KRECyanideRemoteObjectDescription(conn, 160) : @"nil"]);
+
+    NSString *dictName = nil;
+    NSString *ignoredNames = nil;
+    uint64_t dict = KRECyanideRemoteObjectIvar(ctrl,
+        "_registeredWindowContextIDsToLevel", "registered",
+        &dictName, &ignoredNames);
+    long count = -1;
+    BOOL countOK = NO;
+    BOOL hasCtx = NO;
+    NSString *dictDesc = @"nil";
+    if (r_is_objc_ptr(dict)) {
+        count = KRECyanideRemoteCount(dict, &countOK);
+        uint64_t nsNumCls = r_class("NSNumber");
+        uint64_t key = nsNumCls ?
+            r_msg2(nsNumCls, "numberWithUnsignedInt:", contextId, 0, 0, 0, 0) : 0;
+        BOOL keyOK = (key != 0) && (r_last_call_ok() ? YES : NO);
+        if (keyOK) {
+            uint64_t val = r_msg2(dict, "objectForKey:", key, 0, 0, 0, 0);
+            hasCtx = (val != 0) && (r_last_call_ok() ? YES : NO);
+            if (val) {
+                KRECyanideMinimalLogLine([NSString stringWithFormat:
+                    @"[hosted] verify client dict[0x%08x]=0x%llx desc=%@",
+                    contextId, (unsigned long long)val,
+                    KRECyanideRemoteObjectDescription(val, 120)]);
+            }
+        }
+        dictDesc = KRECyanideRemoteObjectDescription(dict, 360);
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] verify client dict_ivar=%@ dict=0x%llx count=%ld count_ok=%d has_ctx_0x%08x=%d desc=%@",
+        dictName.length ? dictName : @"?", (unsigned long long)dict, count,
+        countOK ? 1 : 0, contextId, hasCtx ? 1 : 0, dictDesc]);
+    if (info) {
+        info->clientConnection = conn;
+        info->clientDictCount = count;
+        info->clientHasContext = hasCtx;
+    }
+    if (summary) {
+        [summary appendFormat:
+            @"client_conn=0x%llx client_dict_count=%ld client_has_ctx=%d",
+            (unsigned long long)conn, count, hasCtx ? 1 : 0];
+    }
+}
+
+static void KRECyanideInspectSpringBoardServer(unsigned int contextId,
+                                                KRECyanideHostedOpInfo *info,
+                                                NSMutableString *summary) {
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls) ?
+        r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    BOOL appMainOK = (r_last_main_ok() ? YES : NO);
+    if (!r_is_objc_ptr(app) && r_is_objc_ptr(appCls)) {
+        app = r_msg2(appCls, "sharedApplication", 0, 0, 0, 0);
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] verify server lookup UIApplication=0x%llx app=0x%llx app_main_ok=%d",
+        (unsigned long long)appCls, (unsigned long long)app,
+        appMainOK ? 1 : 0]);
+    if (!r_is_objc_ptr(app)) return;
+
+    NSString *allNames = nil;
+    NSString *serverName = nil;
+    uint64_t server = KRECyanideRemoteObjectIvar(app,
+        "_accessibilityWindowHostingController", "ccessibilityWindowHosting",
+        &serverName, &allNames);
+    if (!server) {
+        server = KRECyanideRemoteObjectIvar(app,
+            "_accessibilityWindowHostingController", "Hosting",
+            &serverName, &allNames);
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] verify server app=0x%llx ivars=[%@] server_ivar=%@ server=0x%llx",
+        (unsigned long long)app, allNames,
+        serverName.length ? serverName : @"?",
+        (unsigned long long)server]);
+    if (!r_is_objc_ptr(server)) {
+        if (summary) [summary appendString:@" server=nil"];
+        return;
+    }
+
+    NSString *serverClassName = @"?";
+    {
+        uint64_t cls = r_dlsym_call(R_TIMEOUT, "object_getClass", server,
+                                    0, 0, 0, 0, 0, 0, 0);
+        if ((r_last_call_ok() ? YES : NO) && cls) {
+            uint64_t namePtr = r_dlsym_call(R_TIMEOUT, "class_getName", cls,
+                                            0, 0, 0, 0, 0, 0, 0);
+            char buf[160] = {0};
+            if ((r_last_call_ok() ? YES : NO) && namePtr &&
+                KRECyanideRemoteReadCString(namePtr, buf, sizeof(buf))) {
+                serverClassName = [NSString stringWithUTF8String:buf] ?: @"?";
+            }
+        }
+    }
+
+    uint64_t active = KRECyanideRemoteObjectIvar(server, "_activeConnections",
+                                                 "activeConnections", NULL, NULL);
+    long activeCount = KRECyanideRemoteCount(active, NULL);
+    uint64_t connMap = KRECyanideRemoteObjectIvar(server,
+        "_connectionToHostedContextIDs", "connectionToHosted", NULL, NULL);
+    long connMapCount = KRECyanideRemoteCount(connMap, NULL);
+    uint64_t sceneMap = KRECyanideRemoteObjectIvar(server, "_contextIDToScene",
+                                                   "contextIDToScene", NULL, NULL);
+    long sceneCount = KRECyanideRemoteCount(sceneMap, NULL);
+    BOOL hasCtx = NO;
+    uint64_t scene = 0;
+    NSString *sceneMapDesc = @"nil";
+    if (r_is_objc_ptr(sceneMap)) {
+        sceneMapDesc = KRECyanideRemoteObjectDescription(sceneMap, 320);
+        uint64_t nsNumCls = r_class("NSNumber");
+        uint64_t key = nsNumCls ?
+            r_msg2(nsNumCls, "numberWithUnsignedInt:", contextId, 0, 0, 0, 0) : 0;
+        if (key && (r_last_call_ok() ? YES : NO)) {
+            scene = r_msg2(sceneMap, "objectForKey:", key, 0, 0, 0, 0);
+            hasCtx = (scene != 0) && (r_last_call_ok() ? YES : NO);
+        }
+    }
+    BOOL sceneActive = NO;
+    BOOL sceneValid = NO;
+    NSString *sceneDesc = @"nil";
+    NSString *sceneId = @"";
+    if (r_is_objc_ptr(scene)) {
+        sceneDesc = KRECyanideRemoteObjectDescription(scene, 320);
+        if (r_responds(scene, "isActive")) {
+            sceneActive = ((r_msg2(scene, "isActive", 0, 0, 0, 0) & 0xff) != 0);
+        }
+        if (r_responds(scene, "isValid")) {
+            sceneValid = ((r_msg2(scene, "isValid", 0, 0, 0, 0) & 0xff) != 0);
+        }
+        if (r_responds(scene, "identifier")) {
+            uint64_t ident = r_msg2(scene, "identifier", 0, 0, 0, 0);
+            if (r_is_objc_ptr(ident)) {
+                char buf[160] = {0};
+                if (r_read_nsstring(ident, buf, sizeof(buf))) {
+                    sceneId = [NSString stringWithUTF8String:buf] ?: @"";
+                }
+            }
+        }
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] verify server ptr=0x%llx class=%@ active_connections=%ld connection_map_count=%ld scene_map_count=%ld scene_map=%@ scene_has_ctx_0x%08x=%d scene=0x%llx scene_active=%d scene_valid=%d scene_id=%@ scene_desc=%@",
+        (unsigned long long)server, serverClassName, activeCount, connMapCount,
+        sceneCount, sceneMapDesc, contextId, hasCtx ? 1 : 0,
+        (unsigned long long)scene, sceneActive ? 1 : 0, sceneValid ? 1 : 0,
+        sceneId.length ? sceneId : @"-", sceneDesc]);
+    if (info) {
+        info->serverPtr = server;
+        info->serverActiveConnections = activeCount;
+        info->serverConnectionMapCount = connMapCount;
+        info->serverSceneCount = sceneCount;
+        info->serverHasContext = hasCtx;
+        info->scenePtr = scene;
+        info->sceneActive = sceneActive;
+        info->sceneValid = sceneValid;
+    }
+    if (summary) {
+        [summary appendFormat:
+            @" server=0x%llx server_class=%@ srv_active=%ld srv_connmap=%ld srv_scenes=%ld srv_has_ctx=%d scene=0x%llx scene_active=%d scene_valid=%d",
+            (unsigned long long)server, serverClassName, activeCount,
+            connMapCount, sceneCount, hasCtx ? 1 : 0, (unsigned long long)scene,
+            sceneActive ? 1 : 0, sceneValid ? 1 : 0];
+    }
+}
+
+// Invokes registerWindowWithContextID:atLevel: on a SpringBoard-side
+// SBSAccessibilityWindowHostingController for one contextId, then waits 300 ms
+// (live pump lets SpringBoard's main queue run) and inspects both the
+// client-side ivars and SpringBoard's hosting server state.
+static BOOL KRECyanideRegisterContext(uint64_t ctrl,
+                                      unsigned int contextId,
+                                      double level,
+                                      KRECyanideHostedOpInfo *info,
+                                      NSString **detailOut) {
+    const char *selName = "registerWindowWithContextID:atLevel:";
+    uint64_t sel = 0, sig = 0, invCls = 0, inv = 0;
     uint64_t bufCtx = 0, bufLevel = 0;
     BOOL sigRetained = NO, invRetained = NO;
-    BOOL clsFound = NO, allocOK = NO, initOK = NO;
-    BOOL respondsRegister = NO, respondsUnregister = NO;
     BOOL selOK = NO, sigOK = NO, invOK = NO, buffersOK = NO;
     BOOL setTargetOK = NO, setSelectorOK = NO;
     BOOL setArgCtxOK = NO, setArgLevelOK = NO;
     BOOL invokeMainOK = NO, invokeMainSent = NO;
     BOOL invokeFallbackTried = NO, invokeFallbackOK = NO, invokeOK = NO;
+    BOOL registersOK = NO;
     NSString *sigSource = @"none";
     NSString *invokeMode = @"none";
+    NSString *returnTypeName = @"?";
+    NSString *argType0 = @"?";
+    NSString *argType1 = @"?";
+    NSString *argType2 = @"?";
+    NSString *argType3 = @"?";
     NSString *failReason = nil;
     NSString *detail = nil;
-    BOOL ok = NO;
     uint64_t numberOfArguments = 0, methodReturnLength = 0;
 
-    if (info) memset(info, 0, sizeof(*info));
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[hosted] op === registerWindowWithContextID:atLevel: begin context_id=0x%08x level=%.1f ===",
-        contextId, level]);
-
-    clsFound = KRECyanideHostedLookupClass(
-        "SBSAccessibilityWindowHostingController", &ctrlCls);
-    if (info) info->ctrlCls = ctrlCls;
-    if (!clsFound) {
-        failReason = @"SBSAccessibilityWindowHostingController not found in SpringBoard";
+        @"[hosted] op === registerWindowWithContextID:atLevel: begin ctrl=0x%llx context_id=0x%08x level=%.1f ===",
+        (unsigned long long)ctrl, contextId, level]);
+    if (!r_is_objc_ptr(ctrl)) {
+        failReason = @"controller pointer invalid";
         goto finish;
     }
 
-    {
-        uint64_t alloc = r_msg2(ctrlCls, "alloc", 0, 0, 0, 0);
-        BOOL allocCallOK = r_last_call_ok() ? YES : NO;
-        allocOK = (alloc != 0) && allocCallOK;
-        KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[hosted] op step2 ctrl_cls=0x%llx alloc=0x%llx call_ok=%d",
-            (unsigned long long)ctrlCls, (unsigned long long)alloc,
-            allocCallOK ? 1 : 0]);
-        if (alloc) {
-            ctrl = r_msg2(alloc, "init", 0, 0, 0, 0);
-            initOK = (ctrl != 0) && r_last_call_ok();
-            KRECyanideMinimalLogLine([NSString stringWithFormat:
-                @"[hosted] op step3 ctrl=0x%llx init_ok=%d (leaked +1 on purpose: controller stays alive in SpringBoard so the registration persists after the session stops)",
-                (unsigned long long)ctrl, initOK ? 1 : 0]);
-        }
-    }
-    if (info) info->ctrl = ctrl;
-    if (!initOK) {
-        failReason = @"alloc/init of SBSAccessibilityWindowHostingController failed";
-        goto finish;
-    }
-
-    respondsRegister = r_responds(ctrl, "registerWindowWithContextID:atLevel:") ? YES : NO;
-    respondsUnregister = r_responds(ctrl, "unregisterWindowWithContextID:") ? YES : NO;
-    KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[hosted] op step4 responds registerWindowWithContextID:atLevel:=%d unregisterWindowWithContextID:=%d",
-        respondsRegister ? 1 : 0, respondsUnregister ? 1 : 0]);
-    if (!respondsRegister) {
-        failReason = @"controller does not respond to registerWindowWithContextID:atLevel:";
-        goto finish;
-    }
-
-    sel = r_sel("registerWindowWithContextID:atLevel:");
-    selOK = (sel != 0) && r_last_call_ok();
+    sel = r_sel(selName);
+    selOK = (sel != 0) && (r_last_call_ok() ? YES : NO);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step5 selector=0x%llx ok=%d",
         (unsigned long long)sel, selOK ? 1 : 0]);
@@ -761,8 +1087,8 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
         goto finish;
     }
 
-    sig = r_msg2(ctrl, "methodSignatureForSelector:", sel, 0, 0, 0);
-    BOOL sigCallOK = r_last_call_ok() ? YES : NO;
+    sig = r_msg2(ctrl, "methodSignatureForSelector:", sel, 0, 0, 0, 0);
+    BOOL sigCallOK = (r_last_call_ok() ? YES : NO);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step6 methodSignatureForSelector -> 0x%llx call_ok=%d",
         (unsigned long long)sig, sigCallOK ? 1 : 0]);
@@ -771,7 +1097,7 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
     } else {
         sig = 0;
         uint64_t msgSigCls = r_class("NSMethodSignature");
-        BOOL msgSigClsOK = (msgSigCls != 0) && r_last_call_ok();
+        BOOL msgSigClsOK = (msgSigCls != 0) && (r_last_call_ok() ? YES : NO);
         uint64_t typesBuf = r_alloc_str("v@:Id");
         KRECyanideMinimalLogLine([NSString stringWithFormat:
             @"[hosted] op step6b fallback NSMethodSignature=0x%llx call_ok=%d types_buf=0x%llx",
@@ -780,8 +1106,8 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
         if (msgSigClsOK && typesBuf) {
             uint64_t fallbackSig = r_msg2(msgSigCls,
                                           "signatureWithObjCTypes:",
-                                          typesBuf, 0, 0, 0);
-            BOOL fallbackOK = r_last_call_ok() ? YES : NO;
+                                          typesBuf, 0, 0, 0, 0);
+            BOOL fallbackOK = (r_last_call_ok() ? YES : NO);
             KRECyanideMinimalLogLine([NSString stringWithFormat:
                 @"[hosted] op step6b signatureWithObjCTypes(\"v@:Id\") -> 0x%llx call_ok=%d",
                 (unsigned long long)fallbackSig, fallbackOK ? 1 : 0]);
@@ -800,32 +1126,58 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
     }
 
     {
-        sigRetainedValue = r_msg2(sig, "retain", 0, 0, 0, 0);
-        BOOL retainOK = (sigRetainedValue != 0) && r_last_call_ok();
+        uint64_t retained = r_msg2(sig, "retain", 0, 0, 0, 0);
+        BOOL retainOK = (retained != 0) && (r_last_call_ok() ? YES : NO);
         if (retainOK) {
-            sig = sigRetainedValue;
+            sig = retained;
             sigRetained = YES;
         }
         KRECyanideMinimalLogLine([NSString stringWithFormat:
             @"[hosted] op step6c sig=0x%llx sig_source=%@ retain=0x%llx retain_ok=%d",
             (unsigned long long)sig, sigSource,
-            (unsigned long long)sigRetainedValue, retainOK ? 1 : 0]);
+            (unsigned long long)retained, retainOK ? 1 : 0]);
     }
     numberOfArguments = r_msg2(sig, "numberOfArguments", 0, 0, 0, 0);
-    BOOL nArgsOK = r_last_call_ok() ? YES : NO;
+    BOOL nArgsOK = (r_last_call_ok() ? YES : NO);
     methodReturnLength = r_msg2(sig, "methodReturnLength", 0, 0, 0, 0);
-    BOOL retLenOK = r_last_call_ok() ? YES : NO;
-    if (info) {
-        info->numberOfArguments = numberOfArguments;
-        info->methodReturnLength = methodReturnLength;
+    BOOL retLenOK = (r_last_call_ok() ? YES : NO);
+    {
+        static const char *const voidTypes[] = {"v"};
+        static const char *const selfTypes[] = {"@"};
+        static const char *const selTypes[] = {":"};
+        static const char *const uintTypes[] = {"I", "Q", "L", "i", "l"};
+        static const char *const doubleTypes[] = {"d", "f"};
+        uint64_t retTypePtr = r_msg2(sig, "methodReturnType", 0, 0, 0, 0);
+        if (retTypePtr && (r_last_call_ok() ? YES : NO)) {
+            returnTypeName = KRECyanideRemoteTypeName(retTypePtr, voidTypes, 1);
+        }
+        uint64_t t0 = r_msg2(sig, "getArgumentTypeAtIndex:", 0, 0, 0, 0);
+        if (t0 && (r_last_call_ok() ? YES : NO)) {
+            argType0 = KRECyanideRemoteTypeName(t0, selfTypes, 1);
+        }
+        uint64_t t1 = r_msg2(sig, "getArgumentTypeAtIndex:", 1, 0, 0, 0, 0);
+        if (t1 && (r_last_call_ok() ? YES : NO)) {
+            argType1 = KRECyanideRemoteTypeName(t1, selTypes, 1);
+        }
+        uint64_t t2 = r_msg2(sig, "getArgumentTypeAtIndex:", 2, 0, 0, 0, 0);
+        if (t2 && (r_last_call_ok() ? YES : NO)) {
+            argType2 = KRECyanideRemoteTypeName(t2, uintTypes,
+                                                sizeof(uintTypes) / sizeof(uintTypes[0]));
+        }
+        uint64_t t3 = r_msg2(sig, "getArgumentTypeAtIndex:", 3, 0, 0, 0, 0);
+        if (t3 && (r_last_call_ok() ? YES : NO)) {
+            argType3 = KRECyanideRemoteTypeName(t3, doubleTypes,
+                                                sizeof(doubleTypes) / sizeof(doubleTypes[0]));
+        }
     }
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[hosted] op step6d sig numberOfArguments=%llu call_ok=%d methodReturnLength=%llu call_ok=%d (expect 4 / 0 for v@:Id)",
+        @"[hosted] op step6d sig numberOfArguments=%llu call_ok=%d methodReturnLength=%llu call_ok=%d ret_type=%@ arg_types=[%@,%@,%@,%@]",
         (unsigned long long)numberOfArguments, nArgsOK ? 1 : 0,
-        (unsigned long long)methodReturnLength, retLenOK ? 1 : 0]);
+        (unsigned long long)methodReturnLength, retLenOK ? 1 : 0,
+        returnTypeName, argType0, argType1, argType2, argType3]);
 
     invCls = r_class("NSInvocation");
-    BOOL invClsOK = (invCls != 0) && r_last_call_ok();
+    BOOL invClsOK = (invCls != 0) && (r_last_call_ok() ? YES : NO);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step7 NSInvocation=0x%llx call_ok=%d",
         (unsigned long long)invCls, invClsOK ? 1 : 0]);
@@ -833,9 +1185,8 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
         failReason = @"NSInvocation class lookup failed";
         goto finish;
     }
-
-    inv = r_msg2(invCls, "invocationWithMethodSignature:", sig, 0, 0, 0);
-    BOOL invCallOK = r_last_call_ok() ? YES : NO;
+    inv = r_msg2(invCls, "invocationWithMethodSignature:", sig, 0, 0, 0, 0);
+    BOOL invCallOK = (r_last_call_ok() ? YES : NO);
     invOK = (inv != 0) && invCallOK;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step7b invocationWithMethodSignature -> 0x%llx call_ok=%d",
@@ -845,25 +1196,25 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
         goto finish;
     }
     {
-        invRetainedValue = r_msg2(inv, "retain", 0, 0, 0, 0);
-        BOOL retainOK = (invRetainedValue != 0) && r_last_call_ok();
+        uint64_t retained = r_msg2(inv, "retain", 0, 0, 0, 0);
+        BOOL retainOK = (retained != 0) && (r_last_call_ok() ? YES : NO);
         if (retainOK) {
-            inv = invRetainedValue;
+            inv = retained;
             invRetained = YES;
         }
         KRECyanideMinimalLogLine([NSString stringWithFormat:
             @"[hosted] op step7c inv=0x%llx retain=0x%llx retain_ok=%d",
-            (unsigned long long)inv, (unsigned long long)invRetainedValue,
+            (unsigned long long)inv, (unsigned long long)retained,
             retainOK ? 1 : 0]);
     }
 
     bufCtx = r_dlsym_call(R_TIMEOUT, "calloc", 1, 16, 0, 0, 0, 0, 0, 0);
-    BOOL bufCtxCallOK = (bufCtx != 0) && r_last_call_ok();
+    BOOL bufCtxCallOK = (bufCtx != 0) && (r_last_call_ok() ? YES : NO);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step8 calloc ctx_buf=0x%llx call_ok=%d",
         (unsigned long long)bufCtx, bufCtxCallOK ? 1 : 0]);
     bufLevel = r_dlsym_call(R_TIMEOUT, "calloc", 1, 16, 0, 0, 0, 0, 0, 0);
-    BOOL bufLevelCallOK = (bufLevel != 0) && r_last_call_ok();
+    BOOL bufLevelCallOK = (bufLevel != 0) && (r_last_call_ok() ? YES : NO);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step8 calloc level_buf=0x%llx call_ok=%d",
         (unsigned long long)bufLevel, bufLevelCallOK ? 1 : 0]);
@@ -875,7 +1226,8 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
     {
         uint64_t ctxBits = (uint64_t)contextId;
         uint64_t levelBits = 0;
-        memcpy(&levelBits, &level, sizeof(levelBits));
+        double levelCopy = level;
+        memcpy(&levelBits, &levelCopy, sizeof(levelBits));
         BOOL writeCtxOK = remote_write(bufCtx, &ctxBits, sizeof(ctxBits)) ? YES : NO;
         BOOL writeLevelOK = remote_write(bufLevel, &levelBits, sizeof(levelBits)) ? YES : NO;
         uint64_t ctxRead = 0, levelRead = 0;
@@ -898,13 +1250,13 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
         goto finish;
     }
 
-    r_msg2(inv, "setTarget:", ctrl, 0, 0, 0);
+    r_msg2(inv, "setTarget:", ctrl, 0, 0, 0, 0);
     setTargetOK = r_last_call_ok() ? YES : NO;
-    r_msg2(inv, "setSelector:", sel, 0, 0, 0);
+    r_msg2(inv, "setSelector:", sel, 0, 0, 0, 0);
     setSelectorOK = r_last_call_ok() ? YES : NO;
-    r_msg2(inv, "setArgument:atIndex:", bufCtx, 2, 0, 0);
+    r_msg2(inv, "setArgument:atIndex:", bufCtx, 2, 0, 0, 0);
     setArgCtxOK = r_last_call_ok() ? YES : NO;
-    r_msg2(inv, "setArgument:atIndex:", bufLevel, 3, 0, 0);
+    r_msg2(inv, "setArgument:atIndex:", bufLevel, 3, 0, 0, 0);
     setArgLevelOK = r_last_call_ok() ? YES : NO;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step9 NSInvocation setup ctrl=0x%llx setTarget_ok=%d setSelector_ok=%d setArgument_ctx_index2_ok=%d setArgument_level_index3_ok=%d",
@@ -977,42 +1329,493 @@ finish:;
         sigRetained = NO;
     }
 
-    ok = clsFound && allocOK && initOK && respondsRegister && sigOK && invOK &&
-         buffersOK && setTargetOK && setSelectorOK &&
-         setArgCtxOK && setArgLevelOK && invokeOK;
+    registersOK = selOK && sigOK && invOK && buffersOK && setTargetOK &&
+                  setSelectorOK && setArgCtxOK && setArgLevelOK && invokeOK;
+    if (!registersOK && !failReason.length) {
+        failReason = @"hosted registration did not complete";
+    }
+    NSMutableString *verifySummary = [NSMutableString string];
+    if (invokeOK) {
+        // Give SpringBoard's main queue time to run the server-side
+        // createSceneWithDefinition/attachSceneContext block (the live pump
+        // runs its main run loop in 25-200 ms slices while we sleep).
+        usleep(300000);
+        KRECyanideInspectHostingClient(ctrl, contextId, info, verifySummary);
+        KRECyanideInspectSpringBoardServer(contextId, info, verifySummary);
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] VERIFY context_id=0x%08x register_ok=%d %@",
+        contextId, registersOK ? 1 : 0, verifySummary]);
+
+    if (info) {
+        info->registerOK = registersOK ? YES : NO;
+        info->invokeOK = invokeOK ? YES : NO;
+        info->invokeMainOK = invokeMainOK ? YES : NO;
+        info->invokeMainSent = invokeMainSent ? YES : NO;
+        info->invokeFallbackTried = invokeFallbackTried ? YES : NO;
+        info->invokeFallbackOK = invokeFallbackOK ? YES : NO;
+        info->numberOfArguments = numberOfArguments;
+        info->methodReturnLength = methodReturnLength;
+    }
+    detail = [NSString stringWithFormat:
+        @"ctx=0x%08x sig_source=%@ ret_type=%@ arg_types=[%@,%@,%@,%@] nargs=%llu retlen=%llu invoke_mode=%@ invoke_ok=%d invoke_main_ok=%d invoke_main_sent=%d invoke_offmain_tried=%d invoke_offmain_ok=%d registered=%d %@%@",
+        contextId, sigSource, returnTypeName, argType0, argType1,
+        argType2, argType3, (unsigned long long)numberOfArguments,
+        (unsigned long long)methodReturnLength, invokeMode,
+        invokeOK ? 1 : 0, invokeMainOK ? 1 : 0, invokeMainSent ? 1 : 0,
+        invokeFallbackTried ? 1 : 0, invokeFallbackOK ? 1 : 0,
+        registersOK ? 1 : 0, verifySummary,
+        registersOK ? @"" : [@" reason=" stringByAppendingString:failReason ?: @"unknown"]];
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] op result ok=%d detail=%@", registersOK ? 1 : 0, detail]);
+    if (detailOut) *detailOut = detail;
+    return registersOK;
+}
+
+// Calls SBSAccessibilityWindowHostingController
+// -registerWindowWithContextID:atLevel: for the app's UIWindow _contextId from
+// inside SpringBoard (alloc/init/responds checks + KRECyanideRegisterContext).
+static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
+                                          KRECyanideHostedOpInfo *info,
+                                          BOOL *okOut,
+                                          NSString **detailOut) {
+    const double level = 10000010.0;
+    uint64_t ctrlCls = 0;
+    uint64_t ctrl = 0;
+    BOOL clsFound = NO, allocOK = NO, initOK = NO;
+    BOOL respondsRegister = NO, respondsUnregister = NO;
+    BOOL ok = NO;
+    NSString *detail = nil;
+    NSString *failReason = nil;
+
+    if (info) memset(info, 0, sizeof(*info));
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] op === Hosted Window register begin context_id=0x%08x level=%.1f ===",
+        contextId, level]);
+
+    clsFound = KRECyanideHostedLookupClass(
+        "SBSAccessibilityWindowHostingController", &ctrlCls);
+    if (info) info->ctrlCls = ctrlCls;
+    if (!clsFound) {
+        failReason = @"SBSAccessibilityWindowHostingController not found in SpringBoard";
+        goto finish;
+    }
+
+    {
+        uint64_t alloc = r_msg2(ctrlCls, "alloc", 0, 0, 0, 0);
+        BOOL allocCallOK = r_last_call_ok() ? YES : NO;
+        allocOK = (alloc != 0) && allocCallOK;
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] op step2 ctrl_cls=0x%llx alloc=0x%llx call_ok=%d",
+            (unsigned long long)ctrlCls, (unsigned long long)alloc,
+            allocCallOK ? 1 : 0]);
+        if (alloc) {
+            ctrl = r_msg2(alloc, "init", 0, 0, 0, 0);
+            initOK = (ctrl != 0) && r_last_call_ok();
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[hosted] op step3 ctrl=0x%llx init_ok=%d (leaked +1 on purpose: controller stays alive in SpringBoard so the registration persists after the session stops)",
+                (unsigned long long)ctrl, initOK ? 1 : 0]);
+        }
+    }
+    if (info) info->ctrl = ctrl;
+    if (!initOK) {
+        failReason = @"alloc/init of SBSAccessibilityWindowHostingController failed";
+        goto finish;
+    }
+
+    respondsRegister = r_responds(ctrl, "registerWindowWithContextID:atLevel:") ? YES : NO;
+    respondsUnregister = r_responds(ctrl, "unregisterWindowWithContextID:") ? YES : NO;
+    if (info) info->unregisterSupported = respondsUnregister;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] op step4 responds registerWindowWithContextID:atLevel:=%d unregisterWindowWithContextID:=%d",
+        respondsRegister ? 1 : 0, respondsUnregister ? 1 : 0]);
+    if (!respondsRegister) {
+        failReason = @"controller does not respond to registerWindowWithContextID:atLevel:";
+        goto finish;
+    }
+
+    ok = KRECyanideRegisterContext(ctrl, contextId, level, info, &detail);
     if (ok) {
         gKRWHostedCtrl = ctrl;
         gKRWHostedContextId = contextId;
         gKRWHostedCtrlPID = remote_call_current_pid();
     }
-    if (!ok && !failReason.length) {
-        failReason = @"hosted registration did not complete";
-    }
-    if (info) {
-        info->clsFound = clsFound;
-        info->registerOK = ok;
-        info->invokeOK = invokeOK;
-        info->invokeMainOK = invokeMainOK;
-        info->invokeMainSent = invokeMainSent;
-        info->invokeFallbackTried = invokeFallbackTried;
-        info->invokeFallbackOK = invokeFallbackOK;
-        info->unregisterSupported = respondsUnregister;
-    }
+    if (detailOut) *detailOut = detail;
+    if (okOut) *okOut = ok;
+    return;
+
+finish:;
+    if (!failReason.length) failReason = @"hosted registration failed";
     detail = [NSString stringWithFormat:
-        @"ctx=0x%08x cls_found=%d ctrl_cls=0x%llx ctrl=0x%llx sig_source=%@ nargs=%llu retlen=%llu invoke_mode=%@ invoke_ok=%d invoke_main_ok=%d invoke_main_sent=%d invoke_offmain_tried=%d invoke_offmain_ok=%d unregister_supported=%d registered=%d%@",
-        contextId, clsFound ? 1 : 0,
-        (unsigned long long)ctrlCls, (unsigned long long)ctrl,
-        sigSource, (unsigned long long)numberOfArguments,
-        (unsigned long long)methodReturnLength, invokeMode,
-        invokeOK ? 1 : 0, invokeMainOK ? 1 : 0, invokeMainSent ? 1 : 0,
-        invokeFallbackTried ? 1 : 0, invokeFallbackOK ? 1 : 0,
-        respondsUnregister ? 1 : 0, ok ? 1 : 0,
+        @"ctx=0x%08x cls_found=%d ctrl_cls=0x%llx ctrl=0x%llx registered=0 reason=%@",
+        contextId, clsFound ? 1 : 0, (unsigned long long)ctrlCls,
+        (unsigned long long)ctrl, failReason];
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] op result ok=0 detail=%@", detail]);
+    if (okOut) *okOut = NO;
+    if (detailOut) *detailOut = detail;
+}
+// ---------------------------------------------------------------------------
+// Test A: SpringBoard-owned UIWindow(s) + registration via the same path
+// ---------------------------------------------------------------------------
+
+static void KRECyanideHideAndReleaseSpringBoardWindow(uint64_t win,
+                                                      const char *label) {
+    if (!r_is_objc_ptr(win)) return;
+    (void)r_msg2_main(win, "setHidden:", 1, 0, 0, 0, 0);
+    BOOL hideOK = r_last_main_ok() ? YES : NO;
+    (void)r_msg2_main(win, "release", 0, 0, 0, 0);
+    BOOL releaseOK = r_last_main_ok() ? YES : NO;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] testA cleanup %s win=0x%llx setHidden_ok=%d release_ok=%d",
+        label ? label : "?", (unsigned long long)win,
+        hideOK ? 1 : 0, releaseOK ? 1 : 0]);
+}
+
+static uint64_t KRECyanideFindSpringBoardWindowScene(uint64_t app) {
+    if (!r_is_objc_ptr(app)) return 0;
+    uint64_t windows = r_msg2_main(app, "windows", 0, 0, 0, 0);
+    BOOL windowsOK = r_is_objc_ptr(windows) && (r_last_main_ok() ? YES : NO);
+    uint64_t scene = 0;
+    long count = -1;
+    if (windowsOK) {
+        count = (long)(r_msg2_main(windows, "count", 0, 0, 0, 0) & 0xffffffffULL);
+        if (count > 32) count = 32;
+        for (long i = 0; i < count && !scene; i++) {
+            uint64_t w = r_msg2_main(windows, "objectAtIndex:", (uint64_t)i,
+                                     0, 0, 0);
+            if (!r_is_objc_ptr(w) || !(r_last_main_ok() ? YES : NO)) continue;
+            if (!r_responds(w, "windowScene")) continue;
+            uint64_t s = r_msg2_main(w, "windowScene", 0, 0, 0, 0);
+            if (r_is_objc_ptr(s) && (r_last_main_ok() ? YES : NO)) scene = s;
+        }
+    }
+    if (!scene) {
+        uint64_t scenes = r_msg2_main(app, "connectedScenes", 0, 0, 0, 0);
+        if (r_is_objc_ptr(scenes) && (r_last_main_ok() ? YES : NO)) {
+            uint64_t any = r_msg2_main(scenes, "anyObject", 0, 0, 0, 0);
+            if (r_is_objc_ptr(any) && (r_last_main_ok() ? YES : NO)) {
+                if (r_responds(any, "windowScene")) {
+                    uint64_t s = r_msg2_main(any, "windowScene", 0, 0, 0, 0);
+                    if (r_is_objc_ptr(s) && (r_last_main_ok() ? YES : NO)) {
+                        scene = s;
+                    }
+                } else if (r_responds(any, "windows")) {
+                    scene = any;
+                }
+            }
+        }
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] testA scene lookup app=0x%llx windows=0x%llx count=%ld scene=0x%llx",
+        (unsigned long long)app, (unsigned long long)windows, count,
+        (unsigned long long)scene]);
+    return r_is_objc_ptr(scene) ? scene : 0;
+}
+
+static void KRECyanideRunSpringBoardWindowOp(BOOL *okOut, NSString **detailOut) {
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls) ?
+        r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    BOOL appMainOK = r_last_main_ok() ? YES : NO;
+    if (!r_is_objc_ptr(app) && r_is_objc_ptr(appCls)) {
+        app = r_msg2(appCls, "sharedApplication", 0, 0, 0, 0);
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] testA step0 app_cls=0x%llx app=0x%llx main_ok=%d",
+        (unsigned long long)appCls, (unsigned long long)app,
+        appMainOK ? 1 : 0]);
+
+    uint64_t scene = 0;
+    uint64_t passiveCls = 0, uiWindowCls = 0, winCls = 0;
+    uint64_t win1 = 0, win2 = 0;
+    unsigned int ctx1 = 0, ctx2 = 0;
+    const double level1 = 10000010.0;
+    const double level2 = 10000010.5;
+    const CGRect rect1 = CGRectMake(170.0, 140.0, 140.0, 140.0);
+    const CGRect rect2 = CGRectMake(170.0, 300.0, 140.0, 140.0);
+    uint64_t ctrlCls = 0, ctrl = 0;
+    BOOL clsFound = NO, allocOK = NO, initOK = NO;
+    BOOL respondsRegister = NO, respondsUnregister = NO;
+    BOOL reg1 = NO, reg2 = NO;
+    KRECyanideHostedOpInfo info1, info2;
+    memset(&info1, 0, sizeof(info1));
+    memset(&info2, 0, sizeof(info2));
+    NSString *detail1 = nil, *detail2 = nil;
+    NSString *failReason = nil;
+    BOOL ok = NO;
+    NSString *detail = nil;
+
+    gKRWSBReg1OK = NO;
+    gKRWSBReg2OK = NO;
+    gKRWSBContext1 = 0;
+    gKRWSBContext2 = 0;
+
+    if (!r_is_objc_ptr(app)) {
+        failReason = @"SpringBoard UIApplication sharedApplication unavailable";
+        goto finish;
+    }
+    scene = KRECyanideFindSpringBoardWindowScene(app);
+    if (!scene) {
+        failReason = @"no SpringBoard UIWindowScene";
+        goto finish;
+    }
+
+    passiveCls = r_class("AXUIPassiveWindow");
+    uiWindowCls = r_class("UIWindow");
+    winCls = r_is_objc_ptr(passiveCls) ? passiveCls : uiWindowCls;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] testA classes AXUIPassiveWindow=0x%llx UIWindow=0x%llx chosen=0x%llx scene=0x%llx",
+        (unsigned long long)passiveCls, (unsigned long long)uiWindowCls,
+        (unsigned long long)winCls, (unsigned long long)scene]);
+    if (!r_is_objc_ptr(winCls)) {
+        failReason = @"no UIWindow class in SpringBoard";
+        goto finish;
+    }
+
+    // A1: SpringBoard UIWindow attached to SpringBoard's UIWindowScene
+    // (AXUIPassiveWindow preferred, as in overlay-poc v11), green 140x140 at
+    // (170,140), level 10000010. Hidden=NO only (do NOT makeKeyAndVisible;
+    // keeps SpringBoard's own key window intact).
+    {
+        uint64_t alloc = r_msg2_main(winCls, "alloc", 0, 0, 0, 0);
+        if (r_is_objc_ptr(alloc) && (r_last_main_ok() ? YES : NO)) {
+            win1 = r_msg2_main(alloc, "initWithWindowScene:", scene, 0, 0, 0);
+            if (!(r_last_main_ok() ? YES : NO)) win1 = 0;
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] testA step1 A1 win=0x%llx init_ok=%d",
+            (unsigned long long)win1, r_is_objc_ptr(win1) ? 1 : 0]);
+        if (r_is_objc_ptr(win1)) {
+            (void)r_msg2_main_raw(win1, "setFrame:", &rect1, sizeof(rect1),
+                                  NULL, 0, NULL, 0, NULL, 0);
+            BOOL frameOK = r_last_main_ok() ? YES : NO;
+            (void)r_msg2_main_raw(win1, "setWindowLevel:", &level1,
+                                  sizeof(level1), NULL, 0, NULL, 0, NULL, 0);
+            BOOL levelOK = r_last_main_ok() ? YES : NO;
+            uint64_t green = r_msg2(r_class("UIColor"), "greenColor",
+                                    0, 0, 0, 0);
+            BOOL colorOK = (green != 0);
+            if (green) {
+                (void)r_msg2_main(win1, "setBackgroundColor:", green,
+                                  0, 0, 0, 0);
+            }
+            (void)r_msg2_main(win1, "setHidden:", 0, 0, 0, 0, 0);
+            BOOL shownOK = r_last_main_ok() ? YES : NO;
+            long managed = -1;
+            if (r_responds(win1, "_isWindowServerHostingManaged")) {
+                managed = (long)(r_msg2(win1, "_isWindowServerHostingManaged",
+                                        0, 0, 0, 0) & 0xff);
+            }
+            long ignores = -1;
+            if (r_responds(win1, "_ignoresHitTest")) {
+                ignores = (long)(r_msg2(win1, "_ignoresHitTest", 0, 0, 0, 0) & 0xff);
+            }
+            uint64_t rawCtx = 0;
+            BOOL ctxOK = NO;
+            if (r_responds(win1, "_contextId")) {
+                rawCtx = r_msg2(win1, "_contextId", 0, 0, 0, 0);
+                ctxOK = r_last_call_ok() ? YES : NO;
+            }
+            ctx1 = ctxOK ? (unsigned int)(rawCtx & 0xffffffffULL) : 0;
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[hosted] testA step1 A1 configured win=0x%llx class=%@ frame=@(%.0f,%.0f %.0fx%.0f) level=%.1f frame_ok=%d level_ok=%d color_ok=%d shown_ok=%d isWindowServerHostingManaged=%ld ignoresHitTest=%ld _contextId=0x%08x ctx_ok=%d",
+                (unsigned long long)win1,
+                r_is_objc_ptr(passiveCls) ? @"AXUIPassiveWindow" : @"UIWindow",
+                rect1.origin.x, rect1.origin.y, rect1.size.width, rect1.size.height,
+                level1, frameOK ? 1 : 0, levelOK ? 1 : 0, colorOK ? 1 : 0,
+                shownOK ? 1 : 0, managed, ignores, ctx1, ctxOK ? 1 : 0]);
+        }
+    }
+
+    // A2: plain UIViewWindow created with initWithFrame: (no windowScene), cyan
+    // 140x140 at (170,300), level 10000010.5. It should not be displayed by
+    // SpringBoard's own scene; if its _contextId is non-zero and hosting shows
+    // the cyan square over Home/apps, that is a direct hosting render proof.
+    if (r_is_objc_ptr(uiWindowCls)) {
+        uint64_t alloc2 = r_msg2_main(uiWindowCls, "alloc", 0, 0, 0, 0);
+        if (r_is_objc_ptr(alloc2) && (r_last_main_ok() ? YES : NO)) {
+            win2 = r_msg2_main_raw(alloc2, "initWithFrame:", &rect2,
+                                   sizeof(rect2), NULL, 0, NULL, 0, NULL, 0);
+            if (!(r_last_main_ok() ? YES : NO)) win2 = 0;
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] testA step2 A2 sceneless win=0x%llx init_ok=%d",
+            (unsigned long long)win2, r_is_objc_ptr(win2) ? 1 : 0]);
+        if (r_is_objc_ptr(win2)) {
+            (void)r_msg2_main_raw(win2, "setWindowLevel:", &level2,
+                                  sizeof(level2), NULL, 0, NULL, 0, NULL, 0);
+            BOOL levelOK2 = r_last_main_ok() ? YES : NO;
+            uint64_t cyan = r_msg2(r_class("UIColor"), "cyanColor", 0, 0, 0, 0);
+            BOOL colorOK2 = (cyan != 0);
+            if (cyan) {
+                (void)r_msg2_main(win2, "setBackgroundColor:", cyan, 0, 0, 0, 0);
+            }
+            (void)r_msg2_main(win2, "setHidden:", 0, 0, 0, 0, 0);
+            BOOL shownOK2 = r_last_main_ok() ? YES : NO;
+            uint64_t win2Scene = 0;
+            if (r_responds(win2, "windowScene")) {
+                win2Scene = r_msg2(win2, "windowScene", 0, 0, 0, 0);
+                if (!r_last_call_ok()) win2Scene = 0;
+            }
+            long managed2 = -1;
+            if (r_responds(win2, "_isWindowServerHostingManaged")) {
+                managed2 = (long)(r_msg2(win2, "_isWindowServerHostingManaged",
+                                         0, 0, 0, 0) & 0xff);
+            }
+            uint64_t rawCtx2 = 0;
+            BOOL ctxOK2 = NO;
+            if (r_responds(win2, "_contextId")) {
+                rawCtx2 = r_msg2(win2, "_contextId", 0, 0, 0, 0);
+                ctxOK2 = r_last_call_ok() ? YES : NO;
+            }
+            ctx2 = ctxOK2 ? (unsigned int)(rawCtx2 & 0xffffffffULL) : 0;
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[hosted] testA step2 A2 configured win=0x%llx class=UIWindow frame=@(%.0f,%.0f %.0fx%.0f) level=%.1f level_ok=%d color_ok=%d shown_ok=%d windowScene=0x%llx isWindowServerHostingManaged=%ld _contextId=0x%08x ctx_ok=%d",
+                (unsigned long long)win2,
+                rect2.origin.x, rect2.origin.y, rect2.size.width, rect2.size.height,
+                level2, levelOK2 ? 1 : 0, colorOK2 ? 1 : 0, shownOK2 ? 1 : 0,
+                (unsigned long long)win2Scene, managed2, ctx2, ctxOK2 ? 1 : 0]);
+        }
+    }
+
+    if (!ctx1 && !ctx2) {
+        failReason = @"both SpringBoard test windows returned _contextId=0";
+        goto finish;
+    }
+
+    clsFound = KRECyanideHostedLookupClass(
+        "SBSAccessibilityWindowHostingController", &ctrlCls);
+    if (!clsFound) {
+        failReason = @"SBSAccessibilityWindowHostingController not found in SpringBoard";
+        goto finish;
+    }
+    {
+        uint64_t alloc = r_msg2(ctrlCls, "alloc", 0, 0, 0, 0);
+        BOOL allocCallOK = r_last_call_ok() ? YES : NO;
+        allocOK = r_is_objc_ptr(alloc) && allocCallOK;
+        if (alloc) {
+            ctrl = r_msg2(alloc, "init", 0, 0, 0, 0);
+            initOK = r_is_objc_ptr(ctrl) && (r_last_call_ok() ? YES : NO);
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] testA step3 ctrl_cls=0x%llx alloc=0x%llx alloc_ok=%d ctrl=0x%llx init_ok=%d",
+            (unsigned long long)ctrlCls, (unsigned long long)alloc,
+            allocOK ? 1 : 0, (unsigned long long)ctrl, initOK ? 1 : 0]);
+    }
+    if (!initOK) {
+        failReason = @"SBSAccessibilityWindowHostingController alloc/init failed";
+        goto finish;
+    }
+    respondsRegister = r_responds(ctrl, "registerWindowWithContextID:atLevel:") ? YES : NO;
+    respondsUnregister = r_responds(ctrl, "unregisterWindowWithContextID:") ? YES : NO;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] testA step3b responds register=%d unregister=%d",
+        respondsRegister ? 1 : 0, respondsUnregister ? 1 : 0]);
+    if (!respondsRegister) {
+        failReason = @"controller does not respond to registerWindowWithContextID:atLevel:";
+        goto finish;
+    }
+
+    if (ctx1) {
+        reg1 = KRECyanideRegisterContext(ctrl, ctx1, level1, &info1, &detail1);
+    }
+    if (ctx2) {
+        reg2 = KRECyanideRegisterContext(ctrl, ctx2, level2, &info2, &detail2);
+    }
+
+    gKRWHostedCtrl = ctrl;
+    gKRWHostedCtrlPID = remote_call_current_pid();
+    gKRWHostedContextId = ctx1;
+    gKRWHostedContextId2 = ctx2;
+    gKRWSBTestWindow1 = win1;
+    gKRWSBTestWindow2 = win2;
+    gKRWSBContext1 = ctx1;
+    gKRWSBContext2 = ctx2;
+    gKRWSBReg1OK = reg1;
+    gKRWSBReg2OK = reg2;
+    gKRWSBInfo1ClientCount = info1.clientDictCount;
+    gKRWSBInfo1ClientHas = info1.clientHasContext;
+    gKRWSBInfo1ServerHas = info1.serverHasContext;
+    gKRWSBInfo1SceneCount = info1.serverSceneCount;
+    gKRWSBInfo1ScenePtr = info1.scenePtr;
+    gKRWSBInfo1SceneActive = info1.sceneActive;
+    gKRWSBInfo1SceneValid = info1.sceneValid;
+    gKRWSBInfo2ClientCount = info2.clientDictCount;
+    gKRWSBInfo2ClientHas = info2.clientHasContext;
+    gKRWSBInfo2ServerHas = info2.serverHasContext;
+    gKRWSBInfo2SceneCount = info2.serverSceneCount;
+    gKRWSBInfo2ScenePtr = info2.scenePtr;
+    gKRWSBInfo2SceneActive = info2.sceneActive;
+    gKRWSBInfo2SceneValid = info2.sceneValid;
+    ok = allocOK && initOK && (ctx1 != 0) && reg1 &&
+         (ctx2 == 0 || reg2);
+    if (!ok) {
+        failReason = ctx1 ? @"A1 context registered but A2 registration failed" :
+                            @"A1 context registration failed";
+    }
+
+finish:;
+    if (!ok) {
+        // Failure path stops the session immediately, so no Stop cleanup is
+        // possible: hide/release the SpringBoard test windows right now.
+        if (r_is_objc_ptr(win1)) {
+            KRECyanideHideAndReleaseSpringBoardWindow(win1, "A1-fail");
+            gKRWSBTestWindow1 = 0;
+        }
+        if (r_is_objc_ptr(win2)) {
+            KRECyanideHideAndReleaseSpringBoardWindow(win2, "A2-fail");
+            gKRWSBTestWindow2 = 0;
+        }
+        if (ctrl && r_is_objc_ptr(ctrl) && respondsUnregister) {
+            if (ctx1) {
+                (void)r_msg2(ctrl, "unregisterWindowWithContextID:", ctx1, 0, 0, 0, 0);
+            }
+            if (ctx2) {
+                (void)r_msg2(ctrl, "unregisterWindowWithContextID:", ctx2, 0, 0, 0, 0);
+            }
+            KRECyanideMinimalLogLine(@"[hosted] testA fail cleanup unregister attempted");
+        }
+    }
+    if (!failReason.length && !ok) failReason = @"SpringBoard test window registration failed";
+    detail = [NSString stringWithFormat:
+        @"A1(green,scene,%@) ctx1=0x%08x reg1=%d invoke1=%@ client1=has:%d/count:%ld server1=has:%d/scenes:%ld scene1=0x%llx(active:%d valid:%d); A2(cyan,sceneless,UIWindow) ctx2=0x%08x reg2=%d invoke2=%@ client2=has:%d/count:%ld server2=has:%d/scenes:%ld scene2=0x%llx(active:%d valid:%d)%@",
+        r_is_objc_ptr(passiveCls) ? @"AXUIPassiveWindow" : @"UIWindow",
+        ctx1, reg1 ? 1 : 0,
+        detail1 ? @"see log" : @"not-run",
+        info1.clientHasContext ? 1 : 0, info1.clientDictCount,
+        info1.serverHasContext ? 1 : 0, info1.serverSceneCount,
+        (unsigned long long)info1.scenePtr,
+        info1.sceneActive ? 1 : 0, info1.sceneValid ? 1 : 0,
+        ctx2, reg2 ? 1 : 0,
+        detail2 ? @"see log" : @"not-run",
+        info2.clientHasContext ? 1 : 0, info2.clientDictCount,
+        info2.serverHasContext ? 1 : 0, info2.serverSceneCount,
+        (unsigned long long)info2.scenePtr,
+        info2.sceneActive ? 1 : 0, info2.sceneValid ? 1 : 0,
         ok ? @"" : [@" reason=" stringByAppendingString:failReason ?: @"unknown"]];
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[hosted] op result ok=%d detail=%@", ok ? 1 : 0, detail]);
+        @"[hosted] testA result ok=%d detail=%@", ok ? 1 : 0, detail]);
     if (okOut) *okOut = ok;
     if (detailOut) *detailOut = detail;
 }
+
+// Stops/cleans a SpringBoard-side Test A before the session is released:
+// unregister both contexts (done by caller) then hide/release the windows on
+// SpringBoard's main thread.
+static void KRECyanideCleanupSpringBoardTestWindows(void) {
+    uint64_t w1 = gKRWSBTestWindow1;
+    uint64_t w2 = gKRWSBTestWindow2;
+    gKRWSBTestWindow1 = 0;
+    gKRWSBTestWindow2 = 0;
+    if (r_is_objc_ptr(w1)) {
+        KRECyanideHideAndReleaseSpringBoardWindow(w1, "A1-stop");
+    }
+    if (r_is_objc_ptr(w2)) {
+        KRECyanideHideAndReleaseSpringBoardWindow(w2, "A2-stop");
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // M2: dylib placement + dlopen via Cyanide Duo general session / remote_objc
@@ -1556,6 +2359,10 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
                 KRECyanideRunHostedRegisterOp(hostedContextId, &hostedInfo,
                                               &opOK, &opDetail);
                 break;
+            case KRECyanideOneShotStepSpringBoardWindow:
+                opRan = YES;
+                KRECyanideRunSpringBoardWindowOp(&opOK, &opDetail);
+                break;
         }
         uint64_t opEndNs = KRECyanideNowNs();
         KRECyanideMinimalLogLine([NSString stringWithFormat:
@@ -1576,8 +2383,9 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
     BOOL stopOK = YES;
     BOOL sessionHeld = NO;
     if (initOK) {
-        BOOL keepHostedSession = (step == KRECyanideOneShotStepHostedWindow) &&
-                                 hostedKeepSession && opOK;
+        BOOL keepHostedSession = opOK &&
+            (((step == KRECyanideOneShotStepHostedWindow) && hostedKeepSession) ||
+             (step == KRECyanideOneShotStepSpringBoardWindow));
         if (keepHostedSession) {
             sessionHeld = YES;
             holdMs = (double)(KRECyanideNowNs() - initEndNs) / 1e6;
@@ -1709,6 +2517,37 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
         result[@"hosted_nargs"] = @(hostedInfo.numberOfArguments);
         result[@"hosted_retlen"] = @(hostedInfo.methodReturnLength);
         result[@"hosted_unregister_supported"] = @(hostedInfo.unregisterSupported ? YES : NO);
+        result[@"hosted_client_dict_count"] = @(hostedInfo.clientDictCount);
+        result[@"hosted_client_has_context"] = @(hostedInfo.clientHasContext ? YES : NO);
+        result[@"hosted_client_connection"] = @(hostedInfo.clientConnection);
+        result[@"hosted_server_ptr"] = @(hostedInfo.serverPtr);
+        result[@"hosted_server_active_connections"] = @(hostedInfo.serverActiveConnections);
+        result[@"hosted_server_connection_map_count"] = @(hostedInfo.serverConnectionMapCount);
+        result[@"hosted_server_scene_count"] = @(hostedInfo.serverSceneCount);
+        result[@"hosted_server_has_context"] = @(hostedInfo.serverHasContext ? YES : NO);
+        result[@"hosted_scene_ptr"] = @(hostedInfo.scenePtr);
+        result[@"hosted_scene_active"] = @(hostedInfo.sceneActive ? YES : NO);
+        result[@"hosted_scene_valid"] = @(hostedInfo.sceneValid ? YES : NO);
+    }
+    if (step == KRECyanideOneShotStepSpringBoardWindow) {
+        result[@"sb_ctx1"] = @(gKRWSBContext1);
+        result[@"sb_ctx2"] = @(gKRWSBContext2);
+        result[@"sb_reg1_ok"] = @(gKRWSBReg1OK ? YES : NO);
+        result[@"sb_reg2_ok"] = @(gKRWSBReg2OK ? YES : NO);
+        result[@"sb_client1_count"] = @(gKRWSBInfo1ClientCount);
+        result[@"sb_client1_has_ctx"] = @(gKRWSBInfo1ClientHas ? YES : NO);
+        result[@"sb_server1_has_ctx"] = @(gKRWSBInfo1ServerHas ? YES : NO);
+        result[@"sb_scene1_count"] = @(gKRWSBInfo1SceneCount);
+        result[@"sb_scene1_ptr"] = @(gKRWSBInfo1ScenePtr);
+        result[@"sb_scene1_active"] = @(gKRWSBInfo1SceneActive ? YES : NO);
+        result[@"sb_scene1_valid"] = @(gKRWSBInfo1SceneValid ? YES : NO);
+        result[@"sb_client2_count"] = @(gKRWSBInfo2ClientCount);
+        result[@"sb_client2_has_ctx"] = @(gKRWSBInfo2ClientHas ? YES : NO);
+        result[@"sb_server2_has_ctx"] = @(gKRWSBInfo2ServerHas ? YES : NO);
+        result[@"sb_scene2_count"] = @(gKRWSBInfo2SceneCount);
+        result[@"sb_scene2_ptr"] = @(gKRWSBInfo2ScenePtr);
+        result[@"sb_scene2_active"] = @(gKRWSBInfo2SceneActive ? YES : NO);
+        result[@"sb_scene2_valid"] = @(gKRWSBInfo2SceneValid ? YES : NO);
     }
     return [result copy];
 }
@@ -1851,6 +2690,31 @@ NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowRegister(unsigned int
     return result;
 }
 
+NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWindowTest(void) {
+    KRECyanideMinimalLogLine(@"[hosted] === Test A SpringBoard window begin (A1=AXUIPassiveWindow/UIWindow green 140x140 at (170,140) attached to SpringBoard scene; A2=plain UIWindow initWithFrame: cyan 140x140 at (170,300) sceneless; both registered via SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel: from SpringBoard; session held until Stop cleans up) ===");
+    NSDictionary<NSString *, id> *result =
+        KRECyanideRunOneShotWithContext(KRECyanideOneShotStepSpringBoardWindow,
+                                        nil, 0, YES);
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] === Test A SpringBoard window end: ok=%d init_ok=%d op_ok=%d session_held=%d ctx1=0x%08x reg1=%d server1_has=%d scene1=0x%llx active=%d ctx2=0x%08x reg2=%d server2_has=%d scene2=0x%llx active=%d error=%@ ===",
+        [result[@"ok"] boolValue] ? 1 : 0,
+        [result[@"init_ok"] boolValue] ? 1 : 0,
+        [result[@"op_ok"] boolValue] ? 1 : 0,
+        [result[@"session_held"] boolValue] ? 1 : 0,
+        [result[@"sb_ctx1"] unsignedIntValue],
+        [result[@"sb_reg1_ok"] boolValue] ? 1 : 0,
+        [result[@"sb_server1_has_ctx"] boolValue] ? 1 : 0,
+        [result[@"sb_scene1_ptr"] unsignedLongLongValue],
+        [result[@"sb_scene1_active"] boolValue] ? 1 : 0,
+        [result[@"sb_ctx2"] unsignedIntValue],
+        [result[@"sb_reg2_ok"] boolValue] ? 1 : 0,
+        [result[@"sb_server2_has_ctx"] boolValue] ? 1 : 0,
+        [result[@"sb_scene2_ptr"] unsignedLongLongValue],
+        [result[@"sb_scene2_active"] boolValue] ? 1 : 0,
+        result[@"error"] ?: @""]);
+    return result;
+}
+
 NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowStopSession(void) {
     KRECyanideMinimalLogLine(@"[hosted] === Stop Hosted Window session begin (keep-session cleanup) ===");
     BOOL active = TerminusDuoGeneralSessionActive() ||
@@ -1884,20 +2748,34 @@ NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowStopSession(void) {
     int currentRemotePID = remote_call_current_pid();
     BOOL unregisterAttempted = NO;
     BOOL unregisterOK = NO;
+    BOOL unregister2Attempted = NO;
+    BOOL unregister2OK = NO;
     if (gKRWHostedCtrl && r_is_objc_ptr(gKRWHostedCtrl) &&
-        gKRWHostedContextId != 0) {
+        (gKRWHostedContextId != 0 || gKRWHostedContextId2 != 0)) {
         if (gKRWHostedCtrlPID > 1 && currentRemotePID == gKRWHostedCtrlPID) {
             unregisterAttempted = YES;
             BOOL responds = r_responds(gKRWHostedCtrl,
                                        "unregisterWindowWithContextID:") ? YES : NO;
             if (responds) {
-                (void)r_msg2(gKRWHostedCtrl, "unregisterWindowWithContextID:",
-                             (uint64_t)gKRWHostedContextId, 0, 0, 0);
-                unregisterOK = r_last_call_ok() ? YES : NO;
-                KRECyanideMinimalLogLine([NSString stringWithFormat:
-                    @"[hosted] stop session: unregisterWindowWithContextID(0x%08x) ctrl=0x%llx call_ok=%d",
-                    gKRWHostedContextId, (unsigned long long)gKRWHostedCtrl,
-                    unregisterOK ? 1 : 0]);
+                if (gKRWHostedContextId != 0) {
+                    (void)r_msg2(gKRWHostedCtrl, "unregisterWindowWithContextID:",
+                                 (uint64_t)gKRWHostedContextId, 0, 0, 0);
+                    unregisterOK = r_last_call_ok() ? YES : NO;
+                    KRECyanideMinimalLogLine([NSString stringWithFormat:
+                        @"[hosted] stop session: unregisterWindowWithContextID(0x%08x) ctrl=0x%llx call_ok=%d",
+                        gKRWHostedContextId, (unsigned long long)gKRWHostedCtrl,
+                        unregisterOK ? 1 : 0]);
+                }
+                if (gKRWHostedContextId2 != 0) {
+                    unregister2Attempted = YES;
+                    (void)r_msg2(gKRWHostedCtrl, "unregisterWindowWithContextID:",
+                                 (uint64_t)gKRWHostedContextId2, 0, 0, 0);
+                    unregister2OK = r_last_call_ok() ? YES : NO;
+                    KRECyanideMinimalLogLine([NSString stringWithFormat:
+                        @"[hosted] stop session: unregisterWindowWithContextID2(0x%08x) ctrl=0x%llx call_ok=%d",
+                        gKRWHostedContextId2, (unsigned long long)gKRWHostedCtrl,
+                        unregister2OK ? 1 : 0]);
+                }
             } else {
                 KRECyanideMinimalLogLine([NSString stringWithFormat:
                     @"[hosted] stop session: ctrl=0x%llx does not respond to unregisterWindowWithContextID:",
@@ -1912,6 +2790,12 @@ NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowStopSession(void) {
         KRECyanideMinimalLogLine(@"[hosted] stop session: no stored SpringBoard controller/context (nothing to unregister)");
     }
 
+    // Test A: hide + release the SpringBoard-owned green/cyan test windows
+    // while the session is still active (their pointers are SpringBoard heap).
+    if (gKRWSBTestWindow1 || gKRWSBTestWindow2) {
+        KRECyanideCleanupSpringBoardTestWindows();
+    }
+
     uint64_t stopStartNs = KRECyanideNowNs();
     int stopRC = 0;
     BOOL stopOK = KRECyanideStopDuoSession(&stopRC);
@@ -1919,8 +2803,9 @@ NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowStopSession(void) {
     KRECyanideLogSessionState(@"post-stop session state (hosted keep stop)");
     BOOL springboardAlive = KRECyanideProcessAlive(sessionPID);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[hosted] stop session done: unregister_attempted=%d unregister_ok=%d stop_ok=%d stop_rc=%d stop_ms=%.1f springboard_pid=%d alive_after_stop=%d usedUp=%d requiresReboot=%d",
+        @"[hosted] stop session done: unregister_attempted=%d unregister_ok=%d unregister2_attempted=%d unregister2_ok=%d stop_ok=%d stop_rc=%d stop_ms=%.1f springboard_pid=%d alive_after_stop=%d usedUp=%d requiresReboot=%d",
         unregisterAttempted ? 1 : 0, unregisterOK ? 1 : 0,
+        unregister2Attempted ? 1 : 0, unregister2OK ? 1 : 0,
         stopOK ? 1 : 0, stopRC, stopMs, (int)sessionPID,
         springboardAlive ? 1 : 0,
         TerminusDuoSessionUsedUp() ? 1 : 0,
@@ -1956,8 +2841,11 @@ NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowStopSession(void) {
 
     gKRWHostedCtrl = 0;
     gKRWHostedContextId = 0;
+    gKRWHostedContextId2 = 0;
     gKRWHostedCtrlPID = 0;
-    BOOL ok = stopOK;
+    BOOL unregisterAllOK = (!unregisterAttempted || unregisterOK) &&
+                           (!unregister2Attempted || unregister2OK);
+    BOOL ok = stopOK && unregisterAllOK;
     return @{
         @"ok": @(ok),
         @"session_was_active": @YES,
@@ -1966,6 +2854,8 @@ NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowStopSession(void) {
         @"stop_ms": @(stopMs),
         @"unregister_attempted": @(unregisterAttempted),
         @"unregister_ok": @(unregisterOK),
+        @"unregister2_attempted": @(unregister2Attempted),
+        @"unregister2_ok": @(unregister2OK),
         @"reinit_attempted": @(reinitAttempted),
         @"reinit_started": @(reinitStarted),
         @"reinit_error": reinitError ?: @"",

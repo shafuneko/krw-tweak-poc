@@ -74,6 +74,16 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowReg
 // active.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowStopSession(void);
 
+// Test A (split test): create SpringBoard-owned test windows inside
+// SpringBoard (A1 = AXUIPassiveWindow/UIWindow green 140x140 at (170,140)
+// attached to SpringBoard's UIWindowScene; A2 = plain UIWindow
+// initWithFrame: cyan 140x140 at (170,300), no windowScene), register both
+// _contextIds via SBSAccessibilityWindowHostingController from SpringBoard,
+// verify client/server state, and keep the Duo session + live pump held until
+// KRECyanideMinimalHostedWindowStopSession() (Stop) unregisters both contexts,
+// hides/releases the windows on SpringBoard's main thread, then stops.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWindowTest(void);
+
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void);
 
 NS_ASSUME_NONNULL_END

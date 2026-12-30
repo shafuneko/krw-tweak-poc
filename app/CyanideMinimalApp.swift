@@ -22,11 +22,14 @@ final class CyanideMinimalModel: ObservableObject {
     @Published var logPath: String = ""
     // Hosted Window Test state
     @Published var hostedKeepSession: Bool = false
+    @Published var hostedSecureOverrides: Bool = false
     @Published var hostedWindowVisible: Bool = false
     @Published var hostedSessionHeld: Bool = false
     @Published var hostedContextId: UInt32 = 0
     @Published var keepAliveActive: Bool = false
     @Published var keepAliveStatus: String = "off (starts with Hosted Window Test)"
+    @Published var hostedVariant: UInt = 0
+    @Published var selfCallBusy: Bool = false
 
     private var timer: Timer?
     private var audioPlayer: AVAudioPlayer?
@@ -171,6 +174,8 @@ final class CyanideMinimalModel: ObservableObject {
 
         // UIKit work must be on the main thread; button actions already are.
         startAudioKeepAlive()
+        KRWHostedWindowSetVariant(hostedSecureOverrides ? 1 : 0)
+        hostedVariant = hostedSecureOverrides ? 1 : 0
         let ctx = KRWHostedWindowShow()
         let ctxText = String(format: "0x%08x", ctx)
         KRECyanideMinimalLogLine("[ui] Hosted Window Test local window: contextId=\(ctxText) audio_keepalive=\(keepAliveActive ? 1 : 0) summary=\(KRWHostedWindowSummary())")
@@ -322,6 +327,165 @@ final class CyanideMinimalModel: ObservableObject {
             KRECyanideMinimalLogLine("[ui] Stop Hosted Window done (local hide only; no held Duo session): ctx=\(ctxText) ticks=\(KRWHostedWindowTickCount()) summary=\(KRWHostedWindowSummary())")
             refreshLogs()
         }
+    }
+
+    // MARK: - Test A: SpringBoard-owned UIWindow(s) registered via the same path
+
+    func runSpringBoardWindowTest() {
+        guard !busy else { return }
+        guard exploitReady else {
+            status = "Run Step 1 (kernel_session_start) first."
+            return
+        }
+        guard !sessionConsumed else {
+            status = "Duo session already consumed in this app launch (usedUp=1). Force-quit and reopen the app, run Step 1 again, then press Test A."
+            return
+        }
+        guard !hostedSessionHeld else {
+            status = "The Duo session is currently held. Press Stop / Cleanup first."
+            return
+        }
+        busy = true
+        status = "Test A: creating SpringBoard green/cyan test windows and registering both contexts from SpringBoard (session stays HELD with live pump; press Stop to clean up)…"
+        KRECyanideMinimalLogLine("[ui] Test A SpringBoard window pressed: A1=AXUIPassiveWindow/UIWindow green 140x140@(170,140) scene-attached; A2=plain UIWindow cyan 140x140@(170,300) sceneless; register both from SpringBoard; session held until Stop")
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRECyanideMinimalSpringBoardWindowTest()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.finishSpringBoardTest(result: result)
+            }
+        }
+    }
+
+    private func finishSpringBoardTest(result: Any) {
+        let initOK = (Self.value("init_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let opOK = (Self.value("op_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let sessionHeld = (Self.value("session_held", in: result) as? NSNumber)?.boolValue ?? false
+        let stopOK = (Self.value("stop_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let path = Self.value("path", in: result) as? String ?? "?"
+        let detail = Self.value("op_detail", in: result) as? String ?? ""
+        let errorText = Self.value("error", in: result) as? String ?? ""
+        let holdMs = (Self.value("hold_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+        let sessionPID = (Self.value("session_pid", in: result) as? NSNumber)?.intValue ?? -1
+        let alive = (Self.value("springboard_alive_after_stop", in: result) as? NSNumber)?.boolValue ?? false
+        let usedUp = (Self.value("used_up", in: result) as? NSNumber)?.boolValue ?? false
+        let requiresReboot = (Self.value("requires_reboot", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitAttempted = (Self.value("reinit_attempted", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitStarted = (Self.value("reinit_started", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitError = Self.value("reinit_error", in: result) as? String ?? ""
+        let ctx1 = (Self.value("sb_ctx1", in: result) as? NSNumber)?.uint32Value ?? 0
+        let ctx2 = (Self.value("sb_ctx2", in: result) as? NSNumber)?.uint32Value ?? 0
+        let reg1 = (Self.value("sb_reg1_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let reg2 = (Self.value("sb_reg2_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let client1Has = (Self.value("sb_client1_has_ctx", in: result) as? NSNumber)?.boolValue ?? false
+        let client1Count = (Self.value("sb_client1_count", in: result) as? NSNumber)?.intValue ?? -1
+        let server1Has = (Self.value("sb_server1_has_ctx", in: result) as? NSNumber)?.boolValue ?? false
+        let scene1Count = (Self.value("sb_scene1_count", in: result) as? NSNumber)?.intValue ?? -1
+        let scene1Ptr = (Self.value("sb_scene1_ptr", in: result) as? NSNumber)?.uint64Value ?? 0
+        let scene1Active = (Self.value("sb_scene1_active", in: result) as? NSNumber)?.boolValue ?? false
+        let scene1Valid = (Self.value("sb_scene1_valid", in: result) as? NSNumber)?.boolValue ?? false
+        let client2Has = (Self.value("sb_client2_has_ctx", in: result) as? NSNumber)?.boolValue ?? false
+        let client2Count = (Self.value("sb_client2_count", in: result) as? NSNumber)?.intValue ?? -1
+        let server2Has = (Self.value("sb_server2_has_ctx", in: result) as? NSNumber)?.boolValue ?? false
+        let scene2Count = (Self.value("sb_scene2_count", in: result) as? NSNumber)?.intValue ?? -1
+        let scene2Ptr = (Self.value("sb_scene2_ptr", in: result) as? NSNumber)?.uint64Value ?? 0
+        let scene2Active = (Self.value("sb_scene2_active", in: result) as? NSNumber)?.boolValue ?? false
+        let scene2Valid = (Self.value("sb_scene2_valid", in: result) as? NSNumber)?.boolValue ?? false
+
+        self.hostedSessionHeld = sessionHeld
+        if usedUp { self.sessionConsumed = true }
+        self.hostedWindowVisible = KRWHostedWindowIsVisible()
+
+        let c1 = String(format: "0x%08x", ctx1)
+        let c2 = String(format: "0x%08x", ctx2)
+        let a1 = "A1(green@170,140 scene) ctx=\(c1) reg=\(reg1 ? 1 : 0) client_has=\(client1Has ? 1 : 0)/count=\(client1Count) server_has=\(server1Has ? 1 : 0) scenes=\(scene1Count) scene=0x\(String(scene1Ptr, radix: 16))(active=\(scene1Active ? 1 : 0),valid=\(scene1Valid ? 1 : 0))"
+        let a2 = "A2(cyan@170,300 sceneless UIWindow) ctx=\(c2) reg=\(reg2 ? 1 : 0) client_has=\(client2Has ? 1 : 0)/count=\(client2Count) server_has=\(server2Has ? 1 : 0) scenes=\(scene2Count) scene=0x\(String(scene2Ptr, radix: 16))(active=\(scene2Active ? 1 : 0),valid=\(scene2Valid ? 1 : 0))"
+        var summary: String
+        if !initOK {
+            summary = "TEST A INIT FAILED (path=\(path)): \(errorText.isEmpty ? "see log" : errorText). Local hosted window: \(KRWHostedWindowSummary())."
+        } else if !opOK {
+            summary = "TEST A INIT PASS, OP FAILED: \(detail). Test windows were hidden/released on failure; session STOPPED (alive=\(alive ? 1 : 0))."
+        } else if sessionHeld {
+            summary = "TEST A DONE — SESSION HELD (live pump ON; press Stop to clean up). \(a1); \(a2). Look over Home/other apps: green square at (170,140) is the SpringBoard AXUIPassiveWindow attached to SpringBoard's scene; cyan square at (170,300) is a plain UIWindow initWithFrame: with NO windowScene — if the cyan square also shows, SpringBoard hosting rendered a sceneless SpringBoard context. Check log [hosted] VERIFY lines for client/server dict & scene details."
+        } else if stopOK {
+            summary = "TEST A DONE — \(a1); \(a2). Session stopped (hold \(String(format: "%.1f", holdMs)) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0))."
+        } else {
+            summary = "TEST A DONE but STOP/CLEANUP ISSUE: stop_ok=0 requiresReboot=\(requiresReboot ? 1 : 0) alive=\(alive ? 1 : 0). \(a1); \(a2)."
+        }
+        if reinitAttempted && !reinitStarted {
+            summary += " Same-process re-init refused as expected (\(reinitError.isEmpty ? "usedUp" : reinitError))."
+        } else if reinitAttempted && reinitStarted {
+            summary += " Unexpected same-process re-init succeeded; stopped again."
+        }
+        if usedUp {
+            summary += " Duo session consumed — force-quit & reopen for the next test."
+        }
+        if requiresReboot {
+            summary += " cleanup requires reboot."
+        }
+        status = summary
+        KRECyanideMinimalLogLine("[ui] Test A result: \(summary)")
+        refreshLogs()
+    }
+
+    // MARK: - Test B: app-process self-call + entitlement/CAContext probe (no Duo)
+
+    func runSelfCallDiagnostics() {
+        guard !busy else { return }
+        guard !hostedSessionHeld else {
+            status = "A Duo session is currently held (Test A or keep-session). Press Stop / Cleanup first; Test B itself does not use Duo."
+            return
+        }
+        busy = true
+        status = "Test B: app-side SBSAccessibilityWindowHostingController self-call + entitlement/CAContext probe (no Duo session)…"
+        KRECyanideMinimalLogLine("[ui] Test B self-call diagnostics pressed (no Duo session; entitlements + CAContext displayable probe + app-side controller call)")
+        refreshLogs()
+        if !KRWHostedWindowIsVisible() {
+            startAudioKeepAlive()
+            KRWHostedWindowSetVariant(hostedSecureOverrides ? 1 : 0)
+            let ctx = KRWHostedWindowShow()
+            hostedContextId = ctx
+            hostedWindowVisible = KRWHostedWindowIsVisible()
+            KRECyanideMinimalLogLine("[ui] Test B local window ready: contextId=\(String(format: "0x%08x", ctx)) visible=\(hostedWindowVisible ? 1 : 0)")
+        }
+        let ctx = hostedContextId
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRWHostedSelfCallDiagnostics(ctx)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.finishSelfCallDiagnostics(result: result, ctx: ctx)
+            }
+        }
+    }
+
+    private func finishSelfCallDiagnostics(result: Any, ctx: UInt32) {
+        let entitlementSummary = Self.value("entitlement_summary", in: result) as? String ?? "?"
+        let hostingEnt = Self.value("hosting_entitlement", in: result) as? String ?? "?"
+        let displayableEnt = Self.value("displayable_entitlement", in: result) as? String ?? "?"
+        let caProbeAny: Any = Self.value("ca_probe", in: result) ?? [:]
+        let caCreated = (Self.value("created", in: caProbeAny) as? NSNumber)?.boolValue ?? false
+        let caValid = (Self.value("valid", in: caProbeAny) as? NSNumber)?.intValue ?? -1
+        let caContextId = (Self.value("context_id", in: caProbeAny) as? NSNumber)?.uint32Value ?? 0
+        let caDisplayId = (Self.value("display_id", in: caProbeAny) as? NSNumber)?.intValue ?? -1
+        let caException = Self.value("exception", in: caProbeAny) as? String ?? ""
+        let classFound = (Self.value("class_found", in: result) as? NSNumber)?.boolValue ?? false
+        let invoked = (Self.value("invoked", in: result) as? NSNumber)?.boolValue ?? false
+        let exceptionText = Self.value("exception", in: result) as? String ?? ""
+        let connectionCleared = (Self.value("connection_cleared", in: result) as? NSNumber)?.boolValue ?? false
+        let dictInvokeCount = (Self.value("client_dict_after_invoke_count", in: result) as? NSNumber)?.intValue ?? -1
+        let dictWaitCount = (Self.value("client_dict_after_wait_count", in: result) as? NSNumber)?.intValue ?? -1
+        let dictInvokeDesc = Self.value("client_dict_after_invoke_desc", in: result) as? String ?? ""
+        let sigArgs = Self.value("signature_args", in: result) as? String ?? "?"
+
+        let ctxText = String(format: "0x%08x", ctx)
+        let summary = "TEST B DONE (ctx=\(ctxText), no Duo session). Entitlements: hosting=\(hostingEnt) displayable-context=\(displayableEnt) [\(entitlementSummary)]. CAContext remoteContextWithOptions(displayable): created=\(caCreated ? 1 : 0) valid=\(caValid) contextId=0x\(String(caContextId, radix: 16)) displayId=\(caDisplayId)\(caException.isEmpty ? "" : " exception=\(caException)"). App-side SBSAccessibilityWindowHostingController: class_found=\(classFound ? 1 : 0) invoked=\(invoked ? 1 : 0) exception=\(exceptionText.isEmpty ? "none" : exceptionText) connection_cleared_after_1.2s=\(connectionCleared ? 1 : 0) client_dict_count after_invoke=\(dictInvokeCount) after_wait=\(dictWaitCount) dict=\(dictInvokeDesc) sig_args=[\(sigArgs)]. Expected: rejected by SpringBoard server because this app lacks com.apple.springboard.accessibility-window-hosting (server authenticates non-self pid); local window remains \(KRWHostedWindowSummary())."
+        status = summary
+        KRECyanideMinimalLogLine("[ui] Test B result: \(summary)")
+        refreshLogs()
     }
 
     // MARK: - Background keep-alive (silent audio, UIBackgroundModes audio)
@@ -545,6 +709,13 @@ struct CyanideMinimalView: View {
                     }
                     .toggleStyle(SwitchToggleStyle(tint: .green))
                     .disabled(model.busy || model.sessionConsumed || model.hostedSessionHeld || model.hostedWindowVisible)
+                    Toggle(isOn: $model.hostedSecureOverrides) {
+                        Text("TrollSpeed secure overrides (_isSecure/_shouldCreateContextAsSecure=YES; needs secure-mode entitlement)")
+                            .font(.caption2)
+                            .lineLimit(2)
+                    }
+                    .toggleStyle(SwitchToggleStyle(tint: .green))
+                    .disabled(model.busy || model.hostedSessionHeld || model.hostedWindowVisible)
                     HStack(spacing: 8) {
                         Button {
                             model.runHostedWindowTest()
@@ -567,6 +738,32 @@ struct CyanideMinimalView: View {
                         .tint(.red)
                         .disabled(model.busy || !(model.hostedWindowVisible || model.hostedSessionHeld))
                     }
+                    HStack(spacing: 8) {
+                        Button {
+                            model.runSpringBoardWindowTest()
+                        } label: {
+                            Label("Test A: SpringBoard window", systemImage: "square.on.square")
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.purple)
+                        .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld)
+                        Button {
+                            model.runSelfCallDiagnostics()
+                        } label: {
+                            Label("Test B: self-call + probe", systemImage: "wrench.and.screwdriver")
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.blue)
+                        .disabled(model.busy || model.hostedSessionHeld)
+                    }
+                    Text("Test A: SpringBoard AXUIPassiveWindow green@(170,140) + sceneless UIWindow cyan@(170,300), both registered from SpringBoard; session stays HELD → press Stop to clean up. Test B: app-side direct call + entitlement/CAContext probe (no Duo session).")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(3)
                     Text("ctx=\(String(format: "0x%08x", model.hostedContextId)) held=\(model.hostedSessionHeld ? 1 : 0) audio=\(model.keepAliveStatus) | \(KRWHostedWindowSummary())")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundColor(.secondary)
