@@ -10,6 +10,7 @@
 #import <mach/mach_time.h>
 #import <stdarg.h>
 #import <stdio.h>
+#import <stdlib.h>
 #import <string.h>
 #import <sys/sysctl.h>
 #import <sys/time.h>

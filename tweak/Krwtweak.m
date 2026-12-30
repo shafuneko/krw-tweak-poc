@@ -16,6 +16,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <dispatch/dispatch.h>
 #import <dlfcn.h>
 #import <fcntl.h>
 #import <limits.h>

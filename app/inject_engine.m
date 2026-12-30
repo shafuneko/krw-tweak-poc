@@ -9,6 +9,7 @@
 #import "remotecall/duo_worker_io.h"
 
 #import <CommonCrypto/CommonDigest.h>
+#import <dispatch/dispatch.h>
 #import <errno.h>
 #import <fcntl.h>
 #import <mach/mach_time.h>
@@ -52,7 +53,7 @@ static NSString *KREInjectTimestamp(void) {
 static void KREInjectAppendReport(NSString *line) {
     NSString *entry = [NSString stringWithFormat:@"%@ %@\n",
         KREInjectTimestamp(), line ?: @""];
-    const char *path = KREInjectLogPath().fileSystemRepresentation;
+    const char *path = [KREInjectLogPath() fileSystemRepresentation];
     const char *bytes = entry.UTF8String;
     if (!path || !bytes) return;
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
