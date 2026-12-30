@@ -18,6 +18,7 @@ final class CyanideMinimalModel: ObservableObject {
     @Published var status: String = "Idle. Step 1: Run Exploit. Then pick ONE one-shot test (Init → op → stop)."
     @Published var busy: Bool = false
     @Published var exploitReady: Bool = false
+    @Published var exploitStopped: Bool = false
     @Published var sessionConsumed: Bool = false
     @Published var logPath: String = ""
     // Hosted Window Test state
@@ -84,6 +85,11 @@ final class CyanideMinimalModel: ObservableObject {
                 guard let self else { return }
                 self.busy = false
                 self.exploitReady = ok
+                if ok {
+                    self.exploitStopped = false
+                    self.hostedSessionHeld = false
+                    self.hostedWindowVisible = KRWHostedWindowIsVisible()
+                }
                 self.status = statusText
                 self.refreshLogs()
             }
@@ -222,6 +228,7 @@ final class CyanideMinimalModel: ObservableObject {
         let invokeMode = Self.value("hosted_invoke_mode", in: result) as? String ?? "?"
         let unregisterSupported = (Self.value("hosted_unregister_supported", in: result) as? NSNumber)?.boolValue ?? false
         let ctrl = (Self.value("hosted_ctrl", in: result) as? NSNumber)?.uint64Value ?? 0
+        let backend = detail.contains("direct_server=1") ? "direct-server" : "client-controller"
 
         let ctxText = String(format: "0x%08x", ctx)
         let holdText = String(format: "%.1f", holdMs)
@@ -245,9 +252,9 @@ final class CyanideMinimalModel: ObservableObject {
         } else if !opOK {
             summary = "INIT PASS, HOSTED REGISTER FAILED (ctx=\(ctxText)): \(detail). Session STOPPED (hold \(holdText) ms, alive=\(alive ? 1 : 0)). See [hosted] log lines."
         } else if sessionHeld {
-            summary = "HOSTED REGISTERED (ctx=\(ctxText), invoke=\(invokeMode), ctrl=0x\(String(ctrl, radix: 16)), unregister_supported=\(unregisterSupported ? 1 : 0)) — SESSION HELD: pump stays ON 25 ms and the Duo session is kept ACTIVE (keep_requested=\(keepRequested ? 1 : 0)). Look for the green KRW HOSTED #N panel over this app / Home / other apps; press Stop Hosted Window to unregister + pump OFF + stop."
+            summary = "HOSTED REGISTERED (ctx=\(ctxText), backend=\(backend), invoke=\(invokeMode), ctrl=0x\(String(ctrl, radix: 16)), unregister_supported=\(unregisterSupported ? 1 : 0)) — SESSION HELD: pump stays ON 25 ms and the Duo session is kept ACTIVE (keep_requested=\(keepRequested ? 1 : 0)). Look for the green KRW HOSTED #N panel over this app / Home / other apps; press Stop Hosted Window to unregister + pump OFF + stop."
         } else if stopOK {
-            summary = "HOSTED REGISTERED (ctx=\(ctxText), invoke=\(invokeMode), ctrl=0x\(String(ctrl, radix: 16)), unregister_supported=\(unregisterSupported ? 1 : 0)) — Duo session stopped immediately (pump OFF; hold \(holdText) ms, stop \(stopText) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0)). Look for the green KRW HOSTED #N panel; press Home/other app to test background rendering; press Stop Hosted Window to hide it locally."
+            summary = "HOSTED REGISTERED (ctx=\(ctxText), backend=\(backend), invoke=\(invokeMode), ctrl=0x\(String(ctrl, radix: 16)), unregister_supported=\(unregisterSupported ? 1 : 0)) — Duo session stopped immediately (pump OFF; hold \(holdText) ms, stop \(stopText) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0)). Look for the green KRW HOSTED #N panel; press Home/other app to test background rendering; press Stop Hosted Window to hide it locally."
         } else {
             summary = "HOSTED REGISTERED but STOP/CLEANUP ISSUE (ctx=\(ctxText)): stop_ok=0 stop=\(stopText) ms requiresReboot=\(requiresReboot ? 1 : 0) alive=\(alive ? 1 : 0)."
         }
@@ -330,6 +337,64 @@ final class CyanideMinimalModel: ObservableObject {
     }
 
     // MARK: - Test A: SpringBoard-owned UIWindow(s) registered via the same path
+
+    func stopExploitAndCleanup() {
+        guard !busy else { return }
+        KRECyanideMinimalLogLine("[ui] Stop / Cleanup Exploit pressed (hide local window, stop audio keep-alive, stop held Duo session if any, kernel_session_shutdown → terminus_backend_shutdown → krw_deinit)")
+        busy = true
+        status = "Stop / Cleanup Exploit: stopping held session (if any), kernel_session_shutdown → terminus_backend_shutdown → krw_deinit…"
+        KRWHostedWindowHide()
+        hostedWindowVisible = false
+        stopAudioKeepAlive()
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRECyanideMinimalStopExploit()
+            let ok = (Self.value("ok", in: result) as? NSNumber)?.boolValue ?? false
+            let stopOK = (Self.value("stop_ok", in: result) as? NSNumber)?.boolValue ?? false
+            let shutdownRC = (Self.value("shutdown_rc", in: result) as? NSNumber)?.intValue ?? -999
+            let readyAfter = (Self.value("ready_after", in: result) as? NSNumber)?.boolValue ?? true
+            let activeAfter = (Self.value("active_after", in: result) as? NSNumber)?.boolValue ?? true
+            let krwReadyAfter = (Self.value("krw_ready_after", in: result) as? NSNumber)?.boolValue ?? true
+            let needsRestart = (Self.value("needs_restart", in: result) as? NSNumber)?.boolValue ?? true
+            let needsReopen = (Self.value("needs_reopen", in: result) as? NSNumber)?.boolValue ?? false
+            let requiresReboot = (Self.value("requires_reboot", in: result) as? NSNumber)?.boolValue ?? false
+            let reopenSuffices = (Self.value("reopen_suffices", in: result) as? NSNumber)?.boolValue ?? false
+            let duoUsedUp = (Self.value("duo_used_up", in: result) as? NSNumber)?.boolValue ?? true
+            let heldStopped = (Self.value("held_session_stopped", in: result) as? NSNumber)?.boolValue ?? false
+            let canSame = (Self.value("can_reexploit_same_process", in: result) as? NSNumber)?.boolValue ?? false
+            let errorText = Self.value("error", in: result) as? String ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.exploitReady = false
+                self.exploitStopped = true
+                self.hostedSessionHeld = false
+                self.hostedWindowVisible = false
+                self.sessionConsumed = duoUsedUp
+                var summary: String
+                if stopOK && !needsRestart {
+                    summary = "EXPLOIT STOPPED — kernel_session_shutdown ok=1 (krw_deinit / carrier restore), ready_after=\(readyAfter ? 1 : 0) active_after=\(activeAfter ? 1 : 0) krw_ready_after=\(krwReadyAfter ? 1 : 0), needs_restart=0, requiresReboot=\(requiresReboot ? 1 : 0). Safe to force-quit / relaunch the app without a device reboot."
+                    if duoUsedUp {
+                        summary += " Duo worker usedUp=1 → force-quit & reopen the app for another Duo session (device reboot NOT needed; needs_reopen=\(needsReopen ? 1 : 0) reopen_suffices=\(reopenSuffices ? 1 : 0))."
+                    } else if canSame {
+                        summary += " Duo worker unused → you can press Run Exploit again in this same process, or force-quit & reopen."
+                    } else {
+                        summary += " You can press Run Exploit again in this same process (kernel only)."
+                    }
+                } else if needsRestart {
+                    summary = "STOP WARNING — kernel_session_shutdown ok=\(ok ? 1 : 0) rc=\(shutdownRC) but needs_restart=1 (krw_error=\(errorText.isEmpty ? "none" : errorText)). Cleanup incomplete: reboot the device before the next exploit attempt."
+                } else {
+                    summary = "STOP ISSUE — kernel_session_shutdown rc=\(shutdownRC) ok=\(ok ? 1 : 0) stop_ok=\(stopOK ? 1 : 0) ready_after=\(readyAfter ? 1 : 0) active_after=\(activeAfter ? 1 : 0) krw_ready_after=\(krwReadyAfter ? 1 : 0) needs_restart=\(needsRestart ? 1 : 0) krw_error=\(errorText.isEmpty ? "none" : errorText). See [stop] log lines."
+                }
+                if heldStopped {
+                    summary += " Held Duo session was stopped and cleaned up first."
+                }
+                self.status = summary
+                KRECyanideMinimalLogLine("[ui] Stop / Cleanup Exploit result: \(summary)")
+                self.refreshLogs()
+            }
+        }
+    }
 
     func runSpringBoardWindowTest() {
         guard !busy else { return }
@@ -546,6 +611,19 @@ final class CyanideMinimalModel: ObservableObject {
         refreshLogs()
     }
 
+    private func stopAudioKeepAlive() {
+        let wasActive = keepAliveActive
+        audioPlayer?.stop()
+        audioPlayer = nil
+        if wasActive {
+            try? AVAudioSession.sharedInstance().setActive(
+                false, options: [.notifyOthersOnDeactivation])
+        }
+        keepAliveActive = false
+        keepAliveStatus = "off (stopped by Stop / Cleanup)"
+        KRECyanideMinimalLogLine("[keepalive] stopped by Stop / Cleanup (was_active=\(wasActive ? 1 : 0))")
+    }
+
     private static func silentWAVData(sampleRate: UInt32, seconds: UInt32) -> Data {
         let channels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
@@ -690,12 +768,27 @@ struct CyanideMinimalView: View {
             .buttonStyle(.borderedProminent)
             .disabled(model.busy)
 
+            Button {
+                model.stopExploitAndCleanup()
+            } label: {
+                Label("Stop / Cleanup Exploit (krw_deinit; safe exit, no reboot)", systemImage: "power")
+                    .font(.caption.bold())
+                    .frame(maxWidth: .infinity, minHeight: 34)
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .disabled(model.busy || !(model.exploitReady || model.hostedSessionHeld || model.hostedWindowVisible || model.keepAliveActive))
+
             HStack {
                 Spacer()
-                Text(model.busy ? "Busy…" : (model.exploitReady ? "READY — KRW ready" : "Not READY"))
+                Text(model.busy ? "Busy…" : (model.exploitReady ? "READY — KRW active" : (model.exploitStopped ? "STOPPED — safe to close (no reboot)" : "Not READY")))
                     .font(.caption2.monospaced())
-                    .foregroundColor(model.exploitReady ? .green : .secondary)
+                    .foregroundColor(model.exploitReady ? .green : (model.exploitStopped ? .orange : .secondary))
             }
+            Text("Press Stop / Cleanup before force-quitting: it stops any held Duo session, turns the pump OFF, calls Cyanide kernel_session_shutdown (krw_deinit) and logs needs_restart / requires_reboot / reopen_suffices. After a clean Stop (requiresReboot=0) app relaunch is enough for another Duo session; no device reboot needed.")
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundColor(.secondary)
+                .lineLimit(3)
 
             if model.exploitReady {
                 VStack(alignment: .leading, spacing: 6) {

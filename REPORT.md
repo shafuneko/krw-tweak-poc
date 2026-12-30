@@ -1,6 +1,6 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
-> **現行構成（2026-12-30 の Hosted Window 診断ビルド追加後）は §19 を参照。§18 は Hosted Window Test 初版（c979bac）。**
+> **現行構成（2026-12-30 のクラス dlopen + direct-server fallback + Stop/Cleanup 追加後）は §20 を参照。§19 は診断ビルド、§18 は Hosted Window Test 初版（c979bac）。**
 > §17 は M1.5c（2c〜2f 一括）と M2 Inject Tweak、§16 は live pump 対応、§15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
 > （`cyanide_compat.m` 経由）の記録であり、§13 の混成構成は実機 panic を受けて廃止・
 > `cyanide_compat.m` は削除済み。
@@ -1298,3 +1298,91 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - **背景描画**: explicit `CATransaction commit`+`flush` で背景のフレーム更新が続くかは実機次第。止まる場合の対策（displayable-context 借用、background CA transaction / `_accessibilityInit` / plugin 起動 `__completeAndRunAsPlugin`、`_shouldCreateContextAsSecure` + secure-mode、jetsam entitlement 等）は次段。
 - **keep-session / Test A の運用**: session を保持したまま force-quit しないこと（Stop / Cleanup を必ず押す）。Test A の Stop で両 context の unregister が効くか、窓が消えるか、+30/+60 秒 alive が維持されるかは実機確認待ち。
 - **代替経路（displayable-context が借用不可の場合）**: SpringBoard 所有の UIWindow（Test A の A1 が表示できる前提）に、アプリのローカル HTTP サーバから WKWebView / HTML を読み込ませる、またはネイティブビューを RemoteCall で構築する方式（旧 overlay-poc v11 の延長）。自アプリの CAContext を跨プロセス表示する権限問題を回避できる見込み。ただし RemoteCall の操作量・HTML/HUD 更新経路・セッション保持/停止の設計が必要。
+
+---
+
+## 20. 原因判明（c979bac 実機ログ）: SpringBoard に SBSAccessibilityWindowHostingController クラスが無い → dlopen + direct-server fallback + Stop/Cleanup
+
+### 20.1 オーナー実機ログ（c979bac / hosted-cyanide-latest）で判明したこと
+
+- local window は正常: `KRWHostedTestWindow frame=@(0,0 402x874) window_level=10000010.0 hidden=0 key=1 responds_contextId=1 _contextId=0xcabd1083 panel=@(12,96 140x140) panel_color=bright_green`。
+- Duo init PASS: `TerminusDuoGeneralSessionStart=1 ... duoPID=37`（650 ms）。
+- 登録ステップで即失敗:
+  - `[hosted] class lookup r_class("SBSAccessibilityWindowHostingController")=0x0 call_ok=1`
+  - `[hosted] class lookup fallback r_dlsym_call("objc_getClass", "SBSAccessibilityWindowHostingController")=0x0 call_ok=1`
+  - `[ui] Hosted Window Test result: INIT PASS, HOSTED REGISTER FAILED (ctx=0xcabd1083): ctx=0xcabd1083 cls_found=0 ctrl_cls=0x0 ctrl=0x0 sig_source=none nargs=0 retlen=0 invoke_mode=none invoke_ok=0`
+  - `=== ONE-SHOT RESULT: step=hosted-window-register ... op_ok=0 ... error=op failed`
+- **結論: SpringBoard プロセスに SpringBoardServices.framework のクライアントクラス `SBSAccessibilityWindowHostingController` がロードされていない**ため、`objc_getClass` が nil を返し、登録処理は `invoke` に到達する前に abort していた。Home/他アプリでパネルが出なかったのは「単に登録されていなかった」ため。`_contextId`・ローカル窓・1 秒タイマー（背景含む）・silent audio keep-alive は正常（背景で tick 継続、audio_keepalive=1 / audio_playing=1、bg_time_remaining は巨大値）。
+- 前回 c979bac の fallback は `dlopen(SpringBoardServices, RTLD_NOW=2)` を 1 回だけ試し、`dlerror` をログしていなかった（ログ抜粋にも dlopen の成否が出ていなかった）。SkydiveiOS（2026-12 更新）は `dlopen(path, RTLD_LAZY)` → `NSClassFromString` を使っている。RTLD_NOW のシンボル解決失敗や別クラス名・別フレームワークの可能性を潰す必要がある。
+- 追加要望（オーナー）: Stop / クリーンアップで端末再起動なしに再 Exploit できるように（Cyanide kernel session / Duo usedUp の扱い）。
+
+### 20.2 修正内容
+
+**1) クラス取得の強化（`KRECyanideHostedLookupClass` / `KRECyanideLookupClassOnce` / `KRECyanideProbeHostingClasses`）**
+
+- 3 経路で取得: `r_class` → `r_dlsym_call("objc_getClass", …)` → `NSClassFromString`（`r_nsstr_retained` で作った NSString を渡す）。
+- pre-dlopen で候補クラスを probe（存在有無を 1 行でログ）: `SBSAccessibilityWindowHostingController`, `SBSAccessibilityWindowHostingSpecification`, `SBAccessibilityWindowHostingController`, `SBAccessibilityWindowHostingControllerServer`, `SBAccessibilityWindowHostingSpecification`, `AXUIPassiveWindow`, `SBHUDWindow`, `UIWindow`。
+- `dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", flags)` を **flags = 0x101 (RTLD_LAZY|RTLD_GLOBAL), 1 (RTLD_LAZY), 0x102 (RTLD_NOW|RTLD_GLOBAL), 2 (RTLD_NOW)** の順に試し、各試行の handle と `dlerror`（`r_dlsym_call("dlerror")` の戻り文字列を readback）をログ。成功したら break。
+- dlopen 後（失敗時も）に同じ 3 経路と候補 probe を再実行し、ログに残す。
+
+**2) Direct-server fallback（`KRECyanideDirectServerRegister` / `KRECyanideDirectServerEnd` / `KRECyanideSpringBoardServerObject`）**
+
+- クライアントクラスが無い / alloc-init 失敗 / `respondsToSelector:` 無し / クライアント登録が server で確認できない（`server_has_ctx=0`）場合の fallback。
+- SpringBoard の `[UIApplication sharedApplication]`（`SpringBoard : UISystemShellApplication` シングルトン）の ivar `_accessibilityWindowHostingController`（=`SBAccessibilityWindowHostingControllerServer`）を取得。ivar 名・全 ivar 一覧・クラス名をログ。`class_copyIvarList` の substring fallback 付き。
+- `require` するのは server インスタンスの **`_beginHostingWindowWithContextID:(unsigned int) atLevel:(double)`**（private）。`respondsToSelector:` で `_beginHostingWindowWithContextID:atLevel:`, `_endHostingWindowWithContextID:`, `registerWindowWithContextID:atLevel:`, `unregisterWindowWithContextID:` を確認・ログ。
+- 呼び出しは **SpringBoard の main thread** 上で `r_msg2_main_raw(server, "_beginHostingWindowWithContextID:atLevel:", &ctx(4B), sizeof, &level(8B), sizeof, NULL, 0, NULL, 0)`。iOS 18.2 のリバース実装ではこのメソッドが `FBSceneManager createSceneWithDefinition:` → `FBSSceneContext initWithCAContextID:level:` → `attachSceneContext:` を行い、`dispatch_assert_queue_V2(main)` があるので main 実行が必須。BSServiceConnection / `FBServiceClientAuthenticator`（entitlement 検査）を完全に回避し、SpringBoard 内の既存 server オブジェクトを直接使う。
+- 呼び出し後に 300 ms 待ち（live pump で main queue が回る）、`KRECyanideInspectSpringBoardServer()` で `_contextIDToScene` / scene の `isActive` / `isValid` を再確認。成功なら `gKRWHostedServerObj` / `gKRWHostedUseDirectServer` / `gKRWHostedCtrlPID` を保存し、op_detail に `direct_server=1 server=… main_ok=1 srv_has_ctx=… scene=…` を記録。
+- Stop / Test A cleanup では `_endHostingWindowWithContextID:` を main thread で呼んで解除（クライアント経路の `unregisterWindowWithContextID:` も併用可）。
+- Hosted Window Test (`KRECyanideRunHostedRegisterOp`) と Test A (`KRECyanideRunSpringBoardWindowOp`) の両方を「クライアント経路 → 必要なら direct-server fallback」の順に変更。op_detail は `client{...} direct{...}` の両方を残す。Swift の status は `backend=direct-server` / `backend=client-controller` を表示。
+- 結果 dict に direct fallback の検証値（`hosted_server_*`, `hosted_scene_*` など既存キー）が入る。Test A では `sb_*` に加え `direct_used` を detail に表示。
+
+**3) 背景描画・状態の観測強化（`app/krw_hosted_window.m`）**
+
+- 毎秒 tick ログに追加: `window_hidden`, `window_alpha`, `layer_hidden`, `layer_opacity`, `ctx`, `bg_time_remaining`, `dt_ms`, `ca_flush=1`, `indicator=yellow|blue`。背景で window の hidden/alpha/layer が変わらないか、CA flush 後のフレームが進むかをログで追える。
+
+**4) Stop / Cleanup Exploit（`KRECyanideMinimalStopExploit()` + UI）**
+
+- 新 C API `KRECyanideMinimalStopExploit()`:
+  1. アクティブな Duo/RemoteCall session（`TerminusDuoGeneralSessionActive` / `krw_duo_general_session_active` / `remote_call_duo_session_active` / `remote_call_has_local_state`）があれば `KRECyanideMinimalHostedWindowStopSession()` を先に実行（unregister / direct end → Test A 窓 hide/release → pump OFF → `TerminusDuoGeneralSessionStop` → 再 Init probe → +30/+60 POST_STOP_CHECK）。
+  2. `kernel_session_shutdown()` を呼ぶ（Cyanide `kernel_session.m`: `terminus_backend_shutdown()` → `krw_deinit()`（`KRWAPICleanupContext`: bulk 終了 → transport quiesce → carrier teardown/restore → `gContext=nil`）、gTerminusBackendMode/g_kernel_base/slide クリア）。
+  3. 前後状態と teardown 結果を `[stop]` ログで fsync: `before(ready/active/krw_ready)`, `after(ready/active/krw_ready)`, `needs_restart`（`terminus_backend_needs_restart()` = cleanup incomplete/KASLR/requires reboot 系）, `needs_reopen`（`terminus_backend_needs_reopen()` = helper でなく Duo usedUp なら true）, `duo_used_up_before/after`, `requires_reboot`（`TerminusDuoCleanupRequiresReboot()`）, `reopen_suffices`（`TerminusDuoCleanupReopenSuffices()`）, `shutdown_rc`, `krw_error`。`[stop] RESULT: ok=… safe_to_close_app=… can_reexploit_kernel_same_process=… can_reexploit_same_process=…` を出す。
+- UI: Run Exploit の直下に **Stop / Cleanup Exploit (krw_deinit; safe exit, no reboot)** ボタン（赤）。押下時は main thread で `KRWHostedWindowHide()` → `stopAudioKeepAlive()`（AVAudioPlayer stop, AVAudioSession deactivate, `[keepalive] stopped by Stop / Cleanup`）→ workQueue で `KRECyanideMinimalStopExploit()` → 結果を status に表示。`exploitReady=false`, `exploitStopped=true`, `hostedSessionHeld=false`, `sessionConsumed=duo_used_up` に更新。ヘッダは `STOPPED — safe to close (no reboot)` を表示。Run Exploit ボタンは再び有効になり、同プロセス再 Exploit を試せる。
+- 期待される画面 status: `EXPLOIT STOPPED — kernel_session_shutdown ok=1 (krw_deinit / carrier restore), ready_after=0 active_after=0 krw_ready_after=0, needs_restart=0, requiresReboot=0. Safe to force-quit / relaunch the app without a device reboot.` + Duo 使用済みなら `Duo worker usedUp=1 → force-quit & reopen the app for another Duo session (device reboot NOT needed; needs_reopen=1 reopen_suffices=1)`。`needs_restart=1` のときのみ `STOP WARNING … reboot the device` を表示。
+- 同プロセス再 Exploit の根拠: `krw_api.m` の `krw_init()` は `krw_deinit()` 後 `gContext=nil` から新しい `KRWContext` を初期化できる（`KRWAPICleanupContext` が bulk/transport/carrier を順に復元）。一方 Duo worker は `gTerminusDuoWorkerUsed` がプロセス寿命でリセットされないため、Duo セッション使用後はアプリ再起動が必要（device reboot は不要）。`needs_restart=0` なら clean Stop 後の force-quit / アプリ再起動でそのまま再実行できる想定。
+- 注意: Stop / Cleanup を押さずに force-quit した場合、carrier が復元されないので panic の危険がある。UI の注記と README で Stop 必須を明記。
+
+**5) ドキュメント/CI**
+
+- README / REPORT §20 更新。`_tools/gen_xcodeproj.py` のファイル一覧は前回から変更なし（`krw_hosted_diag.{h,m}` は既に追加済み）。CI push で `hosted-cyanide-latest` 更新（SHA256 は Release asset 参照）。
+- vendored Cyanide は無改変。krw-engine の RemoteCall は不使用（混成禁止維持）。
+
+### 20.3 実機確認手順（オーナー向け、詳細は README）
+
+1. 最新の `hosted-cyanide-latest` を署名・インストール。
+2. 起動 → **1. Run Exploit** → `READY — KRW active` → **Hosted Window Test**（keep OFF / secure OFF）。
+   - `[hosted]` ログで dlopen(SpringBoardServices) の handle/dlerror、post-dlopen の class lookup / probe、クライアント経路または `[hosted] direct-server …` の lookup / responds / call / result、`[hosted] VERIFY`（`srv_has_ctx`, `scene`, `scene_active`, `scene_valid`）を確認。
+   - アプリ内パネル → **Home / 他アプリ**で `KRW HOSTED #N` が表示され #N が増えるか確認。背景 tick ログの `window_hidden=0 window_alpha=1.00 layer_hidden=0 layer_opacity=1.00 … ca_flush=1` を確認。
+   - **Stop Hosted Window** でローカル窓を隠す。
+3. **Stop / Cleanup Exploit** を押す → `[stop]` ログ（`kernel_session_shutdown ok=1`, `needs_restart=0`, `requires_reboot=0`, `reopen_suffices=…`, `duo_used_up=…`）と画面 status を確認。
+4. force-quit → アプリを再起動 → **Run Exploit** → READY になるか確認（**device reboot 不要**、SpringBoard panic / TARGET_GONE なし）。Duo 未使用で Stop した場合は、同プロセスでそのまま Run Exploit を再試行できるかも確認（成功/失敗をログで）。
+5. 余力があれば Test B（Duo 不使用; entitlement / CAContext probe / connection_cleared）→ Stop / Cleanup、Test A（SpringBoard 緑/シアン窓、direct-server fallback の確認、Stop で cleanup）→ Stop / Cleanup Exploit も確認。
+6. `Documents/krw-engine.log` を共有。
+
+### 20.4 結果の読み方
+
+- `dlopen(SpringBoardServices, flags=…) -> handle=0x…` が非ゼロ、post-dlopen で `SBSAccessibilityWindowHostingController=0x…` → クライアント経路で register。`VERIFY` の `srv_has_ctx=1 scene=… scene_active=1 scene_valid=1` でサーバ側 scene 作成を確認。
+- dlopen が全 flags で 0 / class が 0 でも、`direct-server responds _beginHostingWindowWithContextID:atLevel:=1`、`direct-server call … main_ok=1`、`direct-server result … srv_has_ctx=1 scene_active=1` → direct-server backend で登録成功。Home/他アプリの表示を確認。
+- direct-server でも `server=0x0` / `responds_begin=0` / `srv_has_ctx=0` / `scene=nil` → SpringBoard の server ivar 名・クラス・メソッドが iOS 27.2.1 で異なるか、scene 作成・attach が失敗。ログの `app_ivars=[…]`, `server_class=…`, `scene_map=…` を共有。
+- 登録成功（`srv_has_ctx=1 scene_active=1`）なのに Home/他アプリで表示されない → 登録は完了しており、残るは **自アプリ CAContext の cross-process / background 描画**（`com.apple.QuartzCore.displayable-context` entitlement gate の可能性）。Test B の `entitlements`/`ca_probe`（`displayable=missing`, `displayId=0` 等）と tick ログ（`app_state=2`, `window_hidden=0`, `alpha/layer` 不変, `ca_flush=1`）で切り分け、次段の entitlement 借用（cetacean `hosted_overlay` の OSEntitlementsReadOnly 差し替えを Cyanide KRW へ移植。QuartzCore の audit_token キャッシュに注意）や background CA 対策へ。
+- Stop: `[stop] kernel_session_shutdown ok=1 … after(ready=0 active=0 krw_ready=0) needs_restart=0 … requires_reboot=0` なら carrier 復元成功。`needs_restart=1` なら `krw_deinit` 失敗または cleanup incomplete なのでデバイス再起動が必要。Stop 後の force-quit / アプリ再起動で panic する場合は `[stop]` ログ（`krw_error` 含む）を共有。
+- `duo_used_up=1` / `needs_reopen=1` / `reopen_suffices=1` は仕様（Duo worker は 1 プロセス 1 回）。device reboot は不要で、アプリを force-quit → 再起動すれば次の Duo テストが可能。
+
+### 20.5 未検証項目・次段
+
+- 実機での dlopen(SpringBoardServices) の成否（flags 0x101 / 1 / 0x102 / 2 のどれで成功するか、dlerror 内容）、post-dlopen でのクラス取得可否、候補 probe の結果。
+- Direct-server fallback が iOS 27.2.1 で動くか: SpringBoard の `_accessibilityWindowHostingController` インスタンスの有無、`_beginHostingWindowWithContextID:atLevel:` / `_endHostingWindowWithContextID:` への responds、main thread 呼び出し後の `_contextIDToScene` / `FBScene` 生成、`attachSceneContext` 成功、Stop 時の解除。
+- 登録成功後の Home / 他アプリでの実表示、背景での CA 描画継続（tick ログの alpha/layer + explicit flush で確認）。
+- 登録成功でも表示されない場合の `com.apple.QuartzCore.displayable-context`（+ `secure-mode`）entitlement 借用の実装と検証（Cyanide KRW への移植、audit_token_cache_lookup キャッシュへの対処）、background CA / `_accessibilityInit` / plugin 起動等の次段対策。
+- Stop / Cleanup の実機検証: `kernel_session_shutdown` の carrier restore 成否（needs_restart=0 / requires_reboot=0）、Stop 後の force-quit / アプリ再起動で panic しないこと、同プロセスでの Run Exploit 再実行可否、Duo usedUp 後のアプリ再起動での再実行、Stop せず force-quit した場合のリスク（未検証・非推奨）。
+- Stop / Test A cleanup の direct end + client unregister + hide/release が症状なく完走し、+30/+60 秒 POST_STOP_CHECK alive=1 であること。
+- Test B（entitlements / CAContext displayable probe / app-side self-call）、Test A（A1/A2 の表示と server VERIFY）、secure override variant、tick ログの実機結果（前診断ビルドから継続）。

@@ -343,9 +343,11 @@ unsigned int KRWHostedWindowShow(void) {
         [CATransaction flush];
         long appState = KRWHostedAppState();
         KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[hosted] tick #%lu app_state=%ld(%@) window_hidden=%d ctx=0x%08x bg_time_remaining=%.1f dt_ms=%.1f ca_flush=1 indicator=%s",
+            @"[hosted] tick #%lu app_state=%ld(%@) window_hidden=%d window_alpha=%.2f layer_hidden=%d layer_opacity=%.2f ctx=0x%08x bg_time_remaining=%.1f dt_ms=%.1f ca_flush=1 indicator=%s",
             gTickCount, appState, KRWHostedAppStateName(appState),
-            gHostedWindow.hidden ? 1 : 0, gContextId,
+            gHostedWindow.hidden ? 1 : 0, gHostedWindow.alpha,
+            gHostedWindow.layer.hidden ? 1 : 0, gHostedWindow.layer.opacity,
+            gContextId,
             KRWHostedBackgroundTimeRemaining(), delta * 1000.0,
             (gTickCount % 2 == 0) ? "yellow" : "blue"]);
     }];

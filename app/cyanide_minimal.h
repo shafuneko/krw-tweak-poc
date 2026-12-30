@@ -84,6 +84,15 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowSto
 // hides/releases the windows on SpringBoard's main thread, then stops.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWindowTest(void);
 
+// Stop / Cleanup: stops any held Duo/RemoteCall session (pump OFF + cleanup),
+// then calls Cyanide's kernel_session_shutdown() (terminus_backend_shutdown →
+// krw_deinit), which restores the socket carrier. Logs before/after state,
+// needs_restart / needs_reopen / requires_reboot / reopen_suffices so the
+// owner can confirm a clean Stop (requiresReboot=0) and whether the same
+// process can Run Exploit again (or only needs an app relaunch, no device
+// reboot). Returns ok/stop_ok/ready_after/.../safe_to_close_app.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStopExploit(void);
+
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void);
 
 NS_ASSUME_NONNULL_END
