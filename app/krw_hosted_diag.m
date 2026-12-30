@@ -119,7 +119,7 @@ static NSString *KRWCSOpsEntitlementsXML(pid_t pid, int *rcOut, int *errOut) {
 }
 
 NSString *KRWHostedEntitlementSummary(void) {
-    static NSString *const keys[] = {
+    NSArray<NSString *> *keys = @[
         @"com.apple.springboard.accessibility-window-hosting",
         @"com.apple.QuartzCore.displayable-context",
         @"com.apple.QuartzCore.secure-mode",
@@ -129,13 +129,13 @@ NSString *KRWHostedEntitlementSummary(void) {
         @"platform-application",
         @"com.apple.private.kernel.jetsam",
         @"com.apple.private.security.no-sandbox",
-    };
-    static NSString *const shortNames[] = {
+    ];
+    NSArray<NSString *> *shortNames = @[
         @"hosting", @"displayable", @"secure_mode", @"global_capture",
         @"system_layers", @"backboard_client", @"platform_app", @"jetsam",
         @"no_sandbox",
-    };
-    const size_t keyCount = sizeof(keys) / sizeof(keys[0]);
+    ];
+    const NSUInteger keyCount = MIN(keys.count, shortNames.count);
     NSMutableString *summary = [NSMutableString string];
 
     int rc = 0, err = 0;
@@ -157,11 +157,11 @@ NSString *KRWHostedEntitlementSummary(void) {
     KRWSecTaskCopyEntitlementFn copyFn = NULL;
     BOOL secOK = KRWLoadSecTask(&createFn, &copyFn);
     KRWSecTaskRef task = secOK ? createFn(NULL) : NULL;
-    for (size_t i = 0; i < keyCount; i++) {
+    for (NSUInteger i = 0; i < keyCount; i++) {
         NSString *value = task ? KRWSecEntitlementValue(task, copyFn, keys[i]) :
                                  @"sec_task_unavailable";
         if (summary.length) [summary appendString:@" "];
-        [summary appendFormat:@"%s=%@", shortNames[i].UTF8String, value];
+        [summary appendFormat:@"%@=%@", shortNames[i], value];
     }
     if (task) CFRelease(task);
     KRECyanideMinimalLogLine([NSString stringWithFormat:

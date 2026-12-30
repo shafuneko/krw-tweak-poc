@@ -1418,7 +1418,7 @@ static void KRECyanideRunHostedRegisterOp(unsigned int contextId,
         }
     }
     if (info) info->ctrl = ctrl;
-    if (!initOK) {
+    if (!allocOK || !initOK) {
         failReason = @"alloc/init of SBSAccessibilityWindowHostingController failed";
         goto finish;
     }
