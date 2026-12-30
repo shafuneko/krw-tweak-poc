@@ -392,14 +392,12 @@ static uint64_t KRECyanideCreateButton(CGRect frame, NSString *title,
         if (radius > 0.0) {
             double value = radius;
             (void)r_msg2_main_raw(layer, "setCornerRadius:", &value,
-                                  sizeof(value), NULL, 0, NULL, 0, NULL, 0,
-                                  NULL, 0);
+                                  sizeof(value), NULL, 0, NULL, 0, NULL, 0);
         }
         if (borderWidth > 0.0) {
             double value = borderWidth;
             (void)r_msg2_main_raw(layer, "setBorderWidth:", &value,
-                                  sizeof(value), NULL, 0, NULL, 0, NULL, 0,
-                                  NULL, 0);
+                                  sizeof(value), NULL, 0, NULL, 0, NULL, 0);
         }
         if (borderCI.length) {
             uint64_t border = KRECyanideRemoteColorFromCIString(borderCI);
@@ -3533,15 +3531,14 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
                         double zeroWidth = 0.0;
                         (void)r_msg2_main_raw(btnLayer, "setBorderWidth:",
                                               &zeroWidth, sizeof(zeroWidth),
-                                              NULL, 0, NULL, 0, NULL, 0,
-                                              NULL, 0);
+                                              NULL, 0, NULL, 0, NULL, 0);
                     }
                 }
                 r_release(image);
             }
             double alpha = 0.8;
             (void)r_msg2_main_raw(btn, "setAlpha:", &alpha, sizeof(alpha),
-                                  NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+                                  NULL, 0, NULL, 0, NULL, 0);
             (void)r_msg2_main(btn, "setAutoresizingMask:", 0, 0, 0, 0);
             if (gKRWSBInteractiveShowSelector.length) {
                 uint64_t sel = r_sel(
