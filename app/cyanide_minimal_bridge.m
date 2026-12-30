@@ -889,10 +889,10 @@ static void KRECyanideInspectHostingClient(uint64_t ctrl,
         count = KRECyanideRemoteCount(dict, &countOK);
         uint64_t nsNumCls = r_class("NSNumber");
         uint64_t key = nsNumCls ?
-            r_msg2(nsNumCls, "numberWithUnsignedInt:", contextId, 0, 0, 0, 0) : 0;
+            r_msg2(nsNumCls, "numberWithUnsignedInt:", contextId, 0, 0, 0) : 0;
         BOOL keyOK = (key != 0) && (r_last_call_ok() ? YES : NO);
         if (keyOK) {
-            uint64_t val = r_msg2(dict, "objectForKey:", key, 0, 0, 0, 0);
+            uint64_t val = r_msg2(dict, "objectForKey:", key, 0, 0, 0);
             hasCtx = (val != 0) && (r_last_call_ok() ? YES : NO);
             if (val) {
                 KRECyanideMinimalLogLine([NSString stringWithFormat:
@@ -986,9 +986,9 @@ static void KRECyanideInspectSpringBoardServer(unsigned int contextId,
         sceneMapDesc = KRECyanideRemoteObjectDescription(sceneMap, 320);
         uint64_t nsNumCls = r_class("NSNumber");
         uint64_t key = nsNumCls ?
-            r_msg2(nsNumCls, "numberWithUnsignedInt:", contextId, 0, 0, 0, 0) : 0;
+            r_msg2(nsNumCls, "numberWithUnsignedInt:", contextId, 0, 0, 0) : 0;
         if (key && (r_last_call_ok() ? YES : NO)) {
-            scene = r_msg2(sceneMap, "objectForKey:", key, 0, 0, 0, 0);
+            scene = r_msg2(sceneMap, "objectForKey:", key, 0, 0, 0);
             hasCtx = (scene != 0) && (r_last_call_ok() ? YES : NO);
         }
     }
@@ -1087,7 +1087,7 @@ static BOOL KRECyanideRegisterContext(uint64_t ctrl,
         goto finish;
     }
 
-    sig = r_msg2(ctrl, "methodSignatureForSelector:", sel, 0, 0, 0, 0);
+    sig = r_msg2(ctrl, "methodSignatureForSelector:", sel, 0, 0, 0);
     BOOL sigCallOK = (r_last_call_ok() ? YES : NO);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step6 methodSignatureForSelector -> 0x%llx call_ok=%d",
@@ -1106,7 +1106,7 @@ static BOOL KRECyanideRegisterContext(uint64_t ctrl,
         if (msgSigClsOK && typesBuf) {
             uint64_t fallbackSig = r_msg2(msgSigCls,
                                           "signatureWithObjCTypes:",
-                                          typesBuf, 0, 0, 0, 0);
+                                          typesBuf, 0, 0, 0);
             BOOL fallbackOK = (r_last_call_ok() ? YES : NO);
             KRECyanideMinimalLogLine([NSString stringWithFormat:
                 @"[hosted] op step6b signatureWithObjCTypes(\"v@:Id\") -> 0x%llx call_ok=%d",
@@ -1155,16 +1155,16 @@ static BOOL KRECyanideRegisterContext(uint64_t ctrl,
         if (t0 && (r_last_call_ok() ? YES : NO)) {
             argType0 = KRECyanideRemoteTypeName(t0, selfTypes, 1);
         }
-        uint64_t t1 = r_msg2(sig, "getArgumentTypeAtIndex:", 1, 0, 0, 0, 0);
+        uint64_t t1 = r_msg2(sig, "getArgumentTypeAtIndex:", 1, 0, 0, 0);
         if (t1 && (r_last_call_ok() ? YES : NO)) {
             argType1 = KRECyanideRemoteTypeName(t1, selTypes, 1);
         }
-        uint64_t t2 = r_msg2(sig, "getArgumentTypeAtIndex:", 2, 0, 0, 0, 0);
+        uint64_t t2 = r_msg2(sig, "getArgumentTypeAtIndex:", 2, 0, 0, 0);
         if (t2 && (r_last_call_ok() ? YES : NO)) {
             argType2 = KRECyanideRemoteTypeName(t2, uintTypes,
                                                 sizeof(uintTypes) / sizeof(uintTypes[0]));
         }
-        uint64_t t3 = r_msg2(sig, "getArgumentTypeAtIndex:", 3, 0, 0, 0, 0);
+        uint64_t t3 = r_msg2(sig, "getArgumentTypeAtIndex:", 3, 0, 0, 0);
         if (t3 && (r_last_call_ok() ? YES : NO)) {
             argType3 = KRECyanideRemoteTypeName(t3, doubleTypes,
                                                 sizeof(doubleTypes) / sizeof(doubleTypes[0]));
@@ -1185,7 +1185,7 @@ static BOOL KRECyanideRegisterContext(uint64_t ctrl,
         failReason = @"NSInvocation class lookup failed";
         goto finish;
     }
-    inv = r_msg2(invCls, "invocationWithMethodSignature:", sig, 0, 0, 0, 0);
+    inv = r_msg2(invCls, "invocationWithMethodSignature:", sig, 0, 0, 0);
     BOOL invCallOK = (r_last_call_ok() ? YES : NO);
     invOK = (inv != 0) && invCallOK;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
@@ -1250,13 +1250,13 @@ static BOOL KRECyanideRegisterContext(uint64_t ctrl,
         goto finish;
     }
 
-    r_msg2(inv, "setTarget:", ctrl, 0, 0, 0, 0);
+    r_msg2(inv, "setTarget:", ctrl, 0, 0, 0);
     setTargetOK = r_last_call_ok() ? YES : NO;
-    r_msg2(inv, "setSelector:", sel, 0, 0, 0, 0);
+    r_msg2(inv, "setSelector:", sel, 0, 0, 0);
     setSelectorOK = r_last_call_ok() ? YES : NO;
-    r_msg2(inv, "setArgument:atIndex:", bufCtx, 2, 0, 0, 0);
+    r_msg2(inv, "setArgument:atIndex:", bufCtx, 2, 0, 0);
     setArgCtxOK = r_last_call_ok() ? YES : NO;
-    r_msg2(inv, "setArgument:atIndex:", bufLevel, 3, 0, 0, 0);
+    r_msg2(inv, "setArgument:atIndex:", bufLevel, 3, 0, 0);
     setArgLevelOK = r_last_call_ok() ? YES : NO;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] op step9 NSInvocation setup ctrl=0x%llx setTarget_ok=%d setSelector_ok=%d setArgument_ctx_index2_ok=%d setArgument_level_index3_ok=%d",
@@ -1462,7 +1462,7 @@ finish:;
 static void KRECyanideHideAndReleaseSpringBoardWindow(uint64_t win,
                                                       const char *label) {
     if (!r_is_objc_ptr(win)) return;
-    (void)r_msg2_main(win, "setHidden:", 1, 0, 0, 0, 0);
+    (void)r_msg2_main(win, "setHidden:", 1, 0, 0, 0);
     BOOL hideOK = r_last_main_ok() ? YES : NO;
     (void)r_msg2_main(win, "release", 0, 0, 0, 0);
     BOOL releaseOK = r_last_main_ok() ? YES : NO;
@@ -1598,9 +1598,9 @@ static void KRECyanideRunSpringBoardWindowOp(BOOL *okOut, NSString **detailOut) 
             BOOL colorOK = (green != 0);
             if (green) {
                 (void)r_msg2_main(win1, "setBackgroundColor:", green,
-                                  0, 0, 0, 0);
+                                  0, 0, 0);
             }
-            (void)r_msg2_main(win1, "setHidden:", 0, 0, 0, 0, 0);
+            (void)r_msg2_main(win1, "setHidden:", 0, 0, 0, 0);
             BOOL shownOK = r_last_main_ok() ? YES : NO;
             long managed = -1;
             if (r_responds(win1, "_isWindowServerHostingManaged")) {
@@ -1649,9 +1649,9 @@ static void KRECyanideRunSpringBoardWindowOp(BOOL *okOut, NSString **detailOut) 
             uint64_t cyan = r_msg2(r_class("UIColor"), "cyanColor", 0, 0, 0, 0);
             BOOL colorOK2 = (cyan != 0);
             if (cyan) {
-                (void)r_msg2_main(win2, "setBackgroundColor:", cyan, 0, 0, 0, 0);
+                (void)r_msg2_main(win2, "setBackgroundColor:", cyan, 0, 0, 0);
             }
-            (void)r_msg2_main(win2, "setHidden:", 0, 0, 0, 0, 0);
+            (void)r_msg2_main(win2, "setHidden:", 0, 0, 0, 0);
             BOOL shownOK2 = r_last_main_ok() ? YES : NO;
             uint64_t win2Scene = 0;
             if (r_responds(win2, "windowScene")) {
@@ -1769,10 +1769,10 @@ finish:;
         }
         if (ctrl && r_is_objc_ptr(ctrl) && respondsUnregister) {
             if (ctx1) {
-                (void)r_msg2(ctrl, "unregisterWindowWithContextID:", ctx1, 0, 0, 0, 0);
+                (void)r_msg2(ctrl, "unregisterWindowWithContextID:", ctx1, 0, 0, 0);
             }
             if (ctx2) {
-                (void)r_msg2(ctrl, "unregisterWindowWithContextID:", ctx2, 0, 0, 0, 0);
+                (void)r_msg2(ctrl, "unregisterWindowWithContextID:", ctx2, 0, 0, 0);
             }
             KRECyanideMinimalLogLine(@"[hosted] testA fail cleanup unregister attempted");
         }
