@@ -37,6 +37,9 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotMemory(v
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotAppWindows(void);
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotViewSetTag(void);
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotProcessInfo(void);
+// Optional responsiveness test: Init -> live main loop pump ON (25 ms slices)
+// -> hold 20 s -> pump OFF -> immediate Stop.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotHoldPump(void);
 
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void);
 

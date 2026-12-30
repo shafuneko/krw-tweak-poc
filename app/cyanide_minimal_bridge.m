@@ -4,19 +4,25 @@
 //   1. kernel_session_start()  — Cyanide's own Terminus offsets / krw_init /
 //      target_profile / kaslr / kutils / ksafe path (krw-engine is NOT linked).
 //   2. ONE-SHOT RemoteCall tests. Every test follows Cyanide's own non-live
-//      pattern: open the SpringBoard session, run at most one operation, and
-//      STOP the session immediately. The session is never left held.
+//      pattern: open the SpringBoard session, enable Cyanide's live main-loop
+//      pump (remote_call_set_live_main_loop_pump(true, 25)) so SpringBoard
+//      stays responsive while parked, run at most one operation, turn the
+//      pump off and STOP the session immediately. The session is never left
+//      held after the result.
 //      On iPhone18,3 / 24B156 the session is Cyanide's Duo general session
 //      (TerminusDuoGeneralSessionStartWithLogger); the TaskRop
 //      init_remote_call("SpringBoard", false) path is the non-Duo fallback.
 //
-// Why one-shot: the Duo general session parks SpringBoard's main thread. The
-// vendored Duo code has a hold budget (12 s) / release break (3 s) / hard limit
-// (45 s), and the 2026-12-30 21:15 device run that held the session idle lost
-// SpringBoard (TARGET_GONE held_s=75.3, respring) because a held session that
-// is never used does not service SpringBoard's watchdog. Cyanide itself stops
-// non-live sessions when the run completes and its Duo r_* self-test does
-// start -> calls -> TerminusDuoGeneralSessionStop() right away.
+// Why the pump and one-shot: the Duo general session parks SpringBoard's main
+// thread. The vendored Duo code has a hold budget (12 s) / release break (3 s)
+// / hard limit (45 s); without the live main-loop pump the 2026-12-30 21:15
+// device run became extremely heavy/frozen (the owner turned the screen off
+// with the power button -> TARGET_GONE held_s=75.3). Cyanide's SettingsViewController
+// enables remote_call_set_live_main_loop_pump(true, 25) while a local Duo
+// session is open so SpringBoard's main run loop runs in 25 ms slices between
+// remote calls. This harness enables the same pump right after init, disables
+// it before stop, and still stops the session immediately after the test like
+// Cyanide's non-live run and its Duo r_* self-test (start -> calls -> stop).
 //
 // Duo worker is one connection per app process (TerminusDuoSessionUsedUp()):
 // after a session is started and stopped, the same app process cannot start a
@@ -58,6 +64,7 @@ typedef NS_ENUM(NSInteger, KRECyanideOneShotStep) {
     KRECyanideOneShotStepAppWindows,
     KRECyanideOneShotStepViewSetTag,
     KRECyanideOneShotStepProcessInfo,
+    KRECyanideOneShotStepHoldPump,
 };
 
 static NSString *KRECyanideHex(uint64_t value) {
@@ -155,6 +162,7 @@ static NSString *KRECyanideStepName(KRECyanideOneShotStep step) {
         case KRECyanideOneShotStepAppWindows: return @"sharedApplication-windows";
         case KRECyanideOneShotStepViewSetTag: return @"UIView-setTag";
         case KRECyanideOneShotStepProcessInfo: return @"NSProcessInfo-processIdentifier";
+        case KRECyanideOneShotStepHoldPump: return @"hold-20s-live-pump";
     }
     return @"unknown";
 }
@@ -274,6 +282,16 @@ static BOOL KRECyanideStartRemoteSession(BOOL *usedDuoOut,
             started ? 1 : 0, duoError ?: @"none", duoActive ? 1 : 0,
             rcSessionActive ? 1 : 0, localState ? 1 : 0, duoPID,
             (unsigned long long)duoGeneration, rcPID]);
+        if (started) {
+            // Cyanide's local Duo session lets SpringBoard's main run loop run
+            // between remote calls while a session is open
+            // (SettingsViewController settings_terminus_live_pump_refresh uses
+            // remote_call_set_live_main_loop_pump(needed, 25)). Enable it right
+            // after init so the target stays responsive for the short hold and
+            // the device does not freeze while the thread is parked.
+            remote_call_set_live_main_loop_pump(true, 25);
+            KRECyanideMinimalLogLine(@"[M1] live_main_loop_pump=on slice_ms=25 (remote_call_set_live_main_loop_pump(true,25) right after init; Cyanide live-pump behavior)");
+        }
         if (!started) {
             KRECyanideMinimalLogLine([NSString stringWithFormat:
                 @"[M1] Duo session start FAILED (no session was opened): usedUp=%d cleanup_requires_reboot=%d",
@@ -329,6 +347,10 @@ static BOOL KRECyanideStartRemoteSession(BOOL *usedDuoOut,
 // SpringBoard's thread state / exception handler and machine flags. Returns YES
 // when the session is fully inactive and no reboot latch was set.
 static BOOL KRECyanideStopDuoSession(int *rcOut) {
+    // Turn the live pump off before releasing the session (Cyanide refreshes it
+    // to OFF whenever no live tweak needs it).
+    remote_call_set_live_main_loop_pump(false, 25);
+    KRECyanideMinimalLogLine(@"[M1] live_main_loop_pump=off requested slice_ms=25 before stop");
     KRECyanideMinimalLogLine(@"[M1] STOP begin: TerminusDuoGeneralSessionStop()");
     TerminusDuoGeneralSessionStop();
     BOOL inactive = !TerminusDuoGeneralSessionActive() &&
@@ -479,6 +501,39 @@ static void KRECyanideRunProcessInfoOp(BOOL *okOut, NSString **detailOut) {
         pidCallOK ? 1 : 0, match ? 1 : 0];
 }
 
+// Holds the Duo session for 20 s with the live pump enabled (25 ms slices).
+// This is the optional responsiveness test: if the pump works, SpringBoard's
+// main run loop runs between slices and the device stays light; the session is
+// still stopped immediately after the 20 s window.
+static void KRECyanideRunHoldPumpOp(pid_t sessionPID, BOOL *okOut, NSString **detailOut) {
+    const int holdSeconds = 20;
+    BOOL heldAlive = YES;
+    for (int sec = 1; sec <= holdSeconds; ++sec) {
+        usleep(1000000);
+        BOOL active = TerminusDuoGeneralSessionActive() &&
+                      krw_duo_general_session_active();
+        BOOL alive = KRECyanideProcessAlive(sessionPID);
+        if ((sec % 5) == 0 || !active || !alive) {
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[M1] LIVE_PUMP_HOLD t=%d/%ds active=%d remote_call_duo=%d springboard_pid=%d alive=%d (pump=on slice_ms=25; session is held only for this window)",
+                sec, holdSeconds, active ? 1 : 0,
+                remote_call_duo_session_active() ? 1 : 0,
+                (int)sessionPID, alive ? 1 : 0]);
+        }
+        if (!active || !alive) {
+            heldAlive = NO;
+            break;
+        }
+    }
+    BOOL activeAtEnd = TerminusDuoGeneralSessionActive() &&
+                       krw_duo_general_session_active();
+    BOOL ok = heldAlive && activeAtEnd;
+    if (okOut) *okOut = ok;
+    if (detailOut) *detailOut = [NSString stringWithFormat:
+        @"held=%ds live_pump=on slice_ms=25 session_active_at_end=%d springboard_alive=%d (then pumped off and stopped)",
+        holdSeconds, activeAtEnd ? 1 : 0, heldAlive ? 1 : 0];
+}
+
 #pragma mark - Post-stop watchdog checks (+30 s / +60 s)
 
 // Schedules two read-only checks after the session has been stopped. They only
@@ -509,7 +564,7 @@ static void KRECyanideSchedulePostStopCheck(pid_t springboardPID, NSString *step
 static NSDictionary<NSString *, id> *KRECyanideRunOneShot(KRECyanideOneShotStep step) {
     NSString *stepName = KRECyanideStepName(step);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[M1] === ONE-SHOT begin: step=%@ (Init -> op -> immediate Stop; session is NEVER held) ===",
+        @"[M1] === ONE-SHOT begin: step=%@ (Init -> live pump ON -> op -> pump OFF -> immediate Stop; never left open) ===",
         stepName]);
 
     BOOL usedDuo = NO;
@@ -558,6 +613,10 @@ static NSDictionary<NSString *, id> *KRECyanideRunOneShot(KRECyanideOneShotStep 
             case KRECyanideOneShotStepProcessInfo:
                 opRan = YES;
                 KRECyanideRunProcessInfoOp(&opOK, &opDetail);
+                break;
+            case KRECyanideOneShotStepHoldPump:
+                opRan = YES;
+                KRECyanideRunHoldPumpOp(sessionPID, &opOK, &opDetail);
                 break;
         }
         uint64_t opEndNs = KRECyanideNowNs();
@@ -651,6 +710,7 @@ static NSDictionary<NSString *, id> *KRECyanideRunOneShot(KRECyanideOneShotStep 
         @"init_ok": @(initOK),
         @"path": path ?: @"none",
         @"step": stepName,
+        @"live_pump": @((initOK && usedDuo) ? YES : NO),
         @"op_ran": @(opRan),
         @"op_ok": @(opOK),
         @"op_detail": opDetail ?: @"",
@@ -689,6 +749,9 @@ NSDictionary<NSString *, id> *KRECyanideMinimalOneShotViewSetTag(void) {
 }
 NSDictionary<NSString *, id> *KRECyanideMinimalOneShotProcessInfo(void) {
     return KRECyanideRunOneShot(KRECyanideOneShotStepProcessInfo);
+}
+NSDictionary<NSString *, id> *KRECyanideMinimalOneShotHoldPump(void) {
+    return KRECyanideRunOneShot(KRECyanideOneShotStepHoldPump);
 }
 
 NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void) {

@@ -1,7 +1,7 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
-> **現行構成（2026-12-30 21:15 の実機ログ対応後）は §15 を参照。**
-> §14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
+> **現行構成（2026-12-30 の live pump 対応後）は §16 を参照。**
+> §15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
 > （`cyanide_compat.m` 経由）の記録であり、§13 の混成構成は実機 panic を受けて廃止・
 > `cyanide_compat.m` は削除済み。
 
@@ -774,6 +774,8 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 
 ## 15. M1.5: Duo general session を hold しない one-shot 化（37de8ae 実機ログ対応）
 
+> **注: この §15 の後にオーナー補足で「21:17 の TARGET_GONE は SpringBoard クラッシュではなく、pump 未設定で端末が重くなり電源ボタンで画面オフしたため」と判明。live main loop pump の対応は §16 を参照。**
+
 ### 15.1 37de8ae の実機ログで確認できたこと
 
 - **M1（RemoteCall init）は PASS した**:
@@ -898,3 +900,73 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - 同一プロセス再 Init が本当に `usedUp` で拒否されること（新ビルドの自動 probe ログで確認予定）。
 - 2a の stop 後に `requiresReboot=1` が出るか（clean stop なら 0 の想定）。1 が出た場合は端末再起動が必要。
 - 次段: 2c〜2f が PASS した後の dylib 注入（`malloc`+パス書込+`dlopen`+`dlerror`）を同じ one-shot 方式で 1 操作にする。
+
+---
+
+## 16. M1.5b: live main loop pump の有効化（オーナー補足 2 対応）
+
+### 16.1 追加補足と原因の訂正
+
+- **21:17 の `TARGET_GONE` は SpringBoard のクラッシュ / respring ではない**。試験中に端末が非常に重くなって固まったため、
+  オーナーが電源ボタンで画面をオフにし、その結果 SpringBoard が target gone になったとのこと（`held_s=75.3` はその時刻）。
+- **重さ・フリーズの原因は live main loop pump 未設定**。Cyanide 本体は local Duo session 中に
+  `remote_call_set_live_main_loop_pump(true, 25)` を呼び、SpringBoard の main run loop を 25ms スライスで回している
+  （upstream `Cyanide/SettingsViewController.m` 7564–7590 の `settings_terminus_live_pump_refresh`。
+  コメント: "The local Duo session traps SpringBoard's main thread. A session that stays open for a live tweak lets that thread run the main run loop between remote calls.
+  ... would otherwise answer only in the hold limit's breaks (3 s in every 15)."）。
+  実体は `RemoteCall.m` 976–981 → `krw_duo_general_set_live_pump(enabled, sliceMs)`（`duo_milestone.m` 13041）。
+  我々の M1/M1.5 は pump を有効にしておらず、`remote-run-loop seconds=3` の hold/release だけだったため SpringBoard がほぼ固まり、
+  端末が重くなって電源ボタン画面オフ → `TARGET_GONE` になった説明がつく。
+- QuickLoader の `overlay-poc.js` v11 が軽かったのは、Cyanide が local Duo session で live pump を有効にしていたため。
+- なお §15 の one-shot 化（1 操作ごとに Init → 操作 → 即 Stop）は引き続き有効であり、今回の変更でも 2a〜2f は
+  init 直後に pump ON → 操作 → pump OFF → 即 Stop のまま。pump は「保持している短い間」だけ springboard を回すために使う。
+
+### 16.2 実装（M1.5b）
+
+`app/cyanide_minimal_bridge.m` / `app/cyanide_minimal.h` / `app/CyanideMinimalApp.swift` を変更（vendored Cyanide は無改変）。
+
+- **init 直後の pump ON**: `KRECyanideStartRemoteSession()` 内で `TerminusDuoGeneralSessionStartWithLogger` が `started=1` を返した直後に
+  `remote_call_set_live_main_loop_pump(true, 25)` を呼ぶ。`remote_call_duo_session_active()` が真・helper client でない local session なので有効。
+  `[M1] live_main_loop_pump=on slice_ms=25 (remote_call_set_live_main_loop_pump(true,25) right after init; Cyanide live-pump behavior)` をログ。
+  TaskRop fallback（Duo 非対応ターゲット）では pump は Duo 専用なので呼ばない（`live_pump=0`）。
+- **stop 前の pump OFF**: `KRECyanideStopDuoSession()` の先頭で `remote_call_set_live_main_loop_pump(false, 25)` を呼び、
+  `[M1] live_main_loop_pump=off requested slice_ms=25 before stop` をログしてから `TerminusDuoGeneralSessionStop()`。
+  Cyanide も idle 時や live tweak 終了時は pump を OFF にする。
+- **2a〜2f は従来どおり one-shot**: pump ON の短い window で 1 操作だけ実行し、pump OFF → 即 stop。画面の summary に
+  `pump ON 25 ms → OFF before stop` を表示。`live_pump` フラグも返却 dict に追加。
+- **2g（任意・pump 保持の軽さ確認用）を追加**:
+  `KRECyanideMinimalOneShotHoldPump()` = Init → pump ON (25ms) → 20 秒保持（1 秒刻みで session active / SpringBoard pid alive を確認し、
+  5 秒ごとに `[M1] LIVE_PUMP_HOLD t=5/20 active=1 remote_call_duo=1 springboard_pid=37 alive=1` をログ）→ pump OFF → 即 stop。
+  20 秒間で `active=0` または `alive=0` になったら break。UI では 2a/2b PASS 後の任意チェックとして 2g を表示。
+- **pump が実際に回った証拠**: vendored `RCDuoGeneralSessionLoop` は live pump のスライス実行回数を stop 時に
+  `RC DUO GENERAL_PUMP slices=%llu early=%llu` として logger に出す。2b や 2g のログで `slices > 0` を確認できる
+  （`early` は run loop が期待時間より早く返った回数）。`RC DUO GENERAL_RELEASE …` の 3 秒 release ループに頼らずに
+  SpringBoard が軽く動くことが期待値。
+- CI / Release: これまでと同じ `macos-latest` ワークフローで unsigned IPA、SHA256、artifact、Release `main-latest` 更新。
+
+### 16.3 実機確認手順（オーナー向け）
+
+1. 新ビルドの `KRWTweakPOC.ipa` をインストール → 起動 → **1. Run Exploit** → `READY`。
+2. **2a. Init → Stop (no remote call)** を 1 回押す。hold はほぼ 0 ms（pump ON 直後に pump OFF・stop）。
+   - `[M1] live_main_loop_pump=on slice_ms=25` → `[M1] live_main_loop_pump=off requested` → `STOP begin` → `STOP done … duoActive=0 usedUp=1 requiresReboot=0`
+     → `STOPPED … hold_released=1` を確認。
+   - 画面 `INIT PASS — … STOPPED (pump ON 25 ms → OFF before stop; hold … ms … alive=1)`。
+   - 60〜90 秒放置で `POST_STOP_CHECK +30s/+60s alive=1`、`TARGET_GONE` / `GENERAL_LOST` が無いこと、端末が重くならないこと。
+   - `same-process REINIT probe … started=0 error=Close Cyanide and open it again before the next run` は仕様どおり。
+3. アプリを force-quit → 再起動 → **1. Run Exploit** → `READY` → **2b. Init → getpid (1x) → Stop**。
+   - `getpid=37 expected_pid=37 match=1 call_ok=1`、`STOP done … requiresReboot=0`、60 秒放置で `+30/+60 alive=1`。
+     2b は操作直後に stop するため `RC DUO GENERAL_PUMP` が出ない場合がある（pump の実効確認は 2g で行う）。
+4. 2a / 2b が PASS したら **2g. Init → live pump hold 20s → Stop** を 1 回（アプリを force-quit → 再起動 → Run Exploit 後）。
+   - 20 秒間、端末が重くならないこと（pump 25ms スライスで SpringBoard が動くため）。ログに `LIVE_PUMP_HOLD t=5/20 … t=20/20 alive=1`、
+     `RC DUO GENERAL_PUMP slices=… early=…`、その後の `STOP done` と `+30/+60 alive=1`。
+   - もし 2g でも重い場合は無理に操作を続けず、ログの `GENERAL_PUMP slices/early` と `GENERAL_RELEASE` 行を共有する。
+5. その後 2c → 2d → 2e → 2f を **1 テスト 1 アプリ起動**で順に確認（各回: force-quit → 再起動 → Run Exploit → 1 ボタン → stop 後 60 秒放置）。
+6. 取得した `Documents/krw-engine.log`（同一内容 `Documents/krw-tweak-inject.log`）を共有する。
+
+### 16.4 未検証項目
+
+- 新ビルド実機での `remote_call_set_live_main_loop_pump(true, 25)` の効き（2g の `RC DUO GENERAL_PUMP slices > 0` と 20 秒保持で端末が重くならないか）。
+- 2a（Init→即 Stop）、2b（getpid 1 回）の成否、stop 後 `requiresReboot=0`、`POST_STOP_CHECK +30/+60 alive=1`、再起動後の再 Init。
+- 2c〜2f の各操作の成否と所要時間（pump 有効により `r_msg2_main` 多用時はスライス待ちが入るため、実際の hold_ms を確認）。
+- pump ON 時の `RC DUO GENERAL_PUMP slices/early` の値と、`early` が多い場合に hold/release へ落ちないか（20 秒 2g で確認）。
+- 次段: 2c〜2f PASS 後の dylib 注入（`malloc`+パス書込+`dlopen`+`dlerror`）を one-shot 方式で 1 操作にする。

@@ -116,6 +116,12 @@ final class CyanideMinimalModel: ObservableObject {
         }
     }
 
+    func runHoldPump() {
+        runOneShot(label: "Init → live pump hold 20s → Stop", step: "hold-20s-live-pump") {
+            KRECyanideMinimalOneShotHoldPump()
+        }
+    }
+
     private func runOneShot(label: String, step: String, call: @escaping () -> Any) {
         guard !busy else { return }
         guard exploitReady else {
@@ -148,13 +154,15 @@ final class CyanideMinimalModel: ObservableObject {
             let reinitAttempted = (Self.value("reinit_attempted", in: result) as? NSNumber)?.boolValue ?? false
             let reinitStarted = (Self.value("reinit_started", in: result) as? NSNumber)?.boolValue ?? false
             let reinitError = Self.value("reinit_error", in: result) as? String ?? ""
+            let livePump = (Self.value("live_pump", in: result) as? NSNumber)?.boolValue ?? false
 
             let holdText = String(format: "%.1f", holdMs)
             let stopText = String(format: "%.1f", stopMs)
+            let pumpText = livePump ? "pump ON 25 ms → OFF before stop" : "pump n/a"
             var summary: String
             if initOK && opOK && stopOK {
                 let opText = opRan ? detail : "no remote call"
-                summary = "INIT PASS — \(label): \(opText) — STOPPED (hold \(holdText) ms, no hold kept; stop \(stopText) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0))."
+                summary = "INIT PASS — \(label): \(opText) — STOPPED (\(pumpText); hold \(holdText) ms, no hold kept; stop \(stopText) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0))."
             } else if !initOK {
                 summary = "INIT FAILED: \(label) (path=\(path)): \(errorText.isEmpty ? "see log" : errorText)"
             } else if !opOK {
@@ -202,7 +210,7 @@ struct CyanideMinimalView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Cyanide beta-7 minimal — M1.5 one-shot RemoteCall tests")
                 .font(.headline)
-            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Every Step 2 button is ONE-SHOT: open Cyanide's SpringBoard RemoteCall session (Duo general session on this 42-bit target; TaskRop init_remote_call fallback otherwise), run at most ONE operation, then call TerminusDuoGeneralSessionStop() immediately — the session is never held. Cyanide's Duo worker accepts one session per app process, so one press consumes this app launch: force-quit and reopen before the next test. Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
+            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Every Step 2 button is ONE-SHOT: open Cyanide's SpringBoard RemoteCall session (Duo general session on this 42-bit target; TaskRop init_remote_call fallback otherwise), immediately enable remote_call_set_live_main_loop_pump(true,25) like Cyanide's SettingsViewController so SpringBoard's main run loop keeps running in 25 ms slices, run at most ONE operation, then turn the pump off and call TerminusDuoGeneralSessionStop() immediately. Cyanide's Duo worker accepts one session per app process, so one press consumes this app launch: force-quit and reopen before the next test. Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
 
@@ -233,6 +241,10 @@ struct CyanideMinimalView: View {
                 oneShotButton("2d. Init → sharedApplication/windows → Stop") { model.runAppWindows() }
                 oneShotButton("2e. Init → UIView setTag:1337 → Stop") { model.runViewSetTag() }
                 oneShotButton("2f. Init → NSProcessInfo processIdentifier → Stop") { model.runProcessInfo() }
+                Text("Optional responsiveness check (use after 2a/2b PASS): 2g holds the session 20 s with the live pump ON, then stops immediately.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                oneShotButton("2g. Init → live pump hold 20s → Stop") { model.runHoldPump() }
             }
 
             if model.sessionConsumed {
