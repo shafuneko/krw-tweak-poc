@@ -29,44 +29,11 @@ def add_build(key, file_key, phase, comment):
 
 # ---- Application sources (group "app") ----
 app_files = [
-    ("engine_bridge.h", "engine_bridge.h", "sourcecode.c.h"),
-    ("engine_bridge.m", "engine_bridge.m", "sourcecode.c.objc"),
-    ("engine_log.h", "engine_log.h", "sourcecode.c.h"),
-    ("engine_log.m", "engine_log.m", "sourcecode.c.objc"),
-    ("engine_mem.h", "engine_mem.h", "sourcecode.c.h"),
-    ("engine_mem.m", "engine_mem.m", "sourcecode.c.objc"),
-    ("engine_process.h", "engine_process.h", "sourcecode.c.h"),
-    ("engine_process.m", "engine_process.m", "sourcecode.c.objc"),
-    ("engine_script.h", "engine_script.h", "sourcecode.c.h"),
-    ("engine_script.m", "engine_script.m", "sourcecode.c.objc"),
-    ("pm_walk.h", "pm_walk.h", "sourcecode.c.h"),
-    ("pm_walk.c", "pm_walk.c", "sourcecode.c.c"),
-    ("hud_stage.h", "hud_stage.h", "sourcecode.c.h"),
-    ("hud_stage.c", "hud_stage.c", "sourcecode.c.c"),
-    ("hud_engine.h", "hud_engine.h", "sourcecode.c.h"),
-    ("hud_engine.m", "hud_engine.m", "sourcecode.c.objc"),
-    ("inject_engine.h", "inject_engine.h", "sourcecode.c.h"),
-    ("inject_engine.m", "inject_engine.m", "sourcecode.c.objc"),
-    ("krw_sandbox.h", "krw_sandbox.h", "sourcecode.c.h"),
-    ("krw_sandbox.m", "krw_sandbox.m", "sourcecode.c.objc"),
-    ("krw_runtime_diag.h", "krw_runtime_diag.h", "sourcecode.c.h"),
-    ("krw_runtime_diag.m", "krw_runtime_diag.m", "sourcecode.c.objc"),
-    ("hosted_overlay.h", "hosted_overlay.h", "sourcecode.c.h"),
-    ("hosted_overlay.m", "hosted_overlay.m", "sourcecode.c.objc"),
-    ("cyanide_bridge.h", "cyanide_bridge.h", "sourcecode.c.h"),
-    ("cyanide_bridge.m", "cyanide_bridge.m", "sourcecode.c.objc"),
-    ("h5gg_engine.h", "h5gg_engine.h", "sourcecode.c.h"),
-    ("h5gg_engine.m", "h5gg_engine.m", "sourcecode.c.objc"),
-    ("web_shell.h", "web_shell.h", "sourcecode.c.h"),
-    ("web_shell.m", "web_shell.m", "sourcecode.c.objc"),
-    ("mcp_server.h", "mcp_server.h", "sourcecode.c.h"),
-    ("mcp_server.m", "mcp_server.m", "sourcecode.c.objc"),
-    ("demo_target.h", "demo_target.h", "sourcecode.c.h"),
-    ("demo_target.m", "demo_target.m", "sourcecode.c.objc"),
-    ("bridging_header.h", "bridging_header.h", "sourcecode.c.h"),
-    ("KRWEngineApp.swift", "KRWEngineApp.swift", "sourcecode.swift"),
-    ("EngineModel.swift", "EngineModel.swift", "sourcecode.swift"),
-    ("ContentView.swift", "ContentView.swift", "sourcecode.swift"),
+    ("cyanide_minimal.h", "cyanide_minimal.h", "sourcecode.c.h"),
+    ("cyanide_minimal_log.m", "cyanide_minimal_log.m", "sourcecode.c.objc"),
+    ("cyanide_minimal_bridge.m", "cyanide_minimal_bridge.m", "sourcecode.c.objc"),
+    ("cyanide_minimal_bridging.h", "cyanide_minimal_bridging.h", "sourcecode.c.h"),
+    ("CyanideMinimalApp.swift", "CyanideMinimalApp.swift", "sourcecode.swift"),
     ("info.plist", "info.plist", "text.plist.xml"),
     ("Assets.xcassets", "Assets.xcassets", "folder.assetcatalog"),
 ]
@@ -74,13 +41,8 @@ for key, path, ftype in app_files:
     add_file(("app", key), key, path, ftype)
 
 app_source_keys = [
-    "engine_bridge.m", "engine_log.m", "engine_mem.m", "engine_process.m",
-    "engine_script.m", "pm_walk.c", "hud_stage.c", "hud_engine.m",
-    "inject_engine.m", "krw_sandbox.m", "krw_runtime_diag.m",
-    "hosted_overlay.m",
-    "cyanide_bridge.m",
-    "h5gg_engine.m", "web_shell.m", "mcp_server.m", "demo_target.m",
-    "KRWEngineApp.swift", "EngineModel.swift", "ContentView.swift",
+    "cyanide_minimal_log.m", "cyanide_minimal_bridge.m",
+    "CyanideMinimalApp.swift",
 ]
 for key in app_source_keys:
     add_build(("app", key), ("app", key), sources_phase, f"{key} in Sources")
@@ -88,76 +50,39 @@ for key in app_source_keys:
 add_build(("app", "Assets.xcassets"), ("app", "Assets.xcassets"),
           resources_phase, "Assets.xcassets in Resources")
 
-remotecall_files = [
-    ("layout.h", "layout.h", "sourcecode.c.h", False),
-    ("duo_milestone.h", "duo_milestone.h", "sourcecode.c.h", False),
-    ("duo_milestone.m", "duo_milestone.m", "sourcecode.c.objc", True),
-    ("duo_worker_io.h", "duo_worker_io.h", "sourcecode.c.h", False),
-    ("duo_worker_io.m", "duo_worker_io.m", "sourcecode.c.objc", True),
-]
-for key, path, ftype, builds in remotecall_files:
-    add_file(("remotecall", key), key, path, ftype)
-    if builds:
-        add_build(("remotecall", key), ("remotecall", key), sources_phase,
-                  f"{key} in Sources")
-
-# ---- vendor/cyanide (Cyanide beta-7 TaskRop + remote_objc + compat) ----
+# ---- vendor/cyanide (full Cyanide beta-7 Terminus/KRW + TaskRop stack) ----
+# Minimal M1 build: krw-engine sources are not compiled. Cyanide's own
+# kexploit/terminus stack provides kernel_session_start()/krw_init()/offsets/
+# kutils/ksafe/target_profile/kaslr, and TaskRop + remote_objc provide the
+# RemoteCall path. This mirrors the working Cyanide beta-7 app stack.
 vendor_children = []
-vendor_sources = [
-    "TaskRop/RemoteCall.m", "TaskRop/Exception.m", "TaskRop/PAC.m",
-    "TaskRop/Thread.m", "TaskRop/VM.m", "TaskRop/MigFilterBypassThread.m",
-    "tweaks/remote_objc.m", "cyanide_compat.m",
-]
+vendor_root_dir = os.path.join(ROOT, "vendor", "cyanide", "Cyanide")
+vendor_sources = []
+for sub in ("kexploit", "TaskRop", "tweaks", "terminus/sources/krw",
+            "terminus/sources/kaslr",
+            "terminus/third_party/libgrabkernel2/src",
+            "terminus/third_party/partial/src"):
+    base = os.path.join(vendor_root_dir, sub)
+    for dirpath, _dirnames, filenames in os.walk(base):
+        for name in sorted(filenames):
+            if name.endswith((".m", ".c")):
+                vendor_sources.append(
+                    os.path.relpath(os.path.join(dirpath, name),
+                                    vendor_root_dir).replace("\\", "/"))
+vendor_sources = sorted(set(vendor_sources))
 for path in vendor_sources:
     key = path
+    ftype = "sourcecode.c.c" if path.endswith(".c") else "sourcecode.c.objc"
     add_file(("vendor", key), os.path.basename(path), path,
-             "sourcecode.c.objc")
+             ftype)
     vendor_children.append(("vendor", key))
     add_build(("vendor", key), ("vendor", key), sources_phase,
               f"{os.path.basename(path)} in Sources")
 
-# ---- sources/krw ----
-krw_dir = os.path.join(ROOT, "sources", "krw")
-krw_files = sorted(os.listdir(krw_dir))
 krw_children = []
-for name in krw_files:
-    ext = os.path.splitext(name)[1]
-    ftype = {".h": "sourcecode.c.h", ".m": "sourcecode.c.objc", ".c": "sourcecode.c.c"}[ext]
-    add_file(("krw", name), name, name, ftype)
-    krw_children.append(("krw", name))
-    if ext in (".m", ".c"):
-        add_build(("krw", name), ("krw", name), sources_phase, f"{name} in Sources")
-
-# ---- sources/kaslr ----
-kaslr_dir = os.path.join(ROOT, "sources", "kaslr")
 kaslr_children = []
-for name in sorted(os.listdir(kaslr_dir)):
-    ext = os.path.splitext(name)[1]
-    ftype = {".h": "sourcecode.c.h", ".m": "sourcecode.c.objc", ".c": "sourcecode.c.c"}[ext]
-    add_file(("kaslr", name), name, name, ftype)
-    kaslr_children.append(("kaslr", name))
-    if ext in (".m", ".c"):
-        add_build(("kaslr", name), ("kaslr", name), sources_phase, f"{name} in Sources")
-
-# ---- third_party ----
 tp_children = []
-tp_files = [
-    ("grabkernel.h", "libgrabkernel2/include/grabkernel.h", "sourcecode.c.h", False),
-    ("appledb.h", "libgrabkernel2/include/appledb.h", "sourcecode.c.h", False),
-    ("utils.h", "libgrabkernel2/include/utils.h", "sourcecode.c.h", False),
-    ("grabkernel.m", "libgrabkernel2/src/grabkernel.m", "sourcecode.c.objc", True),
-    ("appledb.m", "libgrabkernel2/src/appledb.m", "sourcecode.c.objc", True),
-    ("tp_utils.m", "libgrabkernel2/src/utils.m", "sourcecode.c.objc", True),
-    ("partial.h", "partial/include/partial.h", "sourcecode.c.h", False),
-    ("partial_private.h", "partial/include/partial_private.h", "sourcecode.c.h", False),
-    ("partial.m", "partial/src/partial.m", "sourcecode.c.objc", True),
-]
-for key, path, ftype, builds in tp_files:
-    add_file(("tp", key), os.path.basename(path), path, ftype)
-    tp_children.append(("tp", key))
-    if builds:
-        add_build(("tp", key), ("tp", key), sources_phase,
-                  f"{os.path.basename(path)} in Sources")
+remotecall_files = []
 
 # ---- resources ----
 res_dir = os.path.join(ROOT, "resources")
@@ -170,14 +95,7 @@ for name in sorted(os.listdir(res_dir)):
     add_build(("res", name), ("res", name), resources_phase,
               f"{name} in Resources")
 
-# ---- bundled H5GG HTML/JS UI ----
 h5gg_children = []
-for name in ["Index.html", "Index-en.html", "jquery.min.js", "initial.js",
-             "h5gg-js-doc.js", "h5gg-js-doc-en.js"]:
-    add_file(("h5gg", name), name, name, "file")
-    h5gg_children.append(("h5gg", name))
-    add_build(("h5gg", name), ("h5gg", name), resources_phase,
-              f"{name} in Resources")
 
 # ---- frameworks ----
 add_file(("fw", "UIKit"), "UIKit.framework", "System/Library/Frameworks/UIKit.framework",
@@ -215,23 +133,13 @@ def add_group(name, path, children):
     groups.append((gid, name, path, children))
     return gid
 
-g_remotecall = add_group("remotecall", "remotecall",
-                         [("file", file_refs[("remotecall", k)][0]) for k, _, _, _ in remotecall_files])
 g_vendor = add_group("vendor-cyanide", "vendor/cyanide/Cyanide",
                      [("file", file_refs[k][0]) for k in vendor_children])
 
 app_children = []
 for key, _, _ in app_files:
     app_children.append(("file", file_refs[("app", key)][0]))
-app_children.append(("group", g_remotecall))
 g_app = add_group("app", "app", app_children)
-
-g_krw = add_group("krw", "sources/krw",
-                  [("file", file_refs[k][0]) for k in krw_children])
-g_kaslr = add_group("kaslr", "sources/kaslr",
-                    [("file", file_refs[k][0]) for k in kaslr_children])
-g_tp = add_group("third_party", "third_party",
-                 [("file", file_refs[k][0]) for k in tp_children])
 g_res = add_group("resources", "resources",
                   [("file", file_refs[k][0]) for k in res_children])
 g_frameworks = add_group("Frameworks", None,
@@ -242,13 +150,9 @@ g_frameworks = add_group("Frameworks", None,
                           ("file", file_refs[("fw", "AVFoundation")][0]),
                           ("file", file_refs[("fw", "CoreImage")][0]),
                           ("file", file_refs[("fw", "UniformTypeIdentifiers")][0])])
-g_h5gg = add_group("h5gg-ui", "third_party/H5GG",
-                   [("file", file_refs[k][0]) for k in h5gg_children])
 g_products = add_group("Products", None, [("file", product_id)])
 g_main = add_group(None, None,
-                   [("group", g_app), ("group", g_krw), ("group", g_kaslr),
-                    ("group", g_tp), ("group", g_res), ("group", g_h5gg),
-                    ("group", g_vendor),
+                   [("group", g_app), ("group", g_res), ("group", g_vendor),
                     ("group", g_frameworks), ("group", g_products)])
 
 # ---- phases / target / project ----
@@ -467,7 +371,7 @@ proj_debug_settings = {
     "ENABLE_TESTABILITY": "YES",
     "GCC_C_LANGUAGE_STANDARD": "gnu17",
     "GCC_OPTIMIZATION_LEVEL": "0",
-    "IPHONEOS_DEPLOYMENT_TARGET": "16.0",
+    "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
     "ONLY_ACTIVE_ARCH": "YES",
     "SDKROOT": "iphoneos",
 }
@@ -478,7 +382,7 @@ proj_release_settings = {
     "COPY_PHASE_STRIP": "YES",
     "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym",
     "GCC_C_LANGUAGE_STANDARD": "gnu17",
-    "IPHONEOS_DEPLOYMENT_TARGET": "16.0",
+    "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
     "SDKROOT": "iphoneos",
     "VALIDATE_PRODUCT": "YES",
 }
@@ -490,10 +394,13 @@ common_target_settings = {
     "GENERATE_INFOPLIST_FILE": "NO",
     "HEADER_SEARCH_PATHS": [
         "$(SRCROOT)/app",
-        "$(SRCROOT)/sources/krw",
-        "$(SRCROOT)/sources/kaslr",
-        "$(SRCROOT)/third_party/libgrabkernel2/include",
-        "$(SRCROOT)/third_party/partial/include",
+        "$(SRCROOT)/vendor/cyanide/Cyanide/kexploit",
+        "$(SRCROOT)/vendor/cyanide/Cyanide/TaskRop",
+        "$(SRCROOT)/vendor/cyanide/Cyanide/tweaks",
+        "$(SRCROOT)/vendor/cyanide/Cyanide/terminus/sources/krw",
+        "$(SRCROOT)/vendor/cyanide/Cyanide/terminus/sources/kaslr",
+        "$(SRCROOT)/vendor/cyanide/Cyanide/terminus/third_party/libgrabkernel2/include",
+        "$(SRCROOT)/vendor/cyanide/Cyanide/terminus/third_party/partial/include",
     ],
     "INFOPLIST_FILE": "app/info.plist",
     "MARKETING_VERSION": "1.0",
@@ -502,7 +409,7 @@ common_target_settings = {
     "PRODUCT_NAME": "KRWEngine",
     "PROVISIONING_PROFILE_SPECIFIER": "",
     "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
-    "SWIFT_OBJC_BRIDGING_HEADER": "app/bridging_header.h",
+    "SWIFT_OBJC_BRIDGING_HEADER": "app/cyanide_minimal_bridging.h",
     "SWIFT_VERSION": "5.0",
     "SUPPORTED_PLATFORMS": "iphoneos",
     "SUPPORTS_MACCATALYST": "NO",
