@@ -1,5 +1,9 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
+> **現行構成（2026-12-30 以降の Minimal M1）は §14 を参照。**
+> §1〜§13 は以前の krw-engine ベース構成（`cyanide_compat.m` 経由）の記録であり、
+> §13 の混成構成は実機 panic を受けて廃止・`cyanide_compat.m` は削除済み。
+
 対象: iPhone 17 (iPhone18,3) / iOS 27.2.1 (24B156) / 非 JB / Terminus kernel R/W + Duo RemoteCall
 制約: **注入対象は SpringBoard のみ。ゲームプロセスには一切注入しない**（コード上も SpringBoard 固定）。
 
@@ -526,6 +530,8 @@ UI（Ready 画面の「ZContainer / non-PAC: Hosted Overlay (SBS)」セクショ
 
 ## 13. Cyanide beta-7 TaskRop RemoteCall の取り込み（M1: RemoteCall Test / M2: Inject Tweak）
 
+> **注意: この §13 は 08e136c 時点の旧構成（krw-engine KRW + `cyanide_compat.m` 混成、6 ステップ一括 RemoteCall Test）の記録。現在のビルドは §14 を参照。旧 RemoteCall Test は押さないこと。**
+
 ### 13.1 スコープ
 
 オーナー指示により、いきなり完成系（HTML メニュー / アイコン / HUD / hosted overlay）を
@@ -600,3 +606,165 @@ UI（Ready 画面の「ZContainer / non-PAC: Hosted Overlay (SBS)」セクショ
 - ZContainer 実機での M1 RemoteCall Test 成否（init_remote_call の戻り・TaskRop 各ステップ）。
 - M2 `dlopen` の戻り値・`dlerror`（署名検証で拒否される場合は classification を確認）。
 - `init_remote_call` 中に失敗する場合の `RemoteCallInitFailure` / ログ（`[cyanide]` 行）の解析。
+
+---
+
+## 14. Minimal M1: Cyanide beta-7 丸ごと取り込み — SpringBoard RemoteCall init-only 検証
+
+### 14.1 目的と経緯
+
+- 旧 PoC（08e136c / `cyanide_compat.m`）は Cyanide の TaskRop RemoteCall を krw-engine の KRW / runtime layout に混成したため、実機の RemoteCall Test で
+  **Kernel tag check fault**（expected `0xf3fffe261933ca30` / fault addr `0xf4fffe261933ca30` / pc = kernel text + 0x5284 / panicked task pid 1003 LiveContainer / tid 54708、
+  panic 19:32:46）→ カーネルパニック再起動を起こした。
+- 一方、**Cyanide beta-7（tag `beta-7`, commit `43efef8`）に QuickLoader JS（`overlay-poc.js` v11）を入れた構成は同じ ZContainer (LiveContainer) 実機で動作実績がある**。
+- オーナー指示: **Cyanide をクローンして丸ごと取り込み、Cyanide の動く経路をそのまま使う。混成は禁止。**
+  今回の最小合格ラインは **Run Exploit → READY → 「RemoteCall Init Test」1 回 → SpringBoard の RemoteCall セッション初期化が PASS すること**。
+  dylib 注入や `getpid`/`malloc`/`objc_msgSend` は init 成功が確認できるまで実行しない。
+
+### 14.2 Cyanide beta-7 から取り込んだ範囲
+
+`vendor/cyanide/Cyanide/` に **112 ファイルを upstream tag `beta-7` (commit `43efef8`) から無改変でコピー**した
+（GitHub tarball と SHA-256 比較、改行コード正規化で全ファイル一致を確認）。
+旧 `vendor/cyanide/Cyanide/cyanide_compat.m` は **削除**し、krw-engine の KRW / `RCDemo*` runtime layout への差し替えは一切していない。
+
+| 区分 | パス（`vendor/cyanide/Cyanide/` 配下） | 内容 |
+| --- | --- | --- |
+| kexploit 一式 | `kexploit/`（30 ファイル） | `terminus_backend.{h,m}`（Terminus backend 初期化・ready・helper プロトコル）、`offsets.{h,m}`（27 / 24B156 offsets、`gKernelUsesMTE` / `device_has_mte` / `offsets_init`）、`krw.{h,m}`、`kutils.{h,m}`（MTE 対応 `kutils_decode_kernel_ptr` / `kread64` / `kwrite64` / `proc_*`）、`ksafe.{h,m}`、`kernel_session.{h,m}`（`kernel_session_start`）、`terminus_duo_selftest.{h,m}`、`terminus_a13_legacy.{h,m}`、`terminus_prober.{h,m}`、`terminus_sbx.{h,m}`、`terminus_proc_lookup.h`、`terminus_beta_build.h`、`machine_info.h`、`os_version_gate.h`、`persistence.{h,m}`、`vnode.{h,m}`、`apfs_fsnode.h`、`xpaci.h`（`kptr_strip` / `kptr_untag_for_range_check`） |
+| TaskRop 一式 | `TaskRop/`（12 ファイル） | `RemoteCall.{h,m}`、`Exception.{h,m}`、`PAC.{h,m}`、`Thread.{h,m}`、`VM.{h,m}`、`MigFilterBypassThread.{h,m}` |
+| remote_objc / QuickLoader 相当 | `tweaks/remote_objc.{h,m}`（2 ファイル） | QuickLoader JS が使う `r_class` / `r_sel` / `r_msg2` / `r_msg2_main` / `r_nsstr_retained` / `r_responds` / memory helper。ネイティブから同じ API をそのまま呼べる。 |
+| Terminus KRW / KASLR | `terminus/sources/krw/`（31 ファイル）、`terminus/sources/kaslr/`（7 ファイル） | KRW 本体・ANE read/write/bulk・socket carrier・transport・target / target_profile（iPhone18,3 / 24B156 を含む 108 行 manifest）・hwx_layout・rc_layout・**duo_milestone（Duo general session 本体）**・duo_worker_io・KASLR slide / kernel_layout |
+| リソース | `terminus/resources/`（11 `.hwx`） | Cyanide beta-7 が `target.m` で参照する 11 テンプレート（`zero_s9` は upstream Cyanide 自身が除外） |
+| third_party | `terminus/third_party/libgrabkernel2/`（7）、`partial/`（4） | カーネルキャッシュ取得・部分ダウンロード（ヘッダ/ソース/ライセンス） |
+| ログ / ユーティリティ | `LogTextView.h`, `VPhoneDebug.h`, `utils/process.h`, `utils/sandbox.h` | Cyanide ヘッダ |
+| ライセンス / 由来 | `vendor/cyanide/LICENSE`（AGPL-3.0）、`BETA7_RELEASE_NOTES.md`、`terminus/LICENSE-Terminus-GPL-3.0.txt`、`NOTICE-Terminus.txt`、`PROVENANCE.txt`、`README-terminus.md` | すべて保持。**Cyanide 本体コードは AGPL-3.0、Terminus 由来部分は GPL-3.0**。詳細は `vendor/cyanide/README.md`。 |
+
+`LogTextView.h` の logging surface（`log_write` / `log_user` / `printf` マクロ等）は
+アプリ側の `app/cyanide_minimal_log.m` が実装する（Cyanide の LogViewController はベンダリングしない）。
+また `terminus_backend.m` が helper handoff からのみ参照する `terminus_backend_install_helper_with_handoff()` は
+アプリ側の no-op stub（ログを出して `false` を返す）で満たしており、persistent helper はインストールしない。
+これらは KRW / offsets / layout / MTE 処理の差し替えではない。
+
+### 14.3 krw-tweak-poc 側に残したもの
+
+- **アプリ最小土台（新規）**:
+  - `app/CyanideMinimalApp.swift` — SwiftUI 最小 UI。Step 1 **Run Exploit**、Step 2 **RemoteCall Init Test** の 2 操作のみ。
+    init 成功後にだけ cleanup 用の **Stop RemoteCall Session (cleanup)** ボタンが現れる（通常は非表示）。6 ステップ一括テストは持たない。
+  - `app/cyanide_minimal_bridge.{h,m}` — Step 1 `kernel_session_start()` 呼び出し、Step 2 RemoteCall session init only、
+    cleanup / status、init 前後のオフセット・MTE・pid ログ。
+  - `app/cyanide_minimal_log.m` — Cyanide の logging surface 実装 + 1 行ごとの `write(2)` + `fsync(2)` 永続ログ。
+  - `app/cyanide_minimal.h`, `app/cyanide_minimal_bridging.h`, `app/info.plist`, `app/Assets.xcassets`。
+- **リソース**: `resources/*.hwx`（旧 krw-tweak-poc 由来）。Cyanide が参照する 11 テンプレートは `vendor/.../terminus/resources/` と同一。
+  旧 `zero_s9_template.hwx` は Cyanide からは参照されない余剰コピー。
+- **ビルド / CI**:
+  - `_tools/gen_xcodeproj.py` — M1 用の Xcode プロジェクトを生成。**コンパイル対象は `app/cyanide_minimal*` + `CyanideMinimalApp.swift` + vendored Cyanide ソースのみ**。
+  - `.github/workflows/build.yml` — `macos-latest`（Xcode 26.6 / iOS 26.5 SDK、旧 krw-tweak-poc の設定を流用）、
+    unsigned IPA、Krwtweak 4 バリアント、SHA256、artifact、Release `main-latest` 更新。
+  - `_tools/build_tweak.sh`, `tweak/Krwtweak.m`, `tweak/entitlements.plist` — 次段の dylib 注入用に保持。M1 では未使用・未注入。
+- **旧 krw-tweak-poc ソース（リポジトリに残すが、Xcode ターゲットに含めず未コンパイル・未リンク）**:
+  - `sources/{kaslr,krw}/`（旧 krw-engine KRW）、`app/` の旧 Swift/ObjC ファイル群
+    （`ContentView.swift`, `EngineModel.swift`, `cyanide_bridge.{h,m}`, `engine_*`, `hosted_overlay.*`, `inject_engine.*`,
+    `mcp_server.*`, `h5gg_engine.*`, `hud_engine.*`, `web_shell.*` 等）、`app/remotecall/`、`third_party/H5GG/`。
+  - これらは M1 バイナリにリンクされない（リリース IPA のバイナリに `cyanide_compat` / 旧 objc ブリッジ等の文字列が無いことを確認済み）。
+
+### 14.4 アプリ UI と Step 1 / Step 2 の動作
+
+**Step 1: Run Exploit (`KRECyanideMinimalKernelStart`)**
+
+- `terminus_backend_target_supported()` / `terminus_backend_profile_name()` をログした後、
+  Cyanide 自身の `kernel_session_start()` を呼ぶ（`offsets_init()` → `terminus_backend_start()` の Terminus ANE chain・KASLR →
+  `g_kernel_base` / `g_kernel_slide` 確定 → `krw_init` 相当 → `kutils` / `ksafe` が使える状態）。
+- 完了後に `kernel_session_ready()`、`terminus_backend_is_active()`、`ksafe_available()`、`krw_info()` の kernel base/slide、
+  `[offsets]` 全テーブル、読み取り専用の `TerminusDynamicLayoutSelfTest()` 結果をログし、画面に `Step 1 OK — READY: …` を出す。
+
+**Step 2: RemoteCall Init Test (`KRECyanideMinimalRemoteCallInitOnly`)**
+
+- `kernel_session_ready()` を確認し、`[M1] pre-init state:` として
+  `target=SpringBoard useMigFilterBypass=false kernel_ready kernel_base kernel_slide gKernelUsesMTE device_has_mte profile ksafe remote_call_pid local_state t1sz_boot smr_base`
+  と `[offsets]` 全テーブルを記録する。
+- **この機種（iPhone18,3 / 24B156、42-bit Duo）では Cyanide beta-7 自身と同じ経路を使う**:
+  - upstream `Cyanide/SettingsViewController.m` の `settings_ensure_springboard_remote_call_locked()` は
+    `TerminusDuoRemoteCallSupported()` が真のとき `TerminusDuoGeneralSessionStartWithLogger(...)` を呼び、
+    `init_remote_call("SpringBoard", false)` は Duo 非対応ターゲット用のフォールバックである。
+  - 本ビルドも `TerminusDuoRemoteCallSupported()` が真なら `TerminusDuoGeneralSessionStartWithLogger()` を実行する。
+    内部では `RCDuoWorkerIOServer()` + `krw_duo_general_session_start()` で SpringBoard の general session を開き、
+    `remote_call_set_duo_session(pid)` で RemoteCall 層に登録する。ここまでで **リモート関数は一切呼ばない**（init only）。
+  - ログ: `[M1] path=terminus-duo-general-session …`、`[duo] …`、`TerminusDuoGeneralSessionStart=… error=… duoSessionActive=… remoteCallDuoActive=… localState=… duoPID=… generation=… remote_call_pid=…`、
+    `[M1] post-init state (duo-general): …`。
+- `TerminusDuoRemoteCallSupported()` が偽のターゲットでは Cyanide のフォールバックと同じ設定
+  （`remote_call_set_next_init_target_threads("SpringBoard", 3)`、first-exception timeout 5000 ms → 12000 ms、最大 2 回）で
+  **`init_remote_call_with_first_exception_timeout("SpringBoard", false, timeoutMS)`**（= `init_remote_call("SpringBoard", false)` と同一実装）を呼ぶ。
+  結果は `RemoteCallInitFailure` / failure description / failure pid / local_state / target pid / generation とともにログする。
+- どちらの経路でも **getpid / malloc / remote_read / remote_write / free / r_class / r_msg2 / objc_msgSend は呼ばない**。
+  セッション初期化に成功したかどうかは `ok` / `rc`、`krw_duo_general_session_active()` / `remote_call_duo_session_active()` / `remote_call_has_local_state()` で判定して画面に表示する。
+- MTE タグ処理は **Cyanide の `gKernelUsesMTE` / `kptr_strip` / `kptr_untag_for_range_check` をそのまま使用**し、
+  アプリ側でポインタのタグを落とす・付け替える処理は一切書いていない。
+- cleanup（init 成功後のみ表示）は `TerminusDuoGeneralSessionStop()`（TaskRop フォールバック時は `destroy_remote_call()`）を呼ぶ。
+
+### 14.5 ログ（1 行ごとに即 fsync、画面ミラー）
+
+- `app/cyanide_minimal_log.m` が `Documents/krw-engine.log` と `Documents/krw-tweak-inject.log` を
+  `open(O_WRONLY | O_CREAT | O_APPEND, 0644)` で開き、**1 行ごとに `write(2)` ループ + `fsync(2)`** を実行する
+  （mutex で直列化、タイムスタンプはミリ秒付き、stderr と画面のログ表示にもミラー）。
+- Cyanide の `printf` マクロ（`LogTextView.h`）と `log_user` / `log_write` はすべてこの `log_write` に集約されるため、
+  Cyanide 側の `[KRW]` / `[TERMINUS]` / `[RC]` / `[duo]` ログも同じ 2 ファイルへ永続化される。
+- 画面は `Documents/krw-engine.log` の末尾 48 KiB を 0.6 秒ごとに読んで表示する。
+- M1 の主要ログ:
+  - `[M0] === kernel_session_start begin/end …`、terminus target_supported / profile、offsets、kernel_base/slide、ksafe、`TerminusDynamicLayoutSelfTest=…`
+  - `[M1] pre-init state: target=SpringBoard useMigFilterBypass=false … gKernelUsesMTE=… device_has_mte=… profile=… ksafe=… remote_call_pid=… local_state=… t1sz_boot=… smr_base=…`
+  - `[offsets] t1sz_boot=… smr_base=… | thread_t_tro=… thread_ro_proc=… … ipc_port_kobject=…`（init 前後の両方で記録）
+  - `[M1] path=…`、`[duo] …`、`TerminusDuoGeneralSessionStart=…`、`[M1] post-init state (…): …`、`[M1] === Cyanide RemoteCall session init end: … ===`
+- 画面とログの両方に「使用したオフセット・MTE 判定・カーネル base/slide・対象プロセス (SpringBoard)・初期化後の pid/generation/結果」が残る。
+
+### 14.6 ビルド・CI・Release
+
+- `.github/workflows/build.yml` は `macos-latest`（実体 macos-26-arm64、Xcode 26.6 / iOS 26.5 SDK）で実行。
+  旧 krw-tweak-poc のホスト単体テスト（`pm_walk_test`, `hud_stage_test`）と Krwtweak 4 バリアントビルドを流用しつつ、
+  `KRWEngine.xcodeproj` を unsigned Release ビルド → `Payload/` に包んで **unsigned `KRWTweakPOC.ipa`** を生成する。
+- `KRWTweakPOC.ipa.sha256` / `tweak-dylibs.sha256` を生成し、Actions artifact **`KRWTweakPOC-ipa`**（30 日保持）へアップロード、
+  同 run で Release **`main-latest`**（tag 移動 + asset clobber + notes 更新 + `--latest`）を更新する。
+- 確認済みの IPA 内容: `Payload/KRWEngine.app/{KRWEngine, Info.plist, 12 *.hwx, Krwtweak/Krwtweak-{unsigned,adhoc,codesign-adhoc,entitled}.dylib}`。
+  `KRWEngine` は Mach-O arm64e（cpusubtype `0x80000002`）で、`kernel_session_start` / `TerminusDuoGeneralSessionStart` / `init_remote_call` を含み、
+  `cyanide_compat` 等の旧混成コードを含まない。
+- 最新の Release `main-latest` の commit・IPA SHA256・artifact URL は worker_done の報告および Release 本文を参照。
+
+### 14.7 未検証項目
+
+- **実機（iPhone18,3 / iOS 27.2.1 24B156 / ZContainer LiveContainer）での本ビルドの Step 1（`kernel_session_start`）成否**。
+  旧ビルドは krw-engine の KRW / layout を使っていたが、本ビルドは Cyanide 自身の Terminus ANE chain / KASLR / offsets / kutils に置き換えている。
+  Cyanide アプリ本体では実績があるが、本アプリ（bundle id `com.shafuneko.krwtweakpoc`、署名・起動コンテキストが異なる）での再現は未確認。
+- **Step 2 の RemoteCall init PASS 成否**（`TerminusDuoGeneralSessionStartWithLogger` が ZContainer 内の本アプリで成功するか、
+  `duoPID` / `remote_call_pid` が SpringBoard の pid と一致するか、`local_state=1` になるか）。
+- Duo worker I/O の socket / token 準備（`RCDuoWorkerIOPrepareLocalToken` / `RCDuoWorkerIOServer`）が LiveContainer の sandbox 内で問題なく動くか。
+- Step 1 / Step 2 の所要時間、watchdog 余裕、init 後の cleanup（`TerminusDuoGeneralSessionStop`）の挙動。
+- `Documents/krw-engine.log` / `Documents/krw-tweak-inject.log` が Files アプリから見えるか、panic 再起動後も残るか（fsync 実装は済み）。
+- 次段（getpid → malloc/remote read/write/free → objc_msgSend）の各ステップは未実装・未検証。
+
+### 14.8 次段の手順（init PASS 後、1 ステップずつ）
+
+init PASS（画面 `Step 2 INIT PASS`、ログ `localState=1`、`duoPID`/`remote_call_pid` が SpringBoard）を確認できたら、
+**同じ Duo general session を維持したまま**、以下を 1 つずつ別ボタン（または段階フラグ）として追加する。
+各ステップは実行前に `remote_call_has_local_state()` とセッション pid を確認し、失敗したらそこで止めてログを残す（自動で連続実行しない）。
+基本的に Cyanide の vendored `remote_objc` / `RemoteCall` API をそのまま使う。
+
+1. **getpid**: `do_remote_call_stable(5, "getpid", 0,0,0,0,0,0,0,0)` を呼び、戻り値が `krw_duo_general_session_pid()`（SpringBoard pid、`remote_call_current_pid()`）と一致することを確認。
+2. **malloc → remote_write → remote_read → free**: `do_remote_call_stable(5, "malloc", 0x40, …)` → `remote_write(buf, pattern, 0x40)` → `remote_read(buf, readback, 0x40)` → memcmp → `do_remote_call_stable(5, "free", buf, …)`。
+   `remote_call_last_call_ok()` / `remote_call_current_success()` も記録。
+3. **objc class / sharedApplication / windows**: `r_class("UIApplication")` → `r_msg2(cls, "sharedApplication", 0,0,0,0)` → `r_msg2(app, "windows", 0,0,0,0)`。
+   `r_sel` / `r_nsstr_retained` / `r_responds` のログも取る（`overlay-poc.js` v11 が実機で通した呼び出し列と同じ）。
+4. **UIView setTag:**: `r_class("UIView")` → `r_msg2_main(cls, "alloc", …)` → `r_msg2_main(obj, "init", …)` → `r_msg2_main(view, "setTag:", 1337, …)` → `r_msg2(view, "tag", …)` が 1337 を返すか確認 → `r_msg2(release)`。
+   main-thread 呼び出しは `r_msg2_main`（Cyanide の main-thread 直列化・settle 経路）を使う。
+5. **NSProcessInfo processIdentifier**: `r_class("NSProcessInfo")` → `r_msg2(cls, "processInfo", …)` → `r_msg2(info, "processIdentifier", …)` が SpringBoard の pid と一致するか確認。
+6. **M2 dylib 注入（上記 1〜5 が PASS 後）**: 同じ session で `malloc(pathLen)` → パス文字列（例：アプリ Documents 内の `Krwtweak-adhoc.dylib`）を `remote_write` →
+   `do_remote_call_stable(5, "dlopen", pathPtr, RTLD_NOW, …)` → `dlerror` を `remote_read`/C string 回収 → 戻り値と全文をログ。
+   CI で生成済みの `Krwtweak-*.dylib` 4 バリアントをそのまま使う。SpringBoard 固定、ゲームプロセスには注入しない。
+
+**制約（次段でも維持）**: 対象は SpringBoard のみ / ゲームプロセス禁止 / krw-engine KRW・runtime layout との混成禁止 /
+MTE タグの自前 strip・retag 禁止（Cyanide の `kptr_strip` 等をそのまま使う）/ init PASS 前に次段を実行しない。
+Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行はアプリ再起動が必要（`TerminusDuoSessionUsedUp()` のログを確認）。
+
+### 14.9 実機確認手順（オーナー向け）
+
+1. Release `main-latest` の新しい `KRWTweakPOC.ipa` を署名・インストール（旧 08e136c の RemoteCall Test は押さない）。
+2. 起動 → **1. Run Exploit (Cyanide kernel_session_start)** → `Step 1 OK — READY` を待つ。
+3. **2. RemoteCall Init Test (Cyanide path)** を 1 回押す。`Step 2 INIT PASS: path=… rc=0, target_pid=…, duo_pid=…, local_state=…` または `Step 2 INIT FAILED: …` が画面とログに出る（getpid/malloc/objc は未実行）。
+4. `Documents/krw-engine.log`（同一内容：`Documents/krw-tweak-inject.log`）を共有する。init PASS なら §14.8 の次段へ進む。

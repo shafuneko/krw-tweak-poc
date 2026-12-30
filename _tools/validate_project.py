@@ -10,9 +10,12 @@ print('sources', len(re.findall(r'in Sources \*/ = \{isa = PBXBuildFile', s)),
       'resources', len(re.findall(r'in Resources \*/ = \{isa = PBXBuildFile', s)),
       'frameworks', len(re.findall(r'framework in Frameworks \*/ = \{isa = PBXBuildFile', s)))
 print('hwx refs', len(re.findall(r'\.hwx', s)))
-for f in ['engine_bridge.m', 'engine_log.m', 'engine_mem.m', 'engine_process.m',
-          'engine_script.m', 'EngineModel.swift', 'KRWEngineApp.swift',
-          'ContentView.swift', 'JavaScriptCore.framework']:
-    if ('path = "%s"' % f) not in s:
+for f in ['CyanideMinimalApp.swift', 'cyanide_minimal_bridge.m',
+          'cyanide_minimal_log.m', 'RemoteCall.m', 'duo_milestone.m',
+          'terminus_backend.m', 'kutils.m', 'UIKit.framework']:
+    if ('%s"' % f) not in s:
         print('MISSING', f)
-print('old names:', re.findall(r'Knives\w*|hud_\w+', s))
+for f in ['cyanide_compat.m', 'ContentView.swift', 'EngineModel.swift']:
+    if ('%s"' % f) in s:
+        print('UNEXPECTED', f)
+print('old names:', re.findall(r'Knives\w*|hud_\w+|cyanide_compat', s))

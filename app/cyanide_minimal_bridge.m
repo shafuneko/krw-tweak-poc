@@ -24,6 +24,7 @@
 #import <stdio.h>
 #import <string.h>
 #import <sys/sysctl.h>
+#import <unistd.h>
 
 static NSString *KRECyanideHex(uint64_t value) {
     return [NSString stringWithFormat:@"0x%016llx", value];
@@ -53,6 +54,32 @@ static void KRECyanideLogOffsets(void) {
         off_proc_ro_p_ucred, off_proc_p_name, off_arm_kernel_saved_state_sp,
         off_ipc_space_is_table, off_ipc_entry_ie_object, sizeof_ipc_entry,
         off_ipc_port_ip_kobject]);
+}
+
+// Records the state that RemoteCall init depends on: kernel base/slide, the
+// MTE decision made by Cyanide (gKernelUsesMTE / device_has_mte), target
+// profile, ksafe availability, target process and the full offset table.
+// Read-only: this only reads globals and logs them, it never rewrites tags.
+static void KRECyanideLogInitState(NSString *phase) {
+    BOOL ready = kernel_session_ready() ? YES : NO;
+    uint64_t base = 0, slide = 0;
+    if (ready) {
+        KRWInfo info = krw_info();
+        base = info.kernelBase;
+        slide = info.kernelSlide;
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[M1] %@: target=SpringBoard useMigFilterBypass=false kernel_ready=%d kernel_base=%@ kernel_slide=%@ gKernelUsesMTE=%d device_has_mte=%d profile=%@ ksafe=%d remote_call_pid=%d local_state=%d t1sz_boot=%llu smr_base=%llu",
+        phase,
+        ready ? 1 : 0,
+        KRECyanideHex(base), KRECyanideHex(slide),
+        gKernelUsesMTE ? 1 : 0, device_has_mte() ? 1 : 0,
+        @(terminus_backend_profile_name() ?: "?"),
+        ksafe_available() ? 1 : 0,
+        remote_call_current_pid(),
+        remote_call_has_local_state() ? 1 : 0,
+        (unsigned long long)t1sz_boot, (unsigned long long)smr_base]);
+    KRECyanideLogOffsets();
 }
 
 // Cyanide defines this in its SettingsViewController (launchd persistent-helper
@@ -137,6 +164,7 @@ NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallInitOnly(void) {
         terminus_backend_springboard_session_supported() ? 1 : 0,
         krw_duo_remotecall_milestone_is_supported() ? 1 : 0,
         TerminusDuoSessionUsedUp() ? 1 : 0]);
+    KRECyanideLogInitState(@"pre-init state");
 
     if (duoSupported) {
         // This is what Cyanide beta-7's SettingsViewController does on
@@ -166,6 +194,7 @@ NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallInitOnly(void) {
         KRECyanideMinimalLogLine([NSString stringWithFormat:
             @"[M1] === Cyanide RemoteCall session init end: path=duo-general started=%d (NO getpid/objc call was made) ===",
             started ? 1 : 0]);
+        KRECyanideLogInitState(@"post-init state (duo-general)");
         return @{
             @"ok": @(started),
             @"rc": @(started ? 0 : -1),
@@ -214,6 +243,7 @@ NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallInitOnly(void) {
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[M1] === Cyanide RemoteCall session init end: path=taskrop rc=%d (NO getpid/objc call was made) ===",
         rc]);
+    KRECyanideLogInitState(@"post-init state (taskrop)");
     NSMutableDictionary *result = [@{
         @"ok": @(rc == 0),
         @"rc": @(rc),
@@ -273,6 +303,8 @@ NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void) {
         @"profile": @(terminus_backend_profile_name() ?: "?"),
         @"remote_local_state": @(remote_call_has_local_state() ? YES : NO),
         @"remote_target_pid": @(remote_call_current_pid()),
+        @"gKernelUsesMTE": @(gKernelUsesMTE ? YES : NO),
+        @"device_has_mte": @(device_has_mte() ? YES : NO),
         @"log_path": KRECyanideMinimalLogPath(),
     };
 }

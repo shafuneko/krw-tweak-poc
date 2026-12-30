@@ -1,100 +1,72 @@
-# krw-tweak-poc
+# krw-tweak-poc — Cyanide beta-7 minimal M1 (SpringBoard RemoteCall init-only)
 
-SpringBoard dylib injection PoC on non-jailbroken iOS 27.2.1 (iPhone 18,3 / 24B156):
-**Terminus kernel R/W + Cyanide beta-7 TaskRop RemoteCall → `dlopen(Krwtweak.dylib)` inside SpringBoard**.
+Minimal verification harness that takes **Cyanide beta-7 (tag `beta-7`, commit `43efef8`) whole** and runs Cyanide's own Terminus/KRW exploit path plus its RemoteCall session initialization **unmodified**, against **SpringBoard only**.
 
-- Base: [shafuneko/krw-engine](https://github.com/shafuneko/krw-engine) main (Terminus exploit flow, runtime-resolved Duo layout, worker I/O, overlay/HUD).
-- **RemoteCall / Inject Tweak path (current): vendored [Cyanide-terminus](https://github.com/kolbicz/Cyanide-terminus) tag `beta-7`** — `Cyanide/TaskRop/*` + `Cyanide/tweaks/remote_objc.{h,m}` are compiled unmodified and connected to krw-engine's KRW session via `vendor/cyanide/Cyanide/cyanide_compat.m` (see `vendor/cyanide/README.md`, `REPORT.md` §13).
-- General RemoteCall session: adapted from [Hvrizxn](https://github.com/nyushagn12/Hvrizxn) `TweakCore` (`TCInjector.m`, `duo_milestone.m` general session) and wired into krw-engine's runtime-resolved layout (no static per-build offset table needed).
-- Sandbox escape (optional, for writing to `/private/var/tmp`): Vesper's zero-length sandbox extension technique (`Vendor/Terminus/krw/sandbox_token.m`).
-- H5GG GlobalView structure reference only (no H5GG code changed here).
+Target device: iPhone18,3 / iOS 27.2.1 (24B156) / ZContainer (LiveContainer).
+**No game process is ever targeted, called, or modified.** `init_remote_call` / the RemoteCall session is pinned to `"SpringBoard"` only.
 
-**Target is SpringBoard only. No game process is ever injected, called, or modified.**
+This build replaces the previous mixed approach (krw-engine KRW / runtime layout + `vendor/cyanide/Cyanide/cyanide_compat.m`) that panicked on 2026-12-30 19:32:46 with `Kernel tag check fault (expected 0xf3fffe261933ca30, fault 0xf4fffe261933ca30, pc = kernel text + 0x5284, pid 1003 LiveContainer, tid 54708)`. `cyanide_compat.m` has been deleted; **no krw-engine kernel/runtime-layout source is compiled or linked** into the app.
 
 ## What's in the box
 
-| Piece | Path |
-| --- | --- |
-| Cyanide beta-7 TaskRop RemoteCall + remote_objc + krw-engine compat | `vendor/cyanide/Cyanide/` |
-| Cyanide bridge (RemoteCall Test, function/memory/ObjC bridge, dlopen helper, M3 v11 overlay) | `app/cyanide_bridge.{h,m}` |
-| Duo general session (`malloc`/`dlopen`/`dlerror`/`free`, target memory R/W) | `app/remotecall/duo_milestone.{h,m}` |
-| Injection engine (placement, sandbox escape, P_PLATFORM, dlopen attempts, dlerror, report log) | `app/inject_engine.{h,m}` |
-| Vesper-style zero-length sandbox extension escape | `app/krw_sandbox.{h,m}` |
-| Tweak payload (constructor log + 56×56 UIWindow + 1 s timer) | `tweak/Krwtweak.m` |
-| Tweak entitlements for the `entitled` variant | `tweak/entitlements.plist` |
-| Tweak variant builder (`unsigned` / `adhoc` / `entitled`) | `_tools/build_tweak.sh` |
-| CI (unsigned IPA + dylib variants + SHA256 + Release) | `.github/workflows/build.yml` |
+| Piece | Path | Notes |
+| --- | --- | --- |
+| Cyanide beta-7 kexploit + Terminus/KRW + TaskRop + remote_objc | `vendor/cyanide/Cyanide/` | **112 files copied unmodified** from tag `beta-7` (commit `43efef8`): `kexploit/*`, `TaskRop/*`, `tweaks/remote_objc.{h,m}`, `terminus/sources/{krw,kaslr}`, `terminus/resources/*.hwx`, Terminus third_party/libgrabkernel2 + partial, `LogTextView.h`, `VPhoneDebug.h`, `utils/*`. See `vendor/cyanide/README.md` for provenance, license texts and verification. |
+| Minimal app UI | `app/CyanideMinimalApp.swift` | **Run Exploit** → READY → **RemoteCall Init Test** (only test button). A cleanup button appears only after a session is initialized. No 6-step batch test. |
+| App bridge | `app/cyanide_minimal_bridge.{h,m}` | Step 1: Cyanide's `kernel_session_start()` (Cyanide `offsets_init`, target profile, KASLR, `krw_init`, kutils/ksafe). Step 2: RemoteCall session init only — Cyanide's Duo general session on this 42-bit target, TaskRop `init_remote_call("SpringBoard", false)` as non-Duo fallback. Logs pre/post state (offsets, kernel base/slide, `gKernelUsesMTE`, target pid, result). |
+| Durable log layer | `app/cyanide_minimal_log.m` | Implements Cyanide's `LogTextView.h` surface (`log_write`, `log_user`, `printf` macro, etc.). Every line is `open(O_APPEND)` + `write(2)` + `fsync(2)` immediately to `Documents/krw-engine.log` and `Documents/krw-tweak-inject.log`, mirrored to stderr and the on-screen log view. Survives panic/reboot. |
+| Kernel templates | `resources/*.hwx` | Kept from krw-tweak-poc. The 11 templates Cyanide's `target.m` references are byte-identical to `vendor/cyanide/Cyanide/terminus/resources/`; `zero_s9_template.hwx` is an extra legacy copy Cyanide itself excludes (unused). |
+| Tweak dylib builder | `_tools/build_tweak.sh`, `tweak/Krwtweak.m`, `tweak/entitlements.plist` | Kept for the next stage (dylib injection); **not used by the M1 UI**, nothing is injected in this milestone. |
+| CI | `.github/workflows/build.yml` | `macos-latest` (Xcode 26.6 / iOS 26.5 SDK), builds unsigned `KRWTweakPOC.ipa`, 4 `Krwtweak-*.dylib` variants, SHA256 files, artifact, and updates Release `main-latest`. |
+| Xcode project generator | `_tools/gen_xcodeproj.py` | Generates `KRWEngine.xcodeproj` containing only `app/cyanide_minimal*` + `CyanideMinimalApp.swift` + the vendored Cyanide stack + resources. |
+| Legacy krw-tweak-poc sources (kept, **not compiled**) | `sources/{kaslr,krw}`, old `app/*` (ContentView, EngineModel, cyanide_bridge, engine_*, hosted_overlay, inject_engine, mcp_server, …), `app/remotecall/`, `third_party/H5GG` | Remain in the tree for history / the next stage, but are not in the Xcode target and not linked into the binary. See `REPORT.md` §14.3. |
+
+## How Step 2 initializes RemoteCall (important)
+
+The task's literal call is `init_remote_call("SpringBoard", false)`. On **iPhone18,3 / 24B156** Cyanide beta-7 itself does **not** take that call: its Settings UI (`settings_ensure_springboard_remote_call_locked` in upstream `Cyanide/SettingsViewController.m`) checks `TerminusDuoRemoteCallSupported()` and, when true (42-bit Duo kernel), opens SpringBoard's RemoteCall session with `TerminusDuoGeneralSessionStartWithLogger(...)`. `init_remote_call("SpringBoard", false)` is Cyanide's **non-Duo fallback** (3 target threads, 5 s then 12 s first-exception timeout).
+
+Because the owner's instruction is "take Cyanide whole and use Cyanide's working path as-is; do not mix", this build's **2. RemoteCall Init Test** follows Cyanide's actual 42-bit path on this device (`TerminusDuoGeneralSessionStartWithLogger`) and only falls back to `init_remote_call_with_first_exception_timeout("SpringBoard", false, …)` when Duo is not supported. Step 2 performs **init only**:
+
+- no `getpid()`, no `malloc`, no `remote_read`/`remote_write`, no `objc_msgSend`, no `r_class`/`r_msg2`;
+- no custom pointer tag stripping/retagging: MTE handling is Cyanide's own (`gKernelUsesMTE`, `kptr_strip`/`kptr_untag_for_range_check` in `xpaci.h`, `kutils.m`);
+- logs `TerminusDuoRemoteCallSupported`, `TerminusDuoGeneralSessionStart` result, duo session/pid/generation, `remote_call_has_local_state`, `remote_call_pid`, and the pre/post offset table.
 
 ## Build
 
-CI (`.github/workflows/build.yml`) runs on `macos-latest` and produces:
+CI runs on `macos-latest` and produces:
 
 - `KRWTweakPOC.ipa` + `KRWTweakPOC.ipa.sha256`
-- `Krwtweak-unsigned.dylib` (no `LC_CODE_SIGNATURE`)
-- `Krwtweak-adhoc.dylib` (`ldid -S`)
-- `Krwtweak-codesign-adhoc.dylib` (`codesign --sign -`, CodeDirectory flag `CS_ADHOC`)
-- `Krwtweak-entitled.dylib` (`ldid -S` with `platform-application`, `no-sandbox`, `get-task-allow`, `run-unsigned-code`, `skip-library-validation`)
+- `Krwtweak-unsigned.dylib`, `Krwtweak-adhoc.dylib`, `Krwtweak-codesign-adhoc.dylib`, `Krwtweak-entitled.dylib`
 - `tweak-dylibs.sha256`
+- GitHub Actions artifact `KRWTweakPOC-ipa` (30 days)
+- Release `main-latest` updated to the built `main` commit
 
 Local (macOS + Xcode):
 
 ```sh
+python3 _tools/gen_xcodeproj.py   # only if the file set changes
 bash _tools/build_tweak.sh build/Krwtweak
 xcodebuild -project KRWEngine.xcodeproj -scheme KRWEngine -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' \
   -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO clean build
-bash _tools/build_tweak.sh --app build/Build/Products/Release-iphoneos/KRWEngine.app
 ```
 
 ## Device test (owner)
 
-1. Sign & install `KRWTweakPOC.ipa` (TrollStore etc.; bundle id `com.shafuneko.krwtweakpoc`).
-   It runs inside ZContainer/LiveContainer as well: the RemoteCall/Inject Tweak path is now
-   the vendored **Cyanide beta-7 TaskRop RemoteCall** implementation (adapted from Cyanide's
-   working QuickLoader path on this device), not the krw-engine Duo general session.
-2. Launch the app → **Run Exploit** → wait for READY.
-3. **M1 — RemoteCall Test**: press **RemoteCall Test** in the "M1: Cyanide beta-7 TaskRop
-   RemoteCall Test" section. It runs `init_remote_call("SpringBoard", false)` → `getpid()` →
-   `malloc`/`remote_write`/`remote_read`/`free` → `r_class(UIApplication)` →
-   `sharedApplication` → `r_msg2_main(windows)` → `UIView setTag:1337` → `NSProcessInfo
-   processIdentifier`, and shows every step/return value both on screen and in
-   `Documents/krw-engine.log` / `Documents/krw-tweak-inject.log` (`[M1]` / `[cyanide]`).
-4. **M2 — Inject Tweak**: the Inject Tweak section uses this same Cyanide TaskRop session
-   (`malloc` + path write + `dlopen(path, RTLD_NOW)` + full `dlerror` readback). The session
-   stays open after Inject Tweak; use **Disconnect** or Stop Exploit for
-   `destroy_remote_call()`.
-5. In "SpringBoard Tweak Injection (PoC)" pick a variant (start with `adhoc`, then `codesign-adhoc`, then `entitled`, then `unsigned`) → **Inject Tweak**.
-6. Read the result card + `Documents/krw-tweak-inject.log` (also mirrored to `Documents/krw-engine.log`):
-   - each candidate path, `dlopen` return handle, full `dlerror` text and its classification
-   - sandbox escape status / P_PLATFORM status
-7. On Home / over any app, look for the 56×56 translucent green window at the right edge, y=130, with `KRW-TWEAK` and a `#N` counter incrementing every second.
-8. Dylib-side log: `/private/var/tmp/krw-tweak.log` (fallbacks `/var/mobile/krw-tweak.log`, `/var/mobile/Media/krw-tweak.log`, SpringBoard tmp).
+Use the **new** build from Release `main-latest` (commit containing this README). Do **not** press the old 08e136c "RemoteCall Test" button — that build ran a 6-step batch and is superseded.
 
-MCP alternative: `POST /mcp` → `tools/call` `inject_tweak` with `{variant, sandbox_escape, grant_platform}` and `inject_status`.
-MCP Cyanide bridge tools: `cyanide_status`, `cyanide_connect`, `cyanide_disconnect`,
-`cyanide_call {name, args, timeout}`, `cyanide_read`, `cyanide_write`,
-`cyanide_objc {op: class|sel|nsstr|responds|msg|msg_main}`.
+1. Sign and install `KRWTweakPOC.ipa` (bundle id `com.shafuneko.krwtweakpoc`) in ZContainer / LiveContainer.
+2. Launch the app → tap **1. Run Exploit (Cyanide kernel_session_start)** → wait for `Step 1 OK — READY`.
+   This runs Cyanide's own Terminus ANE chain / KASLR / KRW / kutils and the read-only layout self-test. If it fails, stop and share the log.
+3. Tap **2. RemoteCall Init Test (Cyanide path)** once. It opens only the SpringBoard RemoteCall session (no `getpid` / `malloc` / `objc_msgSend`).
+   - Screen status shows `Step 2 INIT PASS: path=… rc=0, target_pid=…, duo_pid=…, local_state=…` or `Step 2 INIT FAILED: …` with the error/failure description.
+   - Log lines: `[M1] pre-init state: …`, `[M1] path=…`, `[M1] TerminusDuoGeneralSessionStart=…`, `[M1] post-init state (…): …`, `[M1] === Cyanide RemoteCall session init end: … ===`.
+4. Share `Documents/krw-engine.log` (identical copy: `Documents/krw-tweak-inject.log`) from the Files app (`UIFileSharingEnabled`). Every line is fsynced, so even a panic/reboot leaves the trace up to the last step.
+5. Optional cleanup: after a successful init a **Stop RemoteCall Session (cleanup)** button appears; otherwise just relaunch the app (Cyanide's Duo worker allows one session per process).
 
-### ZContainer / non-PAC alternative (M3, hidden from Ready UI; MCP remains)
+If init PASSES, the next stage is defined in `REPORT.md` §14.8 (one step at a time: `getpid` → `malloc`/`remote_write`/`remote_read`/`free` → `UIApplication.sharedApplication`/`windows` → `UIView setTag:` → `NSProcessInfo.processIdentifier`, then dylib `dlopen`).
 
-The hosted overlay (cs_blob / OSEntitlements + SBS accessibility window hosting) is deferred
-per the M1/M2 scope and removed from the Ready screen; the code and MCP tools remain:
+## Documentation
 
-- **Probe** (read-only): dumps `proc → p_textvp → vnode → ubc_info → cs_blob → OSEntitlements H/R`,
-  signature XML/DER, `csops` XML, and probes donor processes for
-  `com.apple.springboard.accessibility-window-hosting`.
-- **Test Hosted Overlay**: borrows a donor's `OSEntitlementsReadOnly` into an aperture-mapped
-  page (rewrites this process's `OSEntitlements->readOnly` pointer `H+0x10`), then creates an
-  in-process `KRWHostedWindow` (windowLevel 10000010) and calls
-  `SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:` with its
-  `_contextId`. Check whether the green "KRW HOSTED OVERLAY" panel appears above Home/other apps.
-- **Stop** hides the window; `Stop Exploit` / app termination restores `H+0x10` and unmaps the
-  fake page.
-
-MCP: `entitlement_probe`, `hosted_overlay_test {borrow_entitlements, donor, grant_platform}`,
-`hosted_overlay_stop`, `hosted_overlay_status`.
-Details and 24B156 kernel/AMFI analysis: `REPORT.md` §11–§12.
-
-## Full report
-
-See [REPORT.md](REPORT.md) for implementation details, signing/AMFI analysis, sandbox escape offsets, unverified items, and next steps if `dlopen` is rejected by code signing.
+- `REPORT.md` **§14** — 「Cyanide beta-7 から取り込んだ範囲」「krw-tweak-poc 側に残したもの」「未検証項目」「次段の手順」 plus the init path and log/CI details. (§1–§13 are the historical krw-engine-based record; §13's `cyanide_compat.m` design is superseded and deleted.)
+- `vendor/cyanide/README.md` — exact vendored file list, license texts (Cyanide code AGPL-3.0; Terminus parts GPL-3.0), verification against upstream tag `beta-7` commit `43efef8`.

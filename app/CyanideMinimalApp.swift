@@ -14,7 +14,7 @@ struct CyanideMinimalApp: App {
 
 final class CyanideMinimalModel: ObservableObject {
     @Published var logs: String = ""
-    @Published var status: String = "Idle. Step 1: Run Cyanide Exploit. Step 2: RemoteCall Init Only."
+    @Published var status: String = "Idle. Step 1: Run Exploit. Step 2: RemoteCall Init Test only."
     @Published var busy: Bool = false
     @Published var exploitReady: Bool = false
     @Published var remoteState: Bool = false
@@ -64,7 +64,7 @@ final class CyanideMinimalModel: ObservableObject {
             let ready = (result["kernel_ready"] as? NSNumber)?.boolValue ?? false
             let statusText: String
             if ok {
-                statusText = "Step 1 OK: kernel_session_start rc=\(rc), kernel_base=\(base), slide=\(slide), profile=\(profile). Now press Step 2."
+                statusText = "Step 1 OK — READY: kernel_session_start rc=\(rc), kernel_base=\(base), slide=\(slide), profile=\(profile). Now press Step 2 (RemoteCall Init Test)."
             } else {
                 statusText = "Step 1 FAILED: kernel_session_start rc=\(rc), kernel_ready=\(ready). See log."
             }
@@ -101,9 +101,9 @@ final class CyanideMinimalModel: ObservableObject {
             let localState = (result["has_local_state"] as? NSNumber)?.boolValue ?? false
             let statusText: String
             if ok {
-                statusText = "Step 2 OK: path=\(path) rc=0, target_pid=\(targetPID), duo_pid=\(duoPID), local_state=\(localState). INIT ONLY — no getpid/objc was called."
+                statusText = "Step 2 INIT PASS: path=\(path) rc=0, target_pid=\(targetPID), duo_pid=\(duoPID), local_state=\(localState). INIT ONLY — no getpid/malloc/objc was called."
             } else {
-                statusText = "Step 2 FAILED: path=\(path) rc=\(rc), failure=\(failure) (\(failureText)), target_pid=\(targetPID). See log."
+                statusText = "Step 2 INIT FAILED: path=\(path) rc=\(rc), failure=\(failure) (\(failureText)), target_pid=\(targetPID). See log."
             }
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -143,16 +143,16 @@ struct CyanideMinimalView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Cyanide beta-7 minimal — M1 init-only")
+            Text("Cyanide beta-7 minimal — M1 RemoteCall Init Test")
                 .font(.headline)
-            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 2 opens only Cyanide's RemoteCall session (on iPhone18,3/24B156 Cyanide uses Terminus Duo general session; TaskRop init_remote_call is its non-Duo fallback); no getpid or objc_msgSend. Logs are write()+fsync()'d to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
+            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Step 2 only opens Cyanide's RemoteCall session for SpringBoard: on iPhone18,3/24B156 (42-bit Duo) that is Cyanide's own TerminusDuoGeneralSessionStart path; TaskRop init_remote_call(\"SpringBoard\", false) is its non-Duo fallback. Step 2 does not call getpid, malloc or objc_msgSend. Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
 
             Button {
                 model.runExploit()
             } label: {
-                Label("1. Run Cyanide Exploit (kernel_session_start)",
+                Label("1. Run Exploit (Cyanide kernel_session_start)",
                       systemImage: "bolt.fill")
                     .frame(maxWidth: .infinity, minHeight: 40)
             }
@@ -162,7 +162,7 @@ struct CyanideMinimalView: View {
             Button {
                 model.runRemoteInitOnly()
             } label: {
-                Label("2. RemoteCall Session Init Only (Cyanide path)",
+                Label("2. RemoteCall Init Test (Cyanide path)",
                       systemImage: "link.circle.fill")
                     .frame(maxWidth: .infinity, minHeight: 40)
             }
@@ -171,15 +171,17 @@ struct CyanideMinimalView: View {
             .disabled(model.busy || !model.exploitReady)
 
             HStack {
-                Button(role: .destructive) {
-                    model.runDestroy()
-                } label: {
-                    Label("Destroy RemoteCall", systemImage: "xmark.circle")
+                if model.remoteState {
+                    Button(role: .destructive) {
+                        model.runDestroy()
+                    } label: {
+                        Label("Stop RemoteCall Session (cleanup)", systemImage: "xmark.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(model.busy)
                 }
-                .buttonStyle(.bordered)
-                .disabled(model.busy || !model.remoteState)
                 Spacer()
-                Text(model.busy ? "Busy…" : (model.exploitReady ? "KRW ready" : "KRW not started"))
+                Text(model.busy ? "Busy…" : (model.exploitReady ? "READY — KRW ready" : "Not READY"))
                     .font(.caption2.monospaced())
                     .foregroundColor(model.exploitReady ? .green : .secondary)
             }
