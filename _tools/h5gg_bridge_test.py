@@ -86,6 +86,13 @@ check("Index-ja.html keeps JS API calls",
           "h5gg.setValue(", "h5gg.getValue(", "h5gg.clearResults()",
           "h5gg.setFloatTolerance(", "setLayoutAction(", "setWindowRect(",
       ]))
+check("Index-ja.html auto-attaches target and hides process picker",
+      "Auto-attach target process" in index_ja and
+      'h5gg.setTargetProc(cand)' in index_ja and
+      '$("#popup_proclist").hide()' in index_ja and
+      "setInterval(function(){" not in index_ja)
+check("Index-ja.html title shows auto-attached target small",
+      "対象:&nbsp;" in index_ja and 'id="procname"' in index_ja)
 
 # --- injected shim (app/h5gg_shim.js) ---
 shim = read("app/h5gg_shim.js")
@@ -104,6 +111,10 @@ check("shim getLocalScripts fetches /ui/scripts",
       "GET', BASE + '/ui/scripts'" in shim and "cat.scripts" in shim)
 check("shim accepts version-agnostic require", "version-agnostic shim" in shim)
 check("shim sends ready beacon and overlayLog", "/ready" in shim and "overlayLog" in shim)
+check("shim implements common auto-hide + tick for all pages",
+      "__H5GG_AUTO_HIDE__" in shim and "function autoHide" in shim and
+      "sessionStorage" in shim and "beacon('/hide'" in shim and
+      "beacon('/tick'" in shim and "autoHide('auto_hide')" in shim)
 check("shim implements window-level H5GG UI globals",
       "window.setWindowVisible =" in shim and "window.setLayoutAction =" in shim and
       "window.closeMenu =" in shim)
@@ -147,6 +158,10 @@ check("default ESP core uses h5gg.* API",
 check("default ESP overlay draws on canvas and is replaceable",
       "getContext('2d')" in esp_overlay and "setEntities" in esp_overlay and
       "requestAnimationFrame" in esp_overlay)
+check("H5GG official icon.png is bundled with pin credit",
+      (ROOT / "third_party" / "H5GG" / "icon.png").is_file() and
+      (ROOT / "third_party" / "H5GG" / "icon.png").stat().st_size > 100000 and
+      "icon.png" in read("third_party/H5GG/UPSTREAM.md"))
 
 # --- native sources: Cyanide KRW consistency ---
 engine_mem = read("app/engine_mem.m")
@@ -226,6 +241,35 @@ check("rotation diagnostics logged and returned",
       "sb_c_window_bounds" in bridge and "sb_c_webview_frame" in bridge)
 check("rootViewController released on cleanup/failure",
       "cleanup release(rootVC=" in bridge)
+check("interactive floating icon + hidden menu window implemented",
+      "KRECyanideRunSpringBoardInteractiveMenuOp" in bridge and
+      "KRECyanideMinimalSpringBoardInteractiveMenu" in bridge and
+      'r_class("AXUIActiveWindow")' in bridge and
+      'r_class("UIViewController")' in bridge and
+      "KRECyanideCreateActiveWindow" in bridge and
+      "KRECyanideCreateButton" in bridge and
+      "makeKeyAndVisible" in bridge and
+      "_orderFrontWithoutMakingKey" in bridge and
+      '"setHidden:"' in bridge and
+      '"addTarget:action:forControlEvents:"' in bridge and
+      '"setUserInteractionEnabled:", 1' in bridge and
+      "KRECyanideLoadRemoteIconImage" in bridge and
+      "icon.png" in bridge and
+      "setBackgroundImage:forState:" in bridge and
+      "icon_alpha=0.8" in bridge and "icon_cornerRadius=25" in bridge and
+      "menu_hidden_initial" in bridge and
+      "icon_shown" in bridge and
+      "menu cleanup released" in bridge)
+check("interactive menu header + MCP page=menu wiring",
+      "KRECyanideMinimalSpringBoardInteractiveMenu" in read("app/cyanide_minimal.h") and
+      "interactiveMenu" in mcp and
+      "KRECyanideMinimalSpringBoardInteractiveMenu(" in mcp and
+      "Floating-On-Screen" in mcp and "icon.png" in mcp)
+check("auto-hide value injected into all /ui pages and overlay paths",
+      "__H5GG_AUTO_HIDE__" in h5gg_ui and
+      "KREH5GGUIAutoHideValue" in h5gg_ui and
+      'auto=%d' in h5gg_ui and
+      'autoHideSeconds' in h5gg_ui)
 check("loopback server records /resize beacons as [hudhttp] RESIZE",
       'isEqualToString:@"/resize"' in http_server and
       "[hudhttp] RESIZE" in http_server and
@@ -278,7 +322,8 @@ for src in ["engine_mem.m", "engine_process.m", "engine_bridge.m",
     check(f"project compiles {src}", f"{src} in Sources" in pbx)
 for res in ["h5gg_shim.js", "h5gg_hud.html", "h5gg_hud.js",
             "h5gg_selftest.html", "h5gg_selftest.js", "default_scripts",
-            "Index-ja.html", "h5gg-js-doc-ja.js", "jquery.min.js", "initial.js"]:
+            "Index-ja.html", "h5gg-js-doc-ja.js", "jquery.min.js", "initial.js",
+            "icon.png"]:
     check(f"project bundles {res}", f"{res} in Resources" in pbx)
 check("project bundles default_scripts as a folder",
       'lastKnownFileType = folder; path = "default_scripts"' in pbx)
@@ -291,7 +336,8 @@ check("CI publishes hosted-cyanide-h5gg release",
       'tag="hosted-cyanide-h5gg"' in workflow and "h5gg-bridge" in workflow)
 check("CI verifies H5GG bundle resources",
       'Index-ja.html' in workflow and 'h5gg_shim.js' in workflow and
-      'test -f "$APP/default_scripts/esp_default.html"' in workflow)
+      'test -f "$APP/default_scripts/esp_default.html"' in workflow and
+      'icon.png' in workflow)
 
 print(f"h5gg_bridge_test: {len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

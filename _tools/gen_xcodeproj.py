@@ -147,9 +147,15 @@ h5gg_asset_names = [
     "Index-ja.html", "Index-en.html", "Index.html",
     "jquery.min.js", "initial.js",
     "h5gg-js-doc.js", "h5gg-js-doc-en.js", "h5gg-js-doc-ja.js",
+    "icon.png",
 ]
 for name in h5gg_asset_names:
-    ftype = "sourcecode.javascript" if name.endswith(".js") else "text.html"
+    if name.endswith(".js"):
+        ftype = "sourcecode.javascript"
+    elif name.endswith(".png"):
+        ftype = "image.png"
+    else:
+        ftype = "text.html"
     add_file(("h5gg", name), name, name, ftype)
     h5gg_children.append(("h5gg", name))
     add_build(("h5gg", name), ("h5gg", name), resources_phase,

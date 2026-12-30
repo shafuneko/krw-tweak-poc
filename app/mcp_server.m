@@ -557,12 +557,12 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"Return the same JSON catalog as GET http://127.0.0.1:<port>/ui/scripts: scripts from Documents/scripts (+ Documents/www, Documents) and the bundled default_scripts directory, with name, source (documents|default), default flag, kind, size, url_path and absolute loopback url, plus default_scripts/local_scripts names and counts.",
             @{}, @[]),
         KREMCPTool(@"h5gg_overlay_start",
-            @"G1/G2 H5GG overlay: same transparent SpringBoard AXUIPassiveWindow + clear WKWebView as test_c2, but loads the page from the app loopback HTTP server with loadRequest: instead of loadHTMLString:. page=index (default) -> /ui/index.html (H5GG Index-ja UI + sync-XHR h5gg shim; lang=ja|en|zh); page=menu -> /ui/menu?name=<name> (saved/bundled mod menu HTML or default_scripts/esp_default.html); page=script -> /ui/script?name=<name>; page=selftest -> /ui/selftest.html (G2 demo: getProcList -> setTargetProc -> getRangesList -> getValue -> searchNumber -> getResults -> clear; beacons /selftest); page=hud -> /ui/hud.html?light=&auto= (ready/tick/hide beacons); page=icon -> /ui/icon.html. Default keep_session=false (C2 style: Duo session stops immediately, window stays alive in SpringBoard). Starts silent-audio keep-alive. Use h5gg_overlay_stop / cleanup_old_hud to remove (fresh app launch + one Duo session).",
+            @"G1/G2 H5GG overlay. page=index (default) -> passive SpringBoard AXUIPassiveWindow + WKWebView loadRequest /ui/index.html (H5GG Index-ja UI + h5gg shim; auto-attaches target process, no process picker; auto_hide_sec applies). page=menu -> H5GG GlobalView Floating-On-Screen UX in one Duo session: passive full-screen transparent HUD window + small interactive AXUIActiveWindow icon (H5GG icon.png 50x50, cornerRadius 25, alpha 0.8; tap -> menu window makeKeyAndVisible) + initially hidden interactive AXUIActiveWindow menu (up to 370x600, userInteractionEnabled WKWebView loading /ui/index.html?mode=menu&target=<target>, or /ui/menu?name=<name> when name is given; native X button -> setHidden:). page=script -> /ui/script?name=<name>; page=selftest -> /ui/selftest.html (G2 demo; beacons /selftest); page=hud -> /ui/hud.html?light=&auto= (ready/tick/hide/resize beacons); page=icon -> /ui/icon.html. All pages get the common auto-hide/tick shim (auto_hide_sec). Default keep_session=false (C2 style: Duo session stops immediately, windows stay alive in SpringBoard). Starts silent-audio keep-alive. Use h5gg_overlay_stop / cleanup_old_hud to remove (fresh app launch + one Duo session).",
             @{@"page": @{@"type": @"string",
                   @"enum": @[@"index", @"hud", @"menu", @"script", @"selftest", @"icon"],
-                  @"description": @"index (default), hud, menu, script, selftest or icon"},
+                  @"description": @"index (default), hud, menu (interactive icon + hidden menu window), script, selftest or icon"},
               @"name": @{@"type": @"string",
-                  @"description": @"Script/menu file name for page=menu or page=script (e.g. esp_default.html or a Documents/scripts file)"},
+                  @"description": @"Script/menu file name for page=menu (loaded in the interactive menu WKWebView; default is Index-ja mode=menu) or page=script (e.g. esp_default.html or a Documents/scripts file)"},
               @"light": @{@"type": @"boolean",
                   @"description": @"HUD page only: true = light 1 s counter, false (default) = heavy canvas+RAF"},
               @"keep_session": @{@"type": @"boolean",
@@ -572,7 +572,9 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
               @"lang": @{@"type": @"string",
                   @"description": @"index page language: ja (default), en or zh"},
               @"proc": @{@"type": @"string",
-                  @"description": @"selftest target process name (default Game -> 荒野探検 -> SpringBoard)"},
+                  @"description": @"target process name: selftest target, or index/menu auto-attach target (default Game; alias target)"},
+              @"target": @{@"type": @"string",
+                  @"description": @"Auto-attach target process name for index/menu pages (default Game)"},
               @"pid": @{@"type": @"integer",
                   @"description": @"selftest target pid (instead of proc name)"},
               @"value": @{@"type": @"string",
@@ -1618,16 +1620,35 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         if (autoHide < 0) autoHide = 0;
         if (autoHide > 86400) autoHide = 86400;
         NSString *lang = KREMCPStringArg(arguments, @"lang") ?: @"ja";
+        NSString *targetName = KREMCPStringArg(arguments, @"target") ?:
+            KREMCPStringArg(arguments, @"proc") ?: @"Game";
+        BOOL interactiveMenu = [pageLower isEqualToString:@"menu"];
         NSMutableDictionary<NSString *, NSString *> *extra =
             [NSMutableDictionary dictionary];
         for (NSString *key in @[@"proc", @"pid", @"value", @"type", @"low",
-                                @"high", @"tolerance", @"attach_by_name"]) {
+                                @"high", @"tolerance", @"attach_by_name",
+                                @"target"]) {
             NSString *value = KREMCPStringArg(arguments, key);
             if (value.length) extra[key] = value;
         }
         NSString *error = nil;
-        NSString *path = KREH5GGUIOverlayPath(page, name, light,
-            (double)autoHide, lang, extra.count ? extra : nil, &error);
+        NSString *path = nil;
+        if (interactiveMenu) {
+            if (name.length) {
+                path = KREH5GGUIOverlayPath(@"menu", name, light,
+                    (double)autoHide, lang, nil, &error);
+            } else {
+                NSMutableDictionary<NSString *, NSString *> *menuExtra =
+                    [NSMutableDictionary dictionary];
+                menuExtra[@"mode"] = @"menu";
+                menuExtra[@"target"] = targetName;
+                path = KREH5GGUIOverlayPath(@"index", nil, light,
+                    (double)autoHide, lang, menuExtra, &error);
+            }
+        } else {
+            path = KREH5GGUIOverlayPath(page, name, light,
+                (double)autoHide, lang, extra.count ? extra : nil, &error);
+        }
         if (!path.length) {
             return KREMCPText([NSString stringWithFormat:
                 @"h5gg_overlay_start: %@", error ?: @"invalid page"], YES);
@@ -1658,11 +1679,18 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
                 YES);
         }
         __block NSDictionary *result = nil;
-        result = KREMCPSRunOnWorkQueue(^id{
-            return KRECyanideMinimalSpringBoardH5GGOverlay(path, pageLower,
-                                                         light, holdSession,
-                                                         (double)autoHide);
-        });
+        if (interactiveMenu) {
+            result = KREMCPSRunOnWorkQueue(^id{
+                return KRECyanideMinimalSpringBoardInteractiveMenu(
+                    path, targetName, light, holdSession, (double)autoHide);
+            });
+        } else {
+            result = KREMCPSRunOnWorkQueue(^id{
+                return KRECyanideMinimalSpringBoardH5GGOverlay(path, pageLower,
+                                                             light, holdSession,
+                                                             (double)autoHide);
+            });
+        }
         result = result ?: @{@"ok": @NO,
                              @"error": @"h5gg_overlay_start returned nil"};
         BOOL ok = [result[@"ok"] boolValue] ? YES : NO;
@@ -1670,6 +1698,9 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
             KREMCPResultWithLogTail(result, 200)];
         NSString *base = KREHUDHTTPServerBaseURL();
         out[@"page"] = pageLower;
+        out[@"mode"] = interactiveMenu ? @"interactive-floating-menu" :
+                                         @"passive-overlay";
+        out[@"target"] = targetName;
         out[@"path"] = path;
         out[@"loopback_base"] = base;
         out[@"overlay_url"] = base.length ?
@@ -1678,8 +1709,9 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         out[@"keep_session"] = @(holdSession);
         out[@"auto_hide_sec"] = @(autoHide);
         KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[h5gg] mcp overlay_start page=%@ path=%@ ok=%d url=%@",
-            pageLower, path, ok ? 1 : 0, out[@"overlay_url"]]);
+            @"[h5gg] mcp overlay_start page=%@ mode=%@ target=%@ path=%@ ok=%d url=%@",
+            pageLower, out[@"mode"], targetName, path, ok ? 1 : 0,
+            out[@"overlay_url"]]);
         return KREMCPJSONResult(out, !ok);
     }
 

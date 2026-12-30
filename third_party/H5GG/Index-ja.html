@@ -380,8 +380,9 @@ document.addEventListener("DOMContentLoaded", function(){
     
     
     $("#crossproc").click(function() {
-        $("#popup_proclist").show();
-        $("#maskview").show();
+        // Process picker popup is intentionally disabled in this build:
+        // the target process is auto-attached (?target=<name>, default Game)
+        // and shown as a small label in the title bar.
     });
         
     if(typeof h5gg!='undefined')
@@ -414,47 +415,64 @@ document.addEventListener("DOMContentLoaded", function(){
 
         var checkprocs = function()
         {
-            var procs = h5gg.getProcList();
-            if(procs)  //null 以外ならクロスプロセス権限あり
-            {
-                refreshProcList(procs);
-                $("#crossproc").show();
-                $("#closeMenu").hide();
-                
-                if(!$("#procname").attr('pid')) {
-                    $("#popup_proclist").show();
-                    $("#maskview").show();
-                    $("#procname").text('');
+            // Auto-attach target process; no "対象プロセスを選択" popup and no
+            // 1.5 s getProcList polling. ?target=<name> or ?proc=<name>
+            // (MCP h5gg_overlay_start proc/target) overrides the default (Game).
+            var targetName = 'Game';
+            try {
+                var qs = new URLSearchParams(location.search || '');
+                targetName = qs.get('target') || qs.get('proc') || targetName;
+            } catch(e) {}
+            $("#popup_proclist").hide();
+            $("#maskview").hide();
+            var attached = false;
+            if (typeof h5ggBridge != 'undefined' && h5ggBridge.status) {
+                try {
+                    var st0 = h5ggBridge.status();
+                    attached = !!(st0 && st0.attachedPid > 0);
+                    if (attached && st0.attachedName) targetName = st0.attachedName;
+                } catch(e) {}
+            }
+            if (!attached) {
+                var candidates = [targetName, 'Game', '荒野探検', 'SpringBoard'];
+                var seen = {};
+                for (var ci = 0; ci < candidates.length && !attached; ci++) {
+                    var cand = candidates[ci];
+                    if (!cand || seen[cand]) continue;
+                    seen[cand] = true;
+                    try { attached = !!h5gg.setTargetProc(cand); } catch(e) { attached = false; }
+                    if (attached) targetName = cand;
                 }
-                
-                setInterval(function(){
-                    if($("#popup_proclist").is(":visible"))
-                        refreshProcList(h5gg.getProcList());
-
-                    if($("#procname").attr('pid'))
-                    {
-                        var procs = h5gg.getProcList();
-                        var alive = false;
-                        for(var i=0; i<procs.length; i++) {
-                            if(procs[i].pid == $("#procname").attr('pid')) {
-                                alive=true;
-                                break;
-                            }
-                        }
-                        
-                        if(!alive) {
-                            alert("対象プロセスが終了しました\n\nタイトルバーをタップして新しい対象を選択してください");
-                            $("#procname").removeAttr('pid');
-                            $("#procname").text('');
+            }
+            if (attached) {
+                var procs = h5gg.getProcList();
+                var attachedPid = '';
+                var attachedName = targetName;
+                if (procs) {
+                    for (var i = 0; i < procs.length; i++) {
+                        if (String(procs[i].name).toLowerCase() === String(targetName).toLowerCase()) {
+                            attachedPid = procs[i].pid;
+                            attachedName = procs[i].name;
+                            break;
                         }
                     }
-                    
-                }, 1500);
-                
-            } else  {
-                $("#crossproc").hide();
+                }
+                if (!attachedPid && typeof h5ggBridge != 'undefined' && h5ggBridge.status) {
+                    try {
+                        var st1 = h5ggBridge.status();
+                        if (st1 && st1.attachedPid) {
+                            attachedPid = st1.attachedPid;
+                            if (st1.attachedName) attachedName = st1.attachedName;
+                        }
+                    } catch(e) {}
+                }
+                $("#procname").attr('pid', attachedPid).text(attachedName);
+                $("#crossproc").show();
+                $("#closeMenu").hide();
+            } else {
+                $("#procname").removeAttr('pid').text('未接続');
+                $("#crossproc").show();
             }
-            
         }; //end of checkprocs
         
         checkprocs();
@@ -819,7 +837,7 @@ function onClickMakeTweak()
 <div id="titleBar" style="background-color:#D1D1D1; padding:5px; margin:0px; height:12px">
 &nbsp;<font style="color:green">H5</font> <font style="color:red">GG</font>&nbsp;v<span id="version"></span>
 <span id="crossproc" style="display:none">
-<font style="color:blue">&nbsp;クロスプロセス&nbsp;</font><font id="procname">対象プロセス</font>
+<font style="color:blue">&nbsp;対象:&nbsp;</font><font id="procname">-</font>
 </span>
     
 <div id="closeMenu" style="float:right; font-size:16px; line-height:14px; font-family: Arial, sans-serif;" onclick="setWindowVisible(false)">&nbsp;X&nbsp;</div>

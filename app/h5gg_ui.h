@@ -52,8 +52,9 @@ FOUNDATION_EXPORT NSData * _Nullable KREH5GGUIHandleGET(
 /// when the resource is missing).
 FOUNDATION_EXPORT NSString *KREH5GGUIShimScript(void);
 
-/// Transparent HUD HTML (light/heavy) served at /ui/hud.html.
+/// Transparent HUD HTML (light/heavy) served at /ui/hud.html. `bare` hides the
+/// small HUD box/canvas decoration (blank transparent HUD window for ESP use).
 FOUNDATION_EXPORT NSString *KREH5GGUIHUDHTML(BOOL light, double autoHideSeconds,
-                                             unsigned short port);
+                                             unsigned short port, BOOL bare);
 
 NS_ASSUME_NONNULL_END

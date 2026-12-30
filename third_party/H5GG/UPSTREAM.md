@@ -21,6 +21,7 @@
 | `h5gg-js-doc.js` | 上流 `b47b5667` | 中国語 JS API ドキュメント |
 | `h5gg-js-doc-ja.js` | `h5gg-js-doc`（v7.5 基準）の日本語訳 | 日本語 JS API ドキュメント（v2 main から同梱） |
 | `jquery.min.js` | jQuery **v2.1.4**（上流同梱物） | `/ui/index.html` で `var h5gg_jquery_stub;` を置換してインライン化（CDN 不使用） |
+| `icon.png` | 上流 `H5GG/H5GG` main ルートの `icon.png`（310,684 bytes、SHA256 `fe90256f05fd1d4b01953c85bbd057a7e3e1474bb64aa8c5a7257874b7353e27`、MIT）。`https://raw.githubusercontent.com/H5GG/H5GG/main/icon.png` から取得 | H5GG GlobalView "Floating On Screen" 風のフローティングアイコン（50×50、cornerRadius 25、alpha 0.8）に使用。`/ui/assets/icon.png` でも配信 |
 | `initial.js` | 上流 `b47b5667` + 日本語ロケール分岐（v2 main 版） | JS エラーの日本語表示 |
 | `LICENSE`, `README.md`, `KRW-ENGINE-NOTE.md` | 上流 / 参考メモ | クレジット・参考情報 |
 | `float`/native 層の `.h` / `Tweak.mm` 等 | 上流 `b47b5667` | 参考のみ（未コンパイル） |
@@ -52,6 +53,12 @@ H5GG 本来の構成は「ネイティブ dylib（JSExport で `h5gg` オブジ�
    - `setWindowRect` = Index ページでは `body` をフロート窓として `position:fixed` で位置・サイズ変更。`setLayoutAction` コールバックへ `(innerWidth, innerHeight)` を渡し、resize/orientationchange で再実行。
    - `setWindowDrag` / `setWindowTouch` / `setButtonImage` / `setButtonAction` / `closeMenu` 等はページ内で動く範囲の簡易実装 / no-op（`[h5gg] ui:` ログに残す）。H5GG のネイティブフロートボタン・ウィンドウドラッグ・タッチ制御は本段階（透明オーバーレイ表示専用）では未実装。次段で `AXUIActiveWindow` 小窓 + target/action により実装予定。
    - `h5gg.hud.*` はスタブ（未実装ログ）。
+
+5. **H5GG GlobalView "Floating On Screen" 風 UX（page=menu）**
+   - `page="menu"` は1回の Duo セッションで (a) passive 全画面透明 HUD/ESP 窓（`/ui/hud.html?bare=1`）、(b) 50×50 の interactive `AXUIActiveWindow` アイコン（上流 `icon.png`、cornerRadius 25、alpha 0.8、右寄り）、(c) 初期 hidden の interactive `AXUIActiveWindow` メニュー（最大 370×600、`userInteractionEnabled=YES` の `WKWebView` で `/ui/index.html?mode=menu&target=<name>` または `/ui/menu?name=...` を `loadRequest:`）を作成。アイコンの `UIButton` は target=メニュー窓 / action=`makeKeyAndVisible`（`_orderFrontWithoutMakingKey` 等を `respondsToSelector` で probe して選択）、メニュー右上のネイティブ X `UIButton` は target=メニュー窓 / action=`setHidden:`。Duo 停止後も target/action だけで開閉できる（RemoteCall 不要）。
+   - `Index-ja.html` はプロセス選択ポップアップ（`#popup_proclist`）を出さず、ページ読み込み時に `?target=` / `?proc=`（既定 `Game`）へ自動 attach してタイトルに小さく対象名を表示（`getProcList` は mod menu 用に維持、1.5 秒ポーリングは停止）。
+   - `h5gg_shim.js`（および hud.js）に共通 auto-hide / tick を実装。全 `loadRequest:` ページは `auto`（`auto_hide_sec`）秒後に DOM を空にして透明化し `/hide` ビーコン、5 秒ごとに `/tick` を送る（`/resize` で innerWidth/innerHeight も報告）。
+   - ログ: `[h5gg] menu step1 windows ...` / `[h5gg] menu step2 probe ...` に窓ポインタ、`menu_hidden_initial`、`icon_shown`、`icon_image_loaded`、probe 結果、選択セレクタを記録。
 
 ## 4. エンジン互換バージョン
 

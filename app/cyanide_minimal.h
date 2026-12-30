@@ -123,6 +123,23 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardH5GG
     NSString *pathAndQuery, NSString *pageName, BOOL lightHTML,
     BOOL holdSession, double autoHideSeconds);
 
+// H5GG GlobalView "Floating On Screen" UX: one Duo session creates three
+// SpringBoard windows: (1) passive full-screen transparent HUD/ESP window
+// (/ui/hud.html?bare=1), (2) a 50x50 interactive AXUIActiveWindow icon with
+// the bundled H5GG icon.png (cornerRadius 25, alpha 0.8; UIButton target =
+// menu window, action = probe-selected show selector, normally
+// makeKeyAndVisible), and (3) an initially hidden interactive AXUIActiveWindow
+// menu (up to 370x600) with a userInteractionEnabled WKWebView loading
+// menuPathAndQuery (/ui/index.html?mode=menu...) and a native X UIButton
+// (target = menu window, action = setHidden:). holdSession == NO (default):
+// the Duo session stops immediately; the windows stay alive in SpringBoard and
+// the icon opens the menu without any RemoteCall. targetName is shown/attached
+// by the menu page (default "Game").
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *
+KRECyanideMinimalSpringBoardInteractiveMenu(
+    NSString *menuPathAndQuery, NSString *targetName, BOOL lightHTML,
+    BOOL holdSession, double autoHideSeconds);
+
 // One-shot cleanup for no-hold Test C2 HUDs: walks SpringBoard's UIApplication
 // windows and hides any window marked by this harness (tag 0x4b525748 "KRWH"
 // or accessibilityIdentifier prefix "KRW") plus its subviews (WKWebView);

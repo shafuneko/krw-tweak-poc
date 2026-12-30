@@ -64,6 +64,15 @@ static NSString *KREH5GGUIQueryValue(NSString *query, NSString *key) {
     return @"";
 }
 
+static int KREH5GGUIAutoHideValue(NSString *query) {
+    NSString *text = KREH5GGUIQueryValue(query, @"auto");
+    if (!text.length) text = KREH5GGUIQueryValue(query, @"auto_hide_sec");
+    int value = text.length ? [text intValue] : 0;
+    if (value < 0) value = 0;
+    if (value > 86400) value = 86400;
+    return value;
+}
+
 static BOOL KREH5GGUISafeFileName(NSString *name) {
     if (![name isKindOfClass:NSString.class] || name.length == 0 ||
         name.length > 160) return NO;
@@ -381,18 +390,28 @@ static NSString *const kKREH5GGPanelCSS =
     @"body { position: fixed !important; left: 20px; top: 60px; width: 370px; height: 600px; margin: 0 !important; border-radius: 14px; overflow: hidden; background-color: rgba(242,242,244,0.94) !important; box-shadow: 0 10px 34px rgba(0,0,0,0.38); }\n"
     @"</style>\n";
 
+static NSString *const kKREH5GGMenuModeCSS =
+    @"<style id=\"h5gg-menu-mode-css\">\n"
+    @"html { background: transparent !important; }\n"
+    @"body { position: static !important; left: auto !important; top: auto !important; width: 100% !important; height: 100% !important; margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; overflow: hidden; background-color: rgba(242,242,244,0.97) !important; }\n"
+    @"</style>\n";
+
 static NSString *KREH5GGUIInjectShim(NSString *html, unsigned short port,
-                                     NSString *pageName, BOOL panelMode) {
+                                     NSString *pageName, BOOL panelMode,
+                                     BOOL menuMode, int autoHideSeconds) {
     if (!html.length) return @"";
     NSString *shim = KREH5GGUIShimScript();
     NSString *config = [NSString stringWithFormat:
-        @"<script id=\"h5gg-config\">window.__H5GG_BASE__=\"http://127.0.0.1:%u\";window.__H5GG_PAGE__=\"%@\";%@</script>\n",
+        @"<script id=\"h5gg-config\">window.__H5GG_BASE__=\"http://127.0.0.1:%u\";window.__H5GG_PAGE__=\"%@\";%@%@window.__H5GG_AUTO_HIDE__=%d;</script>\n",
         (unsigned)port, KREH5GGUIPercentEncode(pageName ?: @"page"),
-        panelMode ? @"window.__H5GG_PANEL__=true;" : @""];
+        panelMode ? @"window.__H5GG_PANEL__=true;" : @"",
+        menuMode ? @"window.__H5GG_MENU_MODE__=true;" : @"",
+        autoHideSeconds];
     NSString *shimTag = [NSString stringWithFormat:
         @"<script id=\"h5gg-shim\">\n%@\n</script>\n", shim];
-    NSString *inject = [NSString stringWithFormat:@"%@%@%@",
-        panelMode ? kKREH5GGPanelCSS : @"", config, shimTag];
+    NSString *css = panelMode ? kKREH5GGPanelCSS :
+        (menuMode ? kKREH5GGMenuModeCSS : @"");
+    NSString *inject = [NSString stringWithFormat:@"%@%@%@", css, config, shimTag];
     NSRange headEnd = [html rangeOfString:@"</head>"
                                   options:NSCaseInsensitiveSearch];
     if (headEnd.location != NSNotFound) {
@@ -402,7 +421,8 @@ static NSString *KREH5GGUIInjectShim(NSString *html, unsigned short port,
     return [inject stringByAppendingString:html];
 }
 
-static NSString *KREH5GGUIIndexHTML(NSString *language, unsigned short port) {
+static NSString *KREH5GGUIIndexHTML(NSString *language, unsigned short port,
+                                    BOOL menuMode, int autoHideSeconds) {
     NSString *resourceName = @"Index-ja.html";
     if ([language isKindOfClass:NSString.class]) {
         if ([language caseInsensitiveCompare:@"en"] == NSOrderedSame) {
@@ -426,11 +446,12 @@ static NSString *KREH5GGUIIndexHTML(NSString *language, unsigned short port) {
         html = [html stringByReplacingOccurrencesOfString:@"var h5gg_jquery_stub;"
                                                withString:jquery];
     }
-    return KREH5GGUIInjectShim(html, port, @"index", YES);
+    return KREH5GGUIInjectShim(html, port, @"index", !menuMode, menuMode,
+                               autoHideSeconds);
 }
 
 NSString *KREH5GGUIHUDHTML(BOOL light, double autoHideSeconds,
-                           unsigned short port) {
+                           unsigned short port, BOOL bare) {
     NSString *html = KREH5GGUIReadBundledString(@"h5gg_hud.html");
     if (!html.length) {
         html = @"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>"
@@ -439,8 +460,8 @@ NSString *KREH5GGUIHUDHTML(BOOL light, double autoHideSeconds,
     }
     int autoInt = autoHideSeconds > 0.0 ? (int)(autoHideSeconds + 0.5) : 0;
     NSString *config = [NSString stringWithFormat:
-        @"<script id=\"h5gg-hud-config\">window.__HUD_BASE__=\"http://127.0.0.1:%u/\";window.__HUD_AUTO__=%d;window.__HUD_LIGHT__=%d;</script>\n",
-        (unsigned)port, autoInt, light ? 1 : 0];
+        @"<script id=\"h5gg-hud-config\">window.__HUD_BASE__=\"http://127.0.0.1:%u/\";window.__HUD_AUTO__=%d;window.__HUD_LIGHT__=%d;window.__HUD_BARE__=%d;</script>\n",
+        (unsigned)port, autoInt, light ? 1 : 0, bare ? 1 : 0];
     NSRange headEnd = [html rangeOfString:@"</head>"
                                   options:NSCaseInsensitiveSearch];
     if (headEnd.location != NSNotFound) {
@@ -478,7 +499,7 @@ static NSDictionary<NSString *, id> *KREH5GGUIFailResponse(
 }
 
 static NSData *KREH5GGUIFetchRemote(NSString *urlString, NSString *type,
-                                    unsigned short port,
+                                    unsigned short port, int autoHideSeconds,
                                     NSString **contentTypeOut, int *statusOut,
                                     NSString **errorOut) {
     NSURL *url = [NSURL URLWithString:urlString ?: @""];
@@ -556,7 +577,8 @@ static NSData *KREH5GGUIFetchRemote(NSString *urlString, NSString *type,
                                   contentTypeOut, statusOut, errorOut, &body);
             return body;
         }
-        NSString *injected = KREH5GGUIInjectShim(text, port, @"remote", NO);
+        NSString *injected = KREH5GGUIInjectShim(text, port, @"remote", NO, NO,
+                                                 autoHideSeconds);
         KRECyanideMinimalLogLine([NSString stringWithFormat:
             @"[h5gg] fetch url=%@ ok=html bytes=%lu shim=1",
             urlString, (unsigned long)remoteData.length]);
@@ -603,7 +625,9 @@ NSData *KREH5GGUIHandleGET(NSString *path, NSString *query, unsigned short port,
     if ([path isEqualToString:@"/ui/index.html"] ||
         [path isEqualToString:@"/ui/"] || [path isEqualToString:@"/ui"]) {
         NSString *language = KREH5GGUIQueryValue(query, @"lang");
-        NSString *html = KREH5GGUIIndexHTML(language, port);
+        BOOL menuMode = [KREH5GGUIQueryValue(query, @"mode") isEqualToString:@"menu"];
+        int autoHide = KREH5GGUIAutoHideValue(query);
+        NSString *html = KREH5GGUIIndexHTML(language, port, menuMode, autoHide);
         if (contentTypeOut) *contentTypeOut = @"text/html; charset=utf-8";
         return [html dataUsingEncoding:NSUTF8StringEncoding];
     }
@@ -656,8 +680,9 @@ NSData *KREH5GGUIHandleGET(NSString *path, NSString *query, unsigned short port,
                                       contentTypeOut, statusOut, errorOut, &body);
                 return body;
             }
+            int autoHide = KREH5GGUIAutoHideValue(query);
             NSString *injected = KREH5GGUIInjectShim(
-                text, port, isMenu ? @"menu" : @"script", NO);
+                text, port, isMenu ? @"menu" : @"script", NO, NO, autoHide);
             return [injected dataUsingEncoding:NSUTF8StringEncoding];
         }
         return data;
@@ -671,7 +696,8 @@ NSData *KREH5GGUIHandleGET(NSString *path, NSString *query, unsigned short port,
                                   contentTypeOut, statusOut, errorOut, &body);
             return body;
         }
-        html = KREH5GGUIInjectShim(html, port, @"selftest", NO);
+        int autoHide = KREH5GGUIAutoHideValue(query);
+        html = KREH5GGUIInjectShim(html, port, @"selftest", NO, NO, autoHide);
         if (contentTypeOut) *contentTypeOut = @"text/html; charset=utf-8";
         return [html dataUsingEncoding:NSUTF8StringEncoding];
     }
@@ -682,7 +708,8 @@ NSData *KREH5GGUIHandleGET(NSString *path, NSString *query, unsigned short port,
         double autoHide = autoText.doubleValue;
         if (autoHide < 0) autoHide = 0;
         if (autoHide > 86400) autoHide = 86400;
-        NSString *html = KREH5GGUIHUDHTML(light, autoHide, port);
+        BOOL bare = [KREH5GGUIQueryValue(query, @"bare") isEqualToString:@"1"];
+        NSString *html = KREH5GGUIHUDHTML(light, autoHide, port, bare);
         if (contentTypeOut) *contentTypeOut = @"text/html; charset=utf-8";
         return [html dataUsingEncoding:NSUTF8StringEncoding];
     }
@@ -696,8 +723,9 @@ NSData *KREH5GGUIHandleGET(NSString *path, NSString *query, unsigned short port,
     if ([path isEqualToString:@"/ui/fetch"]) {
         NSString *urlString = KREH5GGUIQueryValue(query, @"url");
         NSString *type = KREH5GGUIQueryValue(query, @"type");
-        return KREH5GGUIFetchRemote(urlString, type, port, contentTypeOut,
-                                    statusOut, errorOut);
+        int autoHide = KREH5GGUIAutoHideValue(query);
+        return KREH5GGUIFetchRemote(urlString, type, port, autoHide,
+                                    contentTypeOut, statusOut, errorOut);
     }
 
     NSData *body = nil;
@@ -728,6 +756,8 @@ NSString *KREH5GGUIOverlayPath(NSString *page, NSString *name, BOOL light,
     if (!normalized.length) normalized = @"index";
     NSString *path = nil;
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    int autoInt = autoHideSeconds > 0.0 ? (int)(autoHideSeconds + 0.5) : 0;
+    if (autoInt > 86400) autoInt = 86400;
 
     if ([normalized isEqualToString:@"index"]) {
         path = @"/ui/index.html";
@@ -736,10 +766,13 @@ NSString *KREH5GGUIOverlayPath(NSString *page, NSString *name, BOOL light,
             [parts addObject:[@"lang=" stringByAppendingString:
                 KREH5GGUIPercentEncode(language.lowercaseString)]];
         }
+        if ([extraQuery isKindOfClass:NSDictionary.class] &&
+            [extraQuery[@"mode"] isEqualToString:@"menu"]) {
+            [parts addObject:@"mode=menu"];
+        }
+        [parts addObject:[NSString stringWithFormat:@"auto=%d", autoInt]];
     } else if ([normalized isEqualToString:@"hud"]) {
         path = @"/ui/hud.html";
-        int autoInt = autoHideSeconds > 0.0 ? (int)(autoHideSeconds + 0.5) : 0;
-        if (autoInt > 86400) autoInt = 86400;
         [parts addObject:[NSString stringWithFormat:@"light=%d",
             light ? 1 : 0]];
         [parts addObject:[NSString stringWithFormat:@"auto=%d", autoInt]];
@@ -762,8 +795,10 @@ NSString *KREH5GGUIOverlayPath(NSString *page, NSString *name, BOOL light,
                                                       @"/ui/script";
         [parts addObject:[@"name=" stringByAppendingString:
             KREH5GGUIPercentEncode(scriptName)]];
+        [parts addObject:[NSString stringWithFormat:@"auto=%d", autoInt]];
     } else if ([normalized isEqualToString:@"selftest"]) {
         path = @"/ui/selftest.html";
+        [parts addObject:[NSString stringWithFormat:@"auto=%d", autoInt]];
     } else if ([normalized isEqualToString:@"icon"]) {
         path = @"/ui/icon.html";
     } else {
@@ -783,6 +818,14 @@ NSString *KREH5GGUIOverlayPath(NSString *page, NSString *name, BOOL light,
         for (NSString *key in keys) {
             if (![key isKindOfClass:NSString.class] || !key.length ||
                 [key rangeOfCharacterFromSet:bad].location != NSNotFound) {
+                continue;
+            }
+            if ([normalized isEqualToString:@"index"] &&
+                [key isEqualToString:@"mode"]) {
+                continue;
+            }
+            if ([key isEqualToString:@"auto"] ||
+                [key isEqualToString:@"auto_hide_sec"]) {
                 continue;
             }
             id value = extraQuery[key];

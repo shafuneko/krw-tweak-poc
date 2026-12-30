@@ -9,12 +9,17 @@
   var BASE = window.__HUD_BASE__ || '/';
   var AUTO = Number(window.__HUD_AUTO__) || 0;
   var LIGHT = Number(window.__HUD_LIGHT__) === 1;
+  var BARE = Number(window.__HUD_BARE__) === 1;
   var n = 0, alive = true, start = Date.now(), lastPing = 0;
   var canvas = document.getElementById('h5gg-hud-canvas');
   var x = (canvas && canvas.getContext) ? canvas.getContext('2d') : null;
   var titleEl = document.getElementById('h5gg-hud-title');
   var timeEl = document.getElementById('h5gg-hud-time');
   var hintEl = document.getElementById('h5gg-hud-hint');
+  if (BARE) {
+    var bareBox = document.getElementById('h5gg-hud-box');
+    if (bareBox) bareBox.style.display = 'none';
+  }
   function ping(path, extra) {
     try {
       var img = new Image();
@@ -73,7 +78,7 @@
     }
   }
   function drawHeavy() {
-    if (!x || !canvas) return;
+    if (!x || !canvas || BARE) return;
     var r = window.devicePixelRatio || 1;
     x.clearRect(0, 0, canvas.width, canvas.height);
     x.strokeStyle = 'rgba(46,224,138,.75)';
@@ -103,7 +108,7 @@
       requestAnimationFrame(rafLoop);
     })();
   }
-  ping('ready', 'light=' + (LIGHT ? 1 : 0) + '&auto=' + AUTO + '&page=hud');
+  ping('ready', 'light=' + (LIGHT ? 1 : 0) + '&auto=' + AUTO + '&bare=' + (BARE ? 1 : 0) + '&page=hud');
   notifyResize('init');
   tick();
   if (AUTO > 0) {

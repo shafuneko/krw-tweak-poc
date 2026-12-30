@@ -13,6 +13,15 @@
   var PAGE = window.__H5GG_PAGE__ || 'unknown';
   window.h5gg_internel_version = 7.9;
   var lastErrorText = '';
+  var AUTO = Number(window.__H5GG_AUTO_HIDE__) || 0;
+  try {
+    if (AUTO > 0) {
+      sessionStorage.setItem('__h5gg_auto_hide', String(AUTO));
+    } else {
+      var storedAuto = Number(sessionStorage.getItem('__h5gg_auto_hide')) || 0;
+      if (storedAuto > 0) AUTO = storedAuto;
+    }
+  } catch (e) {}
 
   function s(v) { return (v === undefined || v === null) ? '' : String(v); }
   function enc(v) { return encodeURIComponent(s(v)); }
@@ -195,6 +204,52 @@
   });
   sendResize('init');
 
+  // Common auto-hide + tick for every shim-injected page (index/menu/script/
+  // selftest/fetched HTML). After AUTO seconds the page clears itself to
+  // transparent and reports /hide; ticks are sent every 5 s for diagnostics.
+  var tickCount = 0;
+  var tickTimer = 0;
+  var hiddenByAuto = false;
+  var pageStartedAt = Date.now();
+  function stopTicks() {
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = 0;
+    }
+  }
+  function autoHide(reason) {
+    if (hiddenByAuto) return;
+    hiddenByAuto = true;
+    stopTicks();
+    try {
+      callRaw('h5gg.overlayLog', ['auto-hide fired page=' + PAGE + ' auto=' + AUTO + ' reason=' + s(reason || 'auto_hide')]);
+    } catch (e) {}
+    try {
+      if (document.body) {
+        document.body.innerHTML = '';
+        document.body.style.setProperty('display', 'none', 'important');
+        document.body.style.setProperty('background', 'transparent', 'important');
+        document.body.style.setProperty('background-color', 'transparent', 'important');
+        document.body.style.setProperty('box-shadow', 'none', 'important');
+      }
+      if (document.documentElement) {
+        document.documentElement.style.setProperty('background', 'transparent', 'important');
+      }
+    } catch (e) {}
+    try {
+      beacon('/hide', 'page=' + enc(PAGE) + '&reason=' + enc(reason || 'auto_hide') + '&auto=' + AUTO + '&n=' + tickCount);
+    } catch (e) {}
+  }
+  tickTimer = setInterval(function () {
+    if (hiddenByAuto) return;
+    tickCount++;
+    beacon('/tick', 'page=' + enc(PAGE) + '&n=' + tickCount + '&up=' +
+      Math.floor((Date.now() - pageStartedAt) / 1000) + '&auto=' + AUTO);
+  }, 5000);
+  if (AUTO > 0) {
+    setTimeout(function () { autoHide('auto_hide'); }, AUTO * 1000);
+  }
+
   var h5gg = {
     require: function (minver) {
       log('h5gg.require(' + s(minver) + ') accepted (version-agnostic shim)');
@@ -320,6 +375,8 @@
     page: PAGE,
     viewport: viewportInfo,
     resize: sendResize,
+    hide: autoHide,
+    autoHideSeconds: function () { return AUTO; },
     lastError: function () {
       var r = callRaw('krw.lastError', []);
       return (r === null || r === undefined) ? lastErrorText : String(r);
