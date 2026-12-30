@@ -521,3 +521,82 @@ UI（Ready 画面の「ZContainer / non-PAC: Hosted Overlay (SBS)」セクショ
   非 root (uid=501) のまま安定するか（TrollSpeed は root 必須と記載。ucred は RO ゾーン保護の
   可能性が高く本 PoC では uid 変更を試みていない。必要なら P_PLATFORM / ドナー側の追加
   entitlement（QuartzCore/backboard/jetsam 等）を確認）。
+
+---
+
+## 13. Cyanide beta-7 TaskRop RemoteCall の取り込み（M1: RemoteCall Test / M2: Inject Tweak）
+
+### 13.1 スコープ
+
+オーナー指示により、いきなり完成系（HTML メニュー / アイコン / HUD / hosted overlay）を
+目指さず、次の順で実機確認する:
+
+- **M1（本ビルドの最優先）**: Cyanide beta-7 の TaskRop RemoteCall 経路を krw-tweak-poc に
+  取り込み、SpringBoard 内の `objc_msgSend` が通ることを最小構成で確認する。
+  アプリの **RemoteCall Test** ボタンで以下を順に実行し、各ステップの戻り値をログ表示:
+  1. `init_remote_call("SpringBoard", false)`（Cyanide beta-7 TaskRop、`useMigFilterBypass=false`）
+  2. `getpid()`（関数呼び出し）
+  3. `malloc` → `remote_write` → `remote_read`（一致確認）→ `free`（ターゲットメモリ書込）
+  4. `r_class("UIApplication")` → `r_msg2(sharedApplication)` → `r_responds(windows)` →
+     `r_msg2_main(windows)` → `r_msg2(isKindOfClass:)`（`r_class` / `r_sel` / `r_nsstr` も記録）
+  5. `UIView alloc/init` → `setTag:1337` → `tag` → `release`（main-thread msgSend）
+  6. `NSProcessInfo processInfo` → `processIdentifier`（main-thread msgSend）
+  失敗時はどのステップかを `Documents/krw-engine.log` と `Documents/krw-tweak-inject.log`
+  （Cyanide の printf/log_user もここへミラー）に時系列で出す。
+- **M2**: 同じ Cyanide TaskRop セッション上で `malloc`/パス書込/`dlopen(path, RTLD_NOW)`/
+  `dlerror` 回収を行い、SpringBoard に `Krwtweak-<variant>.dylib` をロードする。
+  Inject Tweak の 4 バリアント試験と P_PLATFORM / sandbox escape / 配置処理は従来どおり。
+  セッションは Inject Tweak 後も開いたままにし、Disconnect / Stop Exploit で
+  `destroy_remote_call()` する。
+- **M3（後回し）**: hosted overlay（cs_blob / OSEntitlements）・H5GG HTML メニュー・
+  アイコン・長押し・HUD。コードは残しているが Ready 画面の主 UI からは外した。
+
+### 13.2 Cyanide beta-7 の動く経路との対応関係
+
+ベンダリング: `vendor/cyanide/Cyanide/`（tag `beta-7`、commit `43efef8`、GPL-3.0、
+`vendor/cyanide/README.md` にファイル一覧と改変点）。
+
+| Cyanide beta-7 の実機動作経路 | krw-tweak-poc での取り込み |
+|---|---|
+| `Cyanide/TaskRop/{RemoteCall,Exception,PAC,Thread,VM,MigFilterBypassThread}.{h,m}` | 無改変でベンダリング。`init_remote_call("SpringBoard", false)` / `do_remote_call_stable` / `remote_read` / `remote_write` をそのまま使用 |
+| `Cyanide/tweaks/remote_objc.{h,m}`（QuickLoader の `r_class` / `r_responds` / `r_sel` / `r_msg2` / `r_msg2_main` / `r_nsstr_retained`） | 無改変でベンダリング。`app/cyanide_bridge.m` の RemoteCall Test・Inject Tweak・M3 overlay が直接呼ぶ |
+| Cyanide の KRW 層（`kexploit/krw.m`, `kutils.m`, `ksafe.m`, `offsets.m`, `kernel_session.m`, `terminus_backend.m`） | `vendor/cyanide/Cyanide/cyanide_compat.m` で krw-engine の既存 Terminus KRW（`krw_kreadbuf` / `krw_kwritebuf` / `krw_kmax64` / `krw_kwrite64_exact` / `krw_pid_hash_descriptor`）と runtime `RCDemoLayout` に接続。オフセットは beta-7 の 24B156 / 42-bit wide-VA 値を既定値とし、`RCDemoCurrentLayout()` の runtime 解決値で上書き |
+| Cyanide の `rc_layout.m`（実機のレイアウト解決） | krw-engine の `app/demo_target.m`（同じ `RCDemo*` 解決）をそのまま利用 |
+| QuickLoader の `overlay-poc.js` v11 | M3 として `app/cyanide_bridge.m` に同じ呼び出し列のネイティブ移植を実装（M1/M2 ビルドでは UI 非表示） |
+| Cyanide の Duo general session / A13 legacy / persistence / ksafe snapshot | 使用しない。`krw_duo_general_*` のうち krw-engine が既に持つ 7 シンボルは重複定義を避け krw-engine 側を使い、未定義のものだけ inactive stub。ksafe は permissive stub（`ksafe_available=false`）で、Cyanide のガード付き検査は全てスキップされる |
+
+### 13.3 cceb10c との差分（何が違い、なぜ動くはずか）
+
+- **cceb10c** は krw-engine の **Duo general session**（Terminus Duo の TRO swap / 協調 PAC
+  signer 経路）から開始時の PACIA self-test ゲートを外し、NO_PTRAUTH 変換へフォールバック
+  する最小変更だった。実機では Inject Tweak が成功しなかった（詳細ログはオーナー確認中）。
+  失敗要因として、cceb10c は依然として Duo セッションの初期化・TRO ダンス・worker I/O を
+  使っており、Cyanide 実機動作経路（TaskRop の例外ポート / EXC_GUARD / 合成スレッド /
+  `useMigFilterBypass=false` / `remote_objc` の main-thread 直列化・settle）とは別物だった。
+- **本ビルド** は Cyanide beta-7 で実機動作実績のある **TaskRop RemoteCall 本体と
+  remote_objc を無改変でコンパイル**し、`init_remote_call("SpringBoard", false)` をそのまま
+  呼ぶ。krw-engine はカーネル R/W プリミティブと既に解決済みの runtime レイアウトだけを
+  提供する。Cyanide のアプリが ZContainer 上で QuickLoader + overlay-poc.js v11 を動かした
+  ときと、ターゲット側の TaskRop コード・オフセット・objc ブリッジは同一である。
+- 画面の **RemoteCall Test** は QuickLoader が `overlay-poc.js` から呼んでいたのと同じ
+  `r_class` / `r_sel` / `r_msg2` / `r_msg2_main` / `r_nsstr_retained` / `r_responds` を
+  C から順に呼ぶだけで、JS を挟まない。したがって M1 が通れば「Cyanide と同じ経路で
+  SpringBoard の objc_msgSend が通った」ことになる。
+
+### 13.4 ビルド / 検証手順
+
+1. `KRWTweakPOC.ipa` をインストール（ZContainer のまま可）→ Run Exploit → READY。
+2. **M1**: 「M1: Cyanide beta-7 TaskRop RemoteCall Test」の **RemoteCall Test** を押す。
+   - PASS 表示になれば `[1]`〜`[6]` の各戻り値が summary とログに出る。
+   - 失敗時は summary のどのステップが FAILED か、`Documents/krw-engine.log` /
+     `Documents/krw-tweak-inject.log` の `[cyanide]` / `[M1]` 行を共有。
+3. **M2**: 下の Inject Tweak セクションで 4 バリアントを順に実行（セッションは
+   RemoteCall Test と共有）。`[cyanide] dlopen(...)` の戻り値・`dlerror` 全文・
+   `attempts[].classification` を確認。Home に戻り `KRW-TWEAK` 窓が出れば成功。
+4. **Disconnect** または Stop Exploit で `destroy_remote_call()` とセッション後始末。
+
+### 13.5 未検証事項
+
+- ZContainer 実機での M1 RemoteCall Test 成否（init_remote_call の戻り・TaskRop 各ステップ）。
+- M2 `dlopen` の戻り値・`dlerror`（署名検証で拒否される場合は classification を確認）。
+- `init_remote_call` 中に失敗する場合の `RemoteCallInitFailure` / ログ（`[cyanide]` 行）の解析。
