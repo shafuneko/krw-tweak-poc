@@ -85,22 +85,25 @@ final class CyanideMinimalModel: ObservableObject {
             return
         }
         busy = true
-        status = "Step 2: init_remote_call(\"SpringBoard\", false) — init only (no getpid/objc)…"
-        KRECyanideMinimalLogLine("[ui] Step 2 button pressed: init_remote_call(\"SpringBoard\", false) INIT ONLY")
+        status = "Step 2: Cyanide RemoteCall session init only (Duo general session on this target; no getpid/objc)…"
+        KRECyanideMinimalLogLine("[ui] Step 2 button pressed: Cyanide RemoteCall session init only")
         refreshLogs()
         workQueue.async { [weak self] in
             let result = KRECyanideMinimalRemoteCallInitOnly()
             let ok = (result["ok"] as? NSNumber)?.boolValue ?? false
             let rc = (result["rc"] as? NSNumber)?.intValue ?? -999
+            let path = result["path"] as? String ?? "?"
             let failure = result["failure"] as? NSNumber ?? 0
-            let failureText = result["failure_description"] as? String ?? ""
+            let failureText = (result["failure_description"] as? String)
+                ?? (result["error"] as? String) ?? ""
             let targetPID = (result["target_pid"] as? NSNumber)?.intValue ?? -1
+            let duoPID = (result["duo_pid"] as? NSNumber)?.intValue ?? -1
             let localState = (result["has_local_state"] as? NSNumber)?.boolValue ?? false
             let statusText: String
             if ok {
-                statusText = "Step 2 OK: init_remote_call rc=0, target_pid=\(targetPID), local_state=\(localState). INIT ONLY — no getpid/objc was called."
+                statusText = "Step 2 OK: path=\(path) rc=0, target_pid=\(targetPID), duo_pid=\(duoPID), local_state=\(localState). INIT ONLY — no getpid/objc was called."
             } else {
-                statusText = "Step 2 FAILED: init_remote_call rc=\(rc), failure=\(failure) (\(failureText)), target_pid=\(targetPID). See log."
+                statusText = "Step 2 FAILED: path=\(path) rc=\(rc), failure=\(failure) (\(failureText)), target_pid=\(targetPID). See log."
             }
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -142,7 +145,7 @@ struct CyanideMinimalView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Cyanide beta-7 minimal — M1 init-only")
                 .font(.headline)
-            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 2 only runs init_remote_call(\"SpringBoard\", false); no getpid or objc_msgSend. Logs are write()+fsync()'d to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
+            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 2 opens only Cyanide's RemoteCall session (on iPhone18,3/24B156 Cyanide uses Terminus Duo general session; TaskRop init_remote_call is its non-Duo fallback); no getpid or objc_msgSend. Logs are write()+fsync()'d to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
 
@@ -159,7 +162,7 @@ struct CyanideMinimalView: View {
             Button {
                 model.runRemoteInitOnly()
             } label: {
-                Label("2. RemoteCall Init Only (init_remote_call)",
+                Label("2. RemoteCall Session Init Only (Cyanide path)",
                       systemImage: "link.circle.fill")
                     .frame(maxWidth: .infinity, minHeight: 40)
             }
