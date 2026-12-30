@@ -41,6 +41,18 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotProcessI
 // -> hold 20 s -> pump OFF -> immediate Stop.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotHoldPump(void);
 
+// 2c-2f in one session: getpid -> malloc/write/read/free ->
+// UIApplication.sharedApplication/windows/isKindOfClass: ->
+// UIView alloc/init/setTag:1337/tag/release -> NSProcessInfo processIdentifier
+// -> pump OFF -> immediate Stop. All steps are logged; Stop always runs.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotBatch2c2f(void);
+
+// M2 Inject Tweak: place all four bundled Krwtweak-*.dylib variants into a
+// SpringBoard-readable path (Cyanide terminus_sbx_escape + copy), open one Duo
+// session, and try dlopen(path, RTLD_NOW) for adhoc -> codesign-adhoc ->
+// entitled -> unsigned, collecting full dlerror text, then pump OFF and stop.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalInjectTweakAllVariants(void);
+
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void);
 
 NS_ASSUME_NONNULL_END

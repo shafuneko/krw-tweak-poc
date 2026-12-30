@@ -122,6 +122,18 @@ final class CyanideMinimalModel: ObservableObject {
         }
     }
 
+    func runBatch2c2f() {
+        runOneShot(label: "2c–2f batch (one session): getpid → memory → UIApplication/windows → UIView setTag/release → NSProcessInfo → Stop", step: "batch-2c-2f") {
+            KRECyanideMinimalOneShotBatch2c2f()
+        }
+    }
+
+    func runInjectTweakAllVariants() {
+        runOneShot(label: "M2 Inject Tweak (one session): sandbox placement → dlopen adhoc/codesign-adhoc/entitled/unsigned → Stop", step: "inject-tweak-all-variants") {
+            KRECyanideMinimalInjectTweakAllVariants()
+        }
+    }
+
     private func runOneShot(label: String, step: String, call: @escaping () -> Any) {
         guard !busy else { return }
         guard exploitReady else {
@@ -245,6 +257,11 @@ struct CyanideMinimalView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
                 oneShotButton("2g. Init → live pump hold 20s → Stop") { model.runHoldPump() }
+                oneShotButton("2h. Run 2c–2f in ONE session → Stop") { model.runBatch2c2f() }
+                Text("M2 — Inject Tweak: places all 4 bundled Krwtweak-*.dylib variants via Cyanide terminus_sbx_escape before opening the session, then tries dlopen(path, RTLD_NOW) in order adhoc → codesign-adhoc → entitled → unsigned with full dlerror logging, and stops immediately. On success look for the 56×56 KRW-TWEAK window (1 s counter) over Home/apps.")
+                    .font(.caption2.bold())
+                    .foregroundColor(.orange)
+                oneShotButton("M2. Inject Tweak (4 variants, one session)") { model.runInjectTweakAllVariants() }
             }
 
             if model.sessionConsumed {

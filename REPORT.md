@@ -1,7 +1,7 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
-> **現行構成（2026-12-30 の live pump 対応後）は §16 を参照。**
-> §15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
+> **現行構成（2026-12-30 の M1.5c / M2 Inject Tweak 実装後）は §17 を参照。**
+> §16 は live pump 対応、§15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
 > （`cyanide_compat.m` 経由）の記録であり、§13 の混成構成は実機 panic を受けて廃止・
 > `cyanide_compat.m` は削除済み。
 
@@ -974,3 +974,104 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - 2c〜2f の各操作の成否と所要時間（pump 有効により `r_msg2_main` 多用時はスライス待ちが入るため、実際の hold_ms を確認）。
 - pump ON 時の `RC DUO GENERAL_PUMP slices/early` の値と、`early` が多い場合に hold/release へ落ちないか（20 秒 2g で確認）。
 - 次段: 2c〜2f PASS 後の dylib 注入（`malloc`+パス書込+`dlopen`+`dlerror`）を one-shot 方式で 1 操作にする。
+
+---
+
+## 17. M1.5c: 2c〜2f 一括 one-session 実行 + M2 Inject Tweak（Cyanide Duo general session 経由）
+
+### 17.1 実機結果（057edfc）と今回の追加
+
+- オーナー報告: **057edfc で 2a（Init → Stop only）と 2b（getpid 1x）が実機で PASS**。重さ・フリーズ・`TARGET_GONE` も出ず、pump を含む one-shot 化が効いた。
+- 今回の追加:
+  1. **2h: 「Run 2c–2f in ONE session」** ボタン — 1 回の Duo session で getpid → malloc/write/read/free → UIApplication.sharedApplication/windows/isKindOfClass: → UIView alloc/init/setTag:1337/tag/release → NSProcessInfo processInfo/processIdentifier を順に実行し、各ステップの戻り値をログ、最後に pump OFF → 即 stop。失敗しても stop は必ず実行。既存の個別ボタン 2c〜2f も残す。
+  2. **M2: Inject Tweak（4 バリアント、one session）** ボタン — Cyanide の `terminus_sbx_escape()` で dylib を SpringBoard から読める場所へ配置した後、Duo general session を 1 回開き、adhoc → codesign-adhoc → entitled → unsigned の順に `dlopen(path, RTLD_NOW)` を試し、戻り値・試したパス・dlerror 全文をログ、最後に pump OFF → 即 stop。
+- vendored Cyanide は引き続き無改変。krw-engine 側の KRW / runtime layout / Duo 実装 / `krw_sandbox` はコンパイル・リンクしていない（混成禁止を維持）。
+
+### 17.2 2h: 2c〜2f 一括（1 セッション）の実装
+
+- 新規 C API: `KRECyanideMinimalOneShotBatch2c2f()` / enum `KRECyanideOneShotStepBatch2c2f`。
+- 共通 one-shot ドライバ（`KRECyanideRunOneShotWithContext`）の上で、init（Duo general session）→ `remote_call_set_live_main_loop_pump(true, 25)` → 次の 5 ステップを **同じセッション内で順に実行** → pump OFF → 即 `TerminusDuoGeneralSessionStop()`:
+  1. `getpid`: `do_remote_call_stable(5, "getpid", …)`、期待 pid（`krw_duo_general_session_pid()` = SpringBoard）と一致確認。
+  2. `malloc(0x40)` → `remote_write`（0x5a×0x40）→ `remote_read` → memcmp → `free`。
+  3. `r_class("UIApplication")` → `r_msg2_main(sharedApplication)` → `r_msg2_main(windows)` → `r_msg2_main(count)` → `r_msg2_main(isKindOfClass: NSArray)` → `r_msg2_main(firstObject)` → `r_msg2_main(first isKindOfClass: UIWindow)`。
+  4. `r_class("UIView")` → `r_msg2_main(alloc)` → `r_msg2_main(init)` → `r_msg2_main(setTag: 1337)` → `r_msg2(tag)` == 1337 → **`r_msg2_main(release)`**（main thread で release）。
+  5. `r_class("NSProcessInfo")` → `r_msg2(processInfo)` → `r_msg2(processIdentifier)` が SpringBoard pid と一致。
+- 各ステップは前のステップが失敗しても可能な範囲で続行し、`[M1] batch step=N/5 <name> ok=… detail=…` を必ずログする。
+  `op_detail` には `batch getpid=… memory=… app_windows=… view_setTag=… processInfo=…` の要約を入れ、画面の status にも表示。
+  init 失敗時は操作を実行せず、Duo path なら防御的に stop を呼ぶ。stop 後に `+30s/+60s POST_STOP_CHECK` と同一プロセス再 Init probe（想定拒否）も従来どおり実行。
+- 個別ボタン 2d / 2e も同じ拡張（2d は `isKindOfClass:` チェック、2e は main thread での `release_ok`）を含む。
+
+### 17.3 M2: Inject Tweak（Cyanide Duo general session 経由）の実装
+
+新規 C API: `KRECyanideMinimalInjectTweakAllVariants()` / enum `KRECyanideOneShotStepInjectTweak`。
+
+**1) 配置（session を開く前）** — `KRECyanidePrepareInjectPayloads()`
+
+- まず vendored Cyanide の **`terminus_sbx_escape()`**（`vendor/cyanide/Cyanide/kexploit/terminus_sbx.{h,m}`、無改変）を呼ぶ。
+  これは Cyanide 自身の `terminus_backend_*` KRW（kread/kwrite64_exact 等、Cyanide の kutils/offsets/MTE 処理そのまま）と
+  `sandbox_extension_issue_file/consume` を使って "/" と "/private/var" の read-write sandbox extension token を取得する。
+  Cyanide の token キャッシュ（NSUserDefaults `TerminusRootFileTokens`）もそのまま利用。ログ: `[M2] terminus_sbx_escape=… is_escaped=… ms=… error=…`、`[SBX-T] …`。
+  **旧 krw-engine の `krw_sandbox.{h,m}` / `KRESandboxEscape` は使用しない**（未コンパイルのまま）。
+- アプリ bundle の `Krwtweak/Krwtweak-{adhoc,codesign-adhoc,entitled,unsigned}.dylib` を 4 つとも、可能な候補ディレクトリへコピー（chmod 0644、readable 確認）:
+  `/private/var/tmp/krwtweak-poc/`（第一候補）、`/private/var/mobile/Media/krwtweak-poc/`、`<app Documents>/krwtweak/`、
+  `/private/var/mobile/Library/Caches/krwtweak-poc/`。
+  各バリアント/ディレクトリの配置成否を `[M2] placed variant=… [label] -> path readable=1` / `[M2] placement failed …` でログ。
+- 配置は **Duo session を開く前** に完了させる（sandbox escape の KRW 操作と、SpringBoard を park した session を重ねないため。session の hold 時間も dlopen 試行だけに短縮される）。
+  配置先が 1 つも得られなかった場合は session を開かずに abort（`usedUp` を消費しない）。
+
+**2) dlopen 試行（1 回の Duo general session 内）** — `KRECyanideRunInjectTweakOp()`
+
+- `KRECyanideStartRemoteSession()` で Duo general session を開き、直後に `remote_call_set_live_main_loop_pump(true, 25)`。
+- バリアント順は **adhoc → codesign-adhoc → entitled → unsigned**。各バリアントについて、配置済みパスを第一候補（`/private/var/tmp`）から順に試す。
+- パスごとに `KRECyanideAttemptDlopenPath()`（旧 `KRECyanideDlopenPath` と同じ Cyanide `remote_objc` 手順を Duo session 用に移植）:
+  1. `r_dlsym_call(R_TIMEOUT, "dlerror", …)` で stale dlerror をクリア。
+  2. `r_dlsym_call(R_TIMEOUT, "malloc", length, …)` でターゲット内にパス文字列バッファを確保。
+  3. `remote_write(remoteString, cpath, length)` → `remote_read` で内容一致を readback 確認（mismatch は失敗扱い、read 不能はログのみで継続）。
+  4. **`r_dlsym_call(10, "dlopen", remoteString, 2 /* RTLD_NOW */, …)`** を呼ぶ。
+     `r_dlsym_call` は Cyanide `remote_objc.m` の `r_call_stable` → `do_remote_call_stable` の Duo 分岐 → `krw_duo_general_call_name` →
+     session loop の `dlsym(RTLD_DEFAULT,"dlopen")` + shared-cache slide 変換 → `RCDuoRemoteDispatch` の実績経路。
+     `r_last_call_ok()` と戻り値 handle を `[M2] dlopen(path, RTLD_NOW) variant=… call_ok=… return=0x…` でログ。
+  5. `call_ok=1 && handle!=0` なら **SUCCESS**（`record[@"success"]=YES`, `handle`）。`[M2] dlopen SUCCESS variant=… path=… handle=… (Krwtweak constructor should run; check KRW-TWEAK 56x56 window)` をログし、そのバリアントで打ち切り。
+  6. 失敗なら `r_dlsym_call("dlerror")` のポインタを取得し、`remote_read_string`（失敗時は 64 バイトずつ `remote_read` フォールバック）で **dlerror 全文** を回収（最大 2047 バイト）。
+     `[M2] dlerror ptr=… len=… -> <全文>`、分類（`path_or_image_missing` / `code_signature` / `library_validation` / `sandbox_or_permission_denied` / `dyld_load_failure` / `other`）とともに
+     `[M2] dlopen FAILED variant=… path=… classification=… dlerror=…` をログ。
+  7. 最後に `r_dlsym_call("free", remoteString)` でバッファ解放。
+- 全バリアント失敗時は `[M2] variant <name> failed on all placed paths` を各バリアントにログし、結果を返す。
+- すべて終わったら `remote_call_set_live_main_loop_pump(false, 25)` → 即 `TerminusDuoGeneralSessionStop()`（成功・失敗に関わらず必ず実行）。
+  `hold_ms`、`STOP done …`、`POST_STOP_CHECK +30s/+60s alive=1`、同一プロセス再 Init 拒否 probe も従来どおりログ。
+- 結果 dict には `inject_success` / `inject_variant` / `inject_handle` / `inject_attempts`（各試行の path, variant, label, dlopen_ret, call_ok, dlerror, classification, success）を含める。
+
+**3) ペイロード（既存の `tweak/Krwtweak.m`、無改変ではなく前段の成果物）**
+
+- CI が 4 バリアント `Krwtweak-{unsigned,adhoc,codesign-adhoc,entitled}.dylib` をビルドし、`KRWEngine.app/Krwtweak/` に同梱。
+- `dlopen` 成功でコンストラクタが SpringBoard 内で実行され、56×56 の緑ウィンドウ（`KRW-TWEAK` + 1 秒カウンタ、y=130, windowLevel 1000002）を前景 UIWindowScene に作成する。
+  ログは `/private/var/tmp/krw-tweak.log`（フォールバック `/var/mobile/krw-tweak.log`, `/var/mobile/Media/krw-tweak.log`, SpringBoard tmp）と NSLog。
+- 対象は SpringBoard のみ。ゲームプロセスには一切注入しない。
+
+### 17.4 実機確認手順（オーナー向け）
+
+1. 新ビルドの `KRWTweakPOC.ipa` をインストール → 起動 → **1. Run Exploit** → `READY`。
+2. **2h. Run 2c–2f in ONE session** を 1 回押す（1 アプリ起動 1 テスト）。
+   - 期待: 画面 `INIT PASS — 2c–2f batch …: batch getpid=1 memory=1 app_windows=1 view_setTag=1 processInfo=1 … — STOPPED (pump ON 25 ms → OFF before stop; hold … ms … alive=1)`。
+   - ログに `[M1] batch step=1/5 getpid ok=1 …` 〜 `5/5 NSProcessInfo processIdentifier ok=1 …`、`STOP done … usedUp=1 requiresReboot=0`、`POST_STOP_CHECK +30s/+60s alive=1`。
+   - 失敗したステップがあっても stop は実行されている（`STOPPED` 行を確認）。詳細を共有。
+3. アプリを force-quit → 再起動 → Run Exploit → READY → **M2. Inject Tweak (4 variants, one session)** を 1 回押す。
+   - ログ順序: `[M2] payload prepare begin` → `[SBX-T] …` / `[M2] terminus_sbx_escape=… is_escaped=…` → `[M2] placed variant=…` × 各バリアント → `[M2] payload prepare done` → `[M2] === ONE-SHOT begin: step=inject-tweak-all-variants` → `live_main_loop_pump=on` → `[M2] === variant adhoc …` → `dlerror(clear)` → `malloc` → path readback → `dlopen(path, RTLD_NOW) … return=0x…`（失敗なら `dlerror ptr=… -> 全文` と `classification=…`）→ 次バリアント … → `live_main_loop_pump=off` → `STOP` → `POST_STOP_CHECK`。
+   - いずれかのバリアントで `dlopen SUCCESS` が出たら、ホーム画面/他アプリ上に **KRW-TWEAK 56×56 窓（1 秒カウンタ）** が出るか確認。
+   - `Documents/krw-engine.log`（および成功時は `/private/var/tmp/krw-tweak.log`）を共有する。
+
+### 17.5 未検証項目
+
+- 新ビルド実機での **2h（2c〜2f 一括）** の各ステップ成否、特に `r_msg2_main` 多用時の所要時間と `hold_ms`、UIView `release_ok`、`isKindOfClass:` の戻り値。
+- **M2 配置**: 本アプリ（LiveContainer 内）で Cyanide `terminus_sbx_escape()` が成功するか、`/private/var/tmp/krwtweak-poc` 等へのコピーが readable=1 になるか、SpringBoard から実際に読めるパスはどれか。
+- **M2 dlopen**: 4 バリアントのうちどれが `dlopen(path, RTLD_NOW)` に成功するか（未署名/adhoc/codesign-adhoc/entitled のコード署名・library validation 判定）、失敗時の dlerror 全文と分類。
+- `dlopen` 成功後に Krwtweak コンストラクタが走り、56×56 窓と 1 秒カウンタが表示されるか、`/private/var/tmp/krw-tweak.log` に dylib 側ログが書けるか（SpringBoard の sandbox 依存）。
+- dlopen 後に SpringBoard が安定しているか（2h と同様に stop 後 +30/+60 秒の alive、重さ・フリーズ・respring の有無）。
+- `terminus_sbx_escape()` の token キャッシュが 2 回目以降のアプリ起動で有効に使えるか。
+
+### 17.6 次段（dlopen の結果に応じた手順）
+
+- 全バリアントが `code_signature` / `library_validation` で失敗する場合: `entitled` の entitlements（platform-application / no-sandbox / get-task-allow / run-unsigned-code / skip-library-validation）や `codesign-adhoc`/`adhoc` の付け方、SpringBoard 側の AMFI 制約をログから切り分ける。必要なら P_PLATFORM 相当の検討（ただし krw-engine 混成は禁止、Cyanide 側 KRW で完結）。
+- `sandbox_or_permission_denied` の場合: 配置ディレクトリ（`/private/var/tmp` の 1777、`/private/var/mobile/Media`、`/private/var/mobile/Library/Caches`）とコンテナ権限を確認し、Cyanide の `terminus_sbx_grant_path` / 候補ディレクトリ追加で対応。
+- `dyld_load_failure` の場合: アーキテクチャ（arm64e）・install_name・ビルド SDK・依存フレームワークを確認。
+- `dlopen` 成功後は QuickLoader 相当の overlay-poc.js v11 相当（既存 old `cyanide_bridge.m` のネイティブ移植コードは未コンパイルで残っている）や、`Krwtweak` の UI を目的の HUD/注入対象へ拡張する。
