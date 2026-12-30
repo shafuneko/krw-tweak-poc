@@ -5,6 +5,7 @@
 #import "engine_mem.h"
 #import "engine_process.h"
 #import "hud_engine.h"
+#import "hosted_overlay.h"
 #import "krw.h"
 #import "krw_private.h"
 #import "krw_runtime_diag.h"
@@ -195,6 +196,9 @@ BOOL KRERunExploit(KRELogBlock log) {
 
 BOOL KREStopExploit(KRELogBlock log) {
     if (!log) log = ^(NSString *line) {};
+    // Restore any borrowed OSEntitlements pointer while KRW is still alive,
+    // and hide/stop the hosted overlay window.
+    KREHostedOverlayShutdown();
     KREHudResetForStop();
     KRESetWriteAccess(NO);
     if (!krw_is_ready()) {

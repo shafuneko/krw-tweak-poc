@@ -46,11 +46,10 @@ bash _tools/build_tweak.sh --app build/Build/Products/Release-iphoneos/KRWEngine
 ## Device test (owner)
 
 1. Sign & install `KRWTweakPOC.ipa` (TrollStore etc.; bundle id `com.shafuneko.krwtweakpoc`).
-   **Install and launch the IPA directly — do not run it through LiveContainer.**
-   LiveContainer guests execute as an `arm64` (non-PAC) LiveProcess extension, where
-   `PACIA` is a NOP, so Duo RemoteCall / Inject Tweak always fails with
-   `PACIA produced no signature in this process`. The app now detects this and shows a
-   clear warning.
+   It can also run inside ZContainer/LiveContainer: in that non-PAC `arm64` LiveProcess the
+   local `PACIA` self-test is a NOP, and Duo RemoteCall automatically falls back to the
+   Cyanide TaskRop-style NO_PTRAUTH conversion path (disable user JOP on SpringBoard's
+   thread, reply raw `pc`/`lr`). Direct install still uses the PAC-signed path.
 2. Launch the app → **Run Exploit** → wait for READY.
 3. In "SpringBoard Tweak Injection (PoC)" pick a variant (start with `adhoc`, then `codesign-adhoc`, then `entitled`, then `unsigned`) → **Inject Tweak**.
 4. Read the result card + `Documents/krw-tweak-inject.log` (also mirrored to `Documents/krw-engine.log`):
@@ -60,6 +59,25 @@ bash _tools/build_tweak.sh --app build/Build/Products/Release-iphoneos/KRWEngine
 6. Dylib-side log: `/private/var/tmp/krw-tweak.log` (fallbacks `/var/mobile/krw-tweak.log`, `/var/mobile/Media/krw-tweak.log`, SpringBoard tmp).
 
 MCP alternative: `POST /mcp` → `tools/call` `inject_tweak` with `{variant, sandbox_escape, grant_platform}` and `inject_status`.
+
+### ZContainer / non-PAC alternative: Hosted Overlay (SBS)
+
+The Ready screen also has **"ZContainer / non-PAC: Hosted Overlay (SBS)"**:
+
+- **Probe** (read-only): dumps `proc → p_textvp → vnode → ubc_info → cs_blob → OSEntitlements H/R`,
+  signature XML/DER, `csops` XML, and probes donor processes for
+  `com.apple.springboard.accessibility-window-hosting`.
+- **Test Hosted Overlay**: borrows a donor's `OSEntitlementsReadOnly` into an aperture-mapped
+  page (rewrites this process's `OSEntitlements->readOnly` pointer `H+0x10`), then creates an
+  in-process `KRWHostedWindow` (windowLevel 10000010) and calls
+  `SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:` with its
+  `_contextId`. Check whether the green "KRW HOSTED OVERLAY" panel appears above Home/other apps.
+- **Stop** hides the window; `Stop Exploit` / app termination restores `H+0x10` and unmaps the
+  fake page.
+
+MCP: `entitlement_probe`, `hosted_overlay_test {borrow_entitlements, donor, grant_platform}`,
+`hosted_overlay_stop`, `hosted_overlay_status`.
+Details and 24B156 kernel/AMFI analysis: `REPORT.md` §11–§12.
 
 ## Full report
 

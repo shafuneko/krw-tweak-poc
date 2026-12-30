@@ -373,6 +373,30 @@ static BOOL KREPMTranslate(KREPMContext *context, uint64_t va,
     return YES;
 }
 
+BOOL KREPMApertureAliasForUserAddress(pid_t pid, uint64_t userAddress,
+                                      uint64_t *alias, uint64_t *physical,
+                                      NSString **error) {
+    if (error) *error = nil;
+    if (!alias) return KREPMFail(error, @"missing aperture alias output");
+    if (!krw_is_ready()) return KREPMFail(error, @"KRW is not initialized");
+    const RCDemoLayout *layout = RCDemoCurrentLayout();
+    if (!layout || RCDemoCurrentTarget() == RCDemoTargetUnsupported) {
+        return KREPMFail(error, @"target layout is not resolved");
+    }
+    KREPMContext context;
+    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL, error))
+        return NO;
+    uint64_t translated = 0;
+    if (!KREPMTranslate(&context, userAddress, &translated, error))
+        return NO;
+    uint64_t pageAlias = 0;
+    if (!KREPMMapPhysicalAny(&context, translated & ~kKREPageMask,
+                             &pageAlias, error)) return NO;
+    *alias = pageAlias + (userAddress & kKREPageMask);
+    if (physical) *physical = translated;
+    return YES;
+}
+
 static BOOL KREPMReadRangeWithContext(KREPMContext *context,
                                       uint64_t address, size_t length,
                                       void *output, NSString **error) {

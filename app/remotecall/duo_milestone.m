@@ -5171,9 +5171,21 @@ static BOOL RCRunDuoRemoteCall(RCDuoRemoteOperation operation,
             @"RemoteCall requires a resolved Duo layout");
         return NO;
     }
-    // An arm64 slice can execute PACIA as a no-op on this device. Reject it
-    // before touching the target, even if a future carrier clears the gate.
-    if (!krw_duo_pac_self_test(NULL, error)) return NO;
+    // A non-PAC arm64 process (e.g. a guest IPA executed inside ZContainer /
+    // LiveContainer's LiveProcess extension) executes PACIA as a NOP. The
+    // target thread state path below is the same NO_PTRAUTH conversion path
+    // Cyanide TaskRop / ForceQuit use: disable user JOP on SpringBoard's
+    // thread (thread_machine_flags bit 0) and reply with raw pc/lr, which the
+    // kernel accepts without any PAC signature from this process. Only fall
+    // back to rejecting when the target later refuses to deliver NO_PTRAUTH
+    // state (error 168 below).
+    uint64_t localPacSignedValue = 0;
+    BOOL localPacAvailable = krw_duo_pac_self_test(&localPacSignedValue, NULL);
+    if (!localPacAvailable) {
+        RCLog(logger,
+            @"RC DUO PAC local unavailable: PACIA produced no signature in this process (signed=0x%016llx); using NO_PTRAUTH conversion path (Cyanide TaskRop-style JOP disable + raw pc/lr)",
+            localPacSignedValue);
+    }
     if (!krw_is_ready()) {
         if (error) *error = RCError(2, @"KRW is not initialized");
         return NO;
@@ -5463,9 +5475,15 @@ static BOOL RCRunDuoRemoteCall(RCDuoRemoteOperation operation,
             (uint64_t)getpidSlide, selfSharedCacheSlide]);
         goto cleanup;
     }
-    if (!RCPreparePACSigner(selfTask, targetRopKey, targetJopKey,
-                            &pacSigner, &operationError)) {
-        goto cleanup;
+    if (localPacAvailable) {
+        if (!RCPreparePACSigner(selfTask, targetRopKey, targetJopKey,
+                                &pacSigner, &operationError)) {
+            goto cleanup;
+        }
+    } else {
+        RCInitializePACSigner(&pacSigner);
+        RCLog(logger,
+            @"RC DUO PAC cooperative signer skipped (local PACIA unavailable; NO_PTRAUTH conversion path)");
     }
     pacSigner.localSharedCacheSlide = selfSharedCacheSlide;
     pacSigner.targetSharedCacheSlide = targetSharedCacheSlide;

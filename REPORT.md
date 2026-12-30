@@ -408,3 +408,116 @@ LiveContainer の `LiveProcess` は app extension（`.appex`）で、ゲスト I
 4. もし直接起動でも `pac_present=0` の場合、ログの `runtime main_image` / `sysctl.proc_cputype` /
    `sysctl.proc_cpusubtype` を確認（main image が arm64 になっている、または arm64e でも ABI フラグが
    無い等）。その場合はインストール方法（署名・スライス選択）を切り分ける。
+
+---
+
+## 11. 訂正: ZContainer (non-PAC) でも RemoteCall は可能 — NO_PTRAUTH 変換パスへフォールバック
+
+### 11.1 原因の再整理
+
+オーナーは **Cyanide も ZContainer (LiveContainer/LiveProcess) 上で動かしており、Cyanide の RemoteCall
+(TaskRop / 例外ポート方式) は同じ ZContainer(non-PAC) 環境で以前実機成功している**ことが判明した。
+つまり ZContainer が RemoteCall 全般を塞いでいるわけではない。
+
+- 我々の従来の Duo RemoteCall は、開始時に `krw_duo_pac_self_test()`（自プロセスで PACIA を実行して
+  署名が付くか）を必須ゲートにしており、arm64 の LiveProcess 内では PACIA が NOP のためここで
+  即失敗していた（`PACIA produced no signature ... 0x401`）。
+- しかし **krw-engine の Duo RemoteCall 本体は既に Cyanide TaskRop / ForceQuit と同じ
+  NO_PTRAUTH conversion path を実装済み**だった:
+  - `RCDuoEnableNoPtrauthThreadState()` が SpringBoard の対象スレッドの
+    `thread_machine_flags` bit 0 (`ARM_MACHINE_THREAD_DISABLE_USER_JOP`) を立てる。
+  - 以降の例外スナップショットは `ARM_THREAD_STATE64.flags & NO_PTRAUTH` で返り、
+    `RCDuoRemoteDispatch` / 初回 getpid dispatch は PAC 署名をスキップして **raw の pc/lr**
+    （`targetFunction` と `0x401` 番兵）をそのまま例外リプライに設定する。
+  - 協調 PAC signer（`RCPreparePACSigner`）は NO_PTRAUTH 経路では呼ばれない。
+- つまり不足していたのは「開始時のローカル PACIA self-test ゲート」だけだった。
+
+### 11.2 実装したフォールバック（Cyanide TaskRop 互換）
+
+- `app/remotecall/duo_milestone.m` の `RCRunDuoRemoteCall`:
+  - `krw_duo_pac_self_test()` が失敗しても中断せず、ログに
+    `RC DUO PAC local unavailable ... using NO_PTRAUTH conversion path` を出して続行。
+  - ローカル PACIA が使えない場合は `RCPreparePACSigner`（協調 PAC signer スレッド・
+    SpringBoard の PAC キー移植）をスキップし、共有キャッシュ slide だけ設定して
+    NO_PTRAUTH 経路のみで dispatch する。
+  - 対象スレッドが NO_PTRAUTH 状態を返さない場合は既存の error 168 で fail closed。
+- `app/inject_engine.m`: PACIA が NOP でも Inject Tweak を中止せず、`pac_fallback=YES` として
+  ログ・結果に記録して一般 Duo/TaskRop セッションへ進む。
+- `app/krw_runtime_diag.m` / UI の LiveContainer 警告文を「NOP だが NO_PTRAUTH 経路で続行」に更新。
+
+これにより Inject Tweak の `malloc → 文字列書込 → dlopen → dlerror 回収` は、PAC 署名なしで
+SpringBoard のスレッドを JOP 無効化して raw pc/lr で実行する経路で動作する（ZContainer のまま
+検証可能）。対象は従来どおり SpringBoard 固定。
+
+### 11.3 Cyanide 完全版 TaskRop との差分（未検証・次の一手）
+
+- Cyanide/lara の完全版 TaskRop は **synthetic worker thread** を SpringBoard 内に作成して
+  park するため、SpringBoard のメインスレッドを長時間止めない。本フォールバックは既存 Duo と同様に
+  SpringBoard の先頭（メイン）スレッドをセッション中 park するため、watchdog の制約は残る
+  （dlopen 1 回＋dlerror 回収程度の短いセッションなら実用範囲の想定）。もし実機で watchdog /
+  springboard 例外で不安定な場合は、`kolbicz/Cyanide-terminus` の `TaskRop/*` を本リポジトリへ
+  移植して synthetic thread 化するのが次の一手。
+
+---
+
+## 12. 自プロセス描画の代替オーバーレイ（cs_blob / OSEntitlements PoC）
+
+### 12.1 24B156 カーネル解析で判明した保護
+
+実機 iOS 27.2.1 (24B156) の kernelcache（`kernelcache.release.v57`、AMFI kext 同梱）を解析:
+
+- `struct cs_blob` は `zalloc_ro(ZONE_ID_CS_BLOB)`（読み取り専用ゾーン）に置かれ、
+  `csb_entitlements` / `csb_csm_obj` は RO ブロブのアドレスで PAC 署名される（XNU の
+  `ubc_cs_blob_add` コメントどおり kernel R/W attacker 対策済み）。よって cs_blob や
+  signature blob を直接書き換える方針は panic リスクが高く採用しない。
+- AMFI kext は `amfi.OSEntitlements` ゾーン（0xF0 bytes）を読み取り専用として確保し、
+  `OSEntitlements` オブジェクト（0x28 bytes、通常ヒープ）の `+0x10` に
+  `OSEntitlementsReadOnly *` を保持する。
+  `_OSEntitlementsReadOnly` のレイアウト（AMFI の型エンコーディングから算出、0xF0 bytes）:
+  `+0x00 owner(H)` / `+0x08 CEQueryContext`（der_context: runtime +0x08, accel +0x10/+0x18,
+  tag +0x20, sorted/valid +0x28/+0x29, der_start +0x30, der_end +0x38, managed +0x40）/
+  `+0x48 _CEContext (0x88)` / `+0xD0 _CEContext *` / `+0xD8 identity char *` /
+  `+0xE0 SC_GenericBlob *`（XML/DER blob）/ `+0xE8` bool×2。
+- `csops(CS_OPS_ENTITLEMENTS_BLOB)` は `csb_entitlements` の OSEntitlements から XML を生成する。
+
+### 12.2 実装した OSEntitlements redirect PoC（`app/hosted_overlay.{h,m}`）
+
+RO ゾーンを書かずに自プロセスの entitlement を差し替える方式:
+
+1. `proc(=self) -> p_textvp(+0x538) -> vnode -> ubc_info(+0x10 / cs_blobs+0x50) -> cs_blob` を
+   runtime 解決（vnode 内の ubc_info ポインタは動的スキャンで検証）。
+2. cs_blob 内の `csb_mem_kaddr`（superblob 0xfade0cc0）、XML(0xfade7171)/DER(0xfade7172)
+   blob ポインタ、`csb_entitlements`（PAC 署名済み → 42-bit VA 復号）を動的検出して
+   `OSEntitlements H` と `OSEntitlementsReadOnly R`（`H+0x10 -> R`, `R+0x00 == H`）を特定。
+3. ドナー探索: 稼働中プロセス（assistivetouchd / AccessibilityUIServer / axassetsd /
+   SpringBoard / backboardd / Preferences 等）の同じ chain を読み、DER/XML に
+   `com.apple.springboard.accessibility-window-hosting` を含むプロセスをドナーに選ぶ。
+4. ドナーの ReadOnly 0xF0 bytes を、`mmap` したユーザページ
+   （`KREPMApertureAliasForUserAddress` で page table walk → physical aperture の kernel VA
+   alias を取得）へコピーし、owner を自プロセスの H に書き換えた fake ReadOnly を作る。
+5. 自プロセスの `H+0x10` を fake ReadOnly の aperture alias に書き換え、readback と
+   `csops(CS_OPS_ENTITLEMENTS_BLOB)` の XML に hosting entitlement が現れることを検証。
+6. メインスレッドで `KRWHostedWindow`（`_isSystemWindow=YES`, `_isWindowServerHostingManaged=NO`,
+   `_ignoresHitTest=YES`, `_isSecure=YES` 等）を windowLevel `10000010` で作り、`_contextId` を
+   NSInvocation で取得、`SBSAccessibilityWindowHostingController`
+   `registerWindowWithContextID:atLevel:` を NSInvocation（`v@:Id`）で呼ぶ。
+   300×92 の HUD パネル（緑枠・1 秒カウンタ）を root view に載せ、Home/他アプリ上での表示を確認。
+7. `KRERestoreEntitlements` / `KREHostedOverlayShutdown` で `H+0x10` を元に戻し fake ページを
+   munmap（`KREStopExploit`・アプリ終了時に自動実行）。
+
+API: `KREEntitlementProbe`（読み取り専用診断）、`KREBorrowEntitlements`、
+`KREHostedOverlayTest`、`KREHostedOverlayStop`、`KREHostedOverlayStatus`。
+UI（Ready 画面の「ZContainer / non-PAC: Hosted Overlay (SBS)」セクション）と MCP
+（`entitlement_probe` / `hosted_overlay_test` / `hosted_overlay_stop` / `hosted_overlay_status`）から実行可能。
+
+### 12.3 未検証事項
+
+- ZContainer 実機での NO_PTRAUTH 経路（本フォールバック）の Inject Tweak 成否、dlopen/dlerror。
+- ドナー（assistivetouchd 等）が常駐しているか。常駐していない場合、オーナーが AssistiveTouch を
+  有効化するか、`hosted_overlay_test` の `donor` に稼働中プロセス名を指定する必要がある。
+- `H+0x10` 書き換えが AMFI のバックリファレンス検査やクエリ経路で拒否されないか、
+  `csops` XML が本当に hosting key を含むようになるか。
+- `SBSAccessibilityWindowHostingController` 登録により Home/他アプリ上に窓が表示されるか、
+  非 root (uid=501) のまま安定するか（TrollSpeed は root 必須と記載。ucred は RO ゾーン保護の
+  可能性が高く本 PoC では uid 変更を試みていない。必要なら P_PLATFORM / ドナー側の追加
+  entitlement（QuartzCore/backboard/jetsam 等）を確認）。

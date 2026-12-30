@@ -58,6 +58,15 @@ FOUNDATION_EXPORT BOOL KREPMSelfTest(NSString * _Nullable * _Nullable error);
 /// must have enabled write access first.
 FOUNDATION_EXPORT BOOL KREPMWriteSelfTest(NSString * _Nullable * _Nullable error);
 
+/// Translates one user virtual address in `pid` through its page tables and
+/// returns both the physical address and the kernel physical-aperture alias
+/// for that byte (a kernel VA the kernel itself can dereference directly).
+/// Used to place attacker-controlled entitlements blobs in kernel-readable
+/// memory without kernel allocator control.
+FOUNDATION_EXPORT BOOL KREPMApertureAliasForUserAddress(
+    pid_t pid, uint64_t userAddress, uint64_t * _Nonnull alias,
+    uint64_t * _Nullable physical, NSString * _Nullable * _Nullable error);
+
 /// Lists vm_map regions of `pid`. Each dictionary contains:
 ///   @"start" NSNumber (uint64), @"end" NSNumber (uint64), @"size" NSNumber
 ///   @"prot" NSNumber (vm_prot bits), @"protString" NSString ("rw-", "r-x", ...)

@@ -399,8 +399,7 @@ NSString *KRERuntimePacFailureMessage(NSDictionary<NSString *, id> *diagnostics)
                 @"PACIA self-test failed: PACIA produced no signature in this process (%@ → signed=%@). "
                 @"LiveContainer/LiveProcess 経由で実行されています（process main image: %@; guest image: %@; parent=%@）。"
                 @"LiveContainer はゲスト IPA を LiveProcess プロセス内で dlopen するため、プロセスは arm64 (non-PAC) で動作し PACIA が NOP になります。"
-                @"LiveContainer ではなく IPA を直接インストール（TrollStore / Feather / Sideloadly / AltStore 等）して起動し直してください。"
-                @"（Direct install: install the IPA directly, not through LiveContainer, and launch it.）",
+                @"Duo RemoteCall は Cyanide TaskRop と同じ NO_PTRAUTH conversion path（SpringBoard スレッドの user JOP 無効化 + raw pc/lr）にフォールバックして続行できます（直接インストールなら PAC 署名パスも利用可能）。",
                 pac[@"input"] ?: @"0x401", signedValue,
                 arch[@"main_image_arch"] ?: @"?",
                 arch[@"self_image_arch"] ?: @"?",

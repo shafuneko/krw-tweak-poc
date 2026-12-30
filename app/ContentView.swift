@@ -202,9 +202,80 @@ struct ContentView: View {
             .font(.caption)
             Divider().padding(.vertical, 4)
             injectSection
+            Divider().padding(.vertical, 4)
+            hostedSection
             Text("ホームに戻ると画面上にアイコンが出ます。タップで H5GG メニューを開閉、長押し（0.8秒）で Respring / オーバーレイ終了 / キャンセル。ゲームを前面にする場合は Settings → Background keep-alive を ON のままにしてください。")
                 .font(.caption2)
                 .foregroundColor(.secondary)
+        }
+    }
+
+    private var hostedSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "window.on.rectangle")
+                    .foregroundColor(.green)
+                Text("ZContainer / non-PAC: Hosted Overlay (SBS)")
+                    .font(.subheadline.bold())
+            }
+            Text("RemoteCall/PAC を使わず、自プロセス内の UIWindow (level 10000010) を SBSAccessibilityWindowHostingController で Home/他アプリの上に表示する検証（Entitlements は OSEntitlements->readOnly を書換可能な自プロセス領域の複製へ差し替え）")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            Toggle("Borrow entitlements from system process (OSEntitlements readOnly redirect)",
+                   isOn: Binding(
+                    get: { model.hostedBorrowEntitlements },
+                    set: { model.setHostedBorrowEntitlements($0) }
+                   ))
+                .font(.caption)
+                .disabled(model.busy)
+            Toggle("Grant P_PLATFORM to this app (experimental)",
+                   isOn: Binding(
+                    get: { model.hostedGrantPlatform },
+                    set: { model.setHostedGrantPlatform($0) }
+                   ))
+                .font(.caption)
+                .disabled(model.busy)
+            HStack(spacing: 8) {
+                Button {
+                    model.entitlementProbe()
+                } label: {
+                    Label("Probe", systemImage: "magnifyingglass.circle")
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy || !model.ready)
+                Button {
+                    model.testHostedOverlay()
+                } label: {
+                    Label("Test Hosted Overlay", systemImage: "play.rectangle.fill")
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .disabled(model.busy || !model.ready)
+                Button(role: .destructive) {
+                    model.stopHostedOverlay()
+                } label: {
+                    Label("Stop", systemImage: "stop.circle")
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy)
+            }
+            .font(.caption)
+            statusRow("Hosted", model.hostedStatus)
+            if !model.hostedSummary.isEmpty {
+                ScrollView {
+                    Text(model.hostedSummary)
+                        .font(.system(size: 9, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 210)
+                .padding(8)
+                .background(Color.black.opacity(0.35))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
         }
     }
 
@@ -218,7 +289,7 @@ struct ContentView: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
             if model.runtimeIsLiveContainer {
-                Text("LiveContainer (LiveProcess) 実行を検出: このプロセスは arm64 (non-PAC) のため PACIA が NOP になり Inject Tweak は失敗します。IPA を LiveContainer を挟まず直接インストール（TrollStore / Feather / Sideloadly / AltStore 等）して起動してください。")
+                Text("LiveContainer (LiveProcess) 実行を検出: このプロセスは arm64 (non-PAC) のため PACIA は NOP ですが、Inject Tweak は NO_PTRAUTH conversion path（JOP 無効化 + raw pc/lr）にフォールバックして続行します。")
                     .font(.caption2)
                     .foregroundColor(.orange)
                     .padding(8)

@@ -569,35 +569,26 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
         return nil;
     }
 
-    // PACIA must produce a real signature in this process. A guest app
-    // dlopen'ed by LiveContainer's LiveProcess runs in a plain arm64 process,
-    // where PACIA is a NOP; fail fast with a clear message before touching
-    // the worker or kernel again.
+    // PACIA is a NOP in non-PAC processes (e.g. a guest IPA running inside
+    // ZContainer / LiveContainer's LiveProcess extension). The Duo remote
+    // call path now handles this with the same NO_PTRAUTH conversion path
+    // Cyanide TaskRop uses (JOP disable on SpringBoard's thread + raw
+    // pc/lr), so this is only a warning, not a fatal error.
     NSString *pacFailure = KRERuntimePacFailureMessage(runtimeDiagnostics);
-    if (pacFailure.length) {
-        KREInjectEmit(log, @"PAC self-test FAILED (aborting before Duo session): %@",
-                      pacFailure);
-        if (error) *error = pacFailure;
-        NSDictionary *result = @{
-            @"success": @NO,
-            @"pac_failure": @YES,
-            @"message": pacFailure,
-            @"error": pacFailure,
-            @"variant": chosenVariant,
-            @"runtime": runtimeDiagnostics,
-            @"runtime_lines": runtimeLines,
-            @"attempts": @[],
-            @"place_failures": @[],
-            @"log_path": KREInjectLogPath(),
-        };
-        gKRELastInjectStatus = result;
-        return result;
-    }
+    BOOL pacFallback = pacFailure.length > 0;
     NSDictionary<NSString *, id> *pacInfo = runtimeDiagnostics[@"pac"];
-    KREInjectEmit(log, @"PAC self-test PASS: input=%@ signed=%@ pac_present=%@",
-                  pacInfo[@"input"] ?: @"?",
-                  pacInfo[@"signed"] ?: @"?",
-                  pacInfo[@"pac_present"] ?: @"?");
+    if (pacFallback) {
+        KREInjectEmit(log,
+            @"PACIA unavailable locally (pac_present=%@ signed=%@): continuing with NO_PTRAUTH conversion path (Cyanide TaskRop-style JOP disable + raw pc/lr); note: %@",
+            pacInfo[@"pac_present"] ?: @"?",
+            pacInfo[@"signed"] ?: @"?", pacFailure);
+    } else {
+        KREInjectEmit(log,
+            @"PAC self-test PASS: input=%@ signed=%@ pac_present=%@",
+            pacInfo[@"input"] ?: @"?",
+            pacInfo[@"signed"] ?: @"?",
+            pacInfo[@"pac_present"] ?: @"?");
+    }
 
     pid_t springBoardPID = RCDemoPIDForName("SpringBoard");
     if (springBoardPID <= 1) {
@@ -741,6 +732,7 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
             @"sandbox_token_active": @(KRESandboxTokenActive()),
             @"platform_granted": @(platformGranted),
             @"pac_failure": @NO,
+            @"pac_fallback": @(pacFallback),
             @"message": message,
             @"runtime": runtimeDiagnostics,
             @"runtime_lines": runtimeLines,
@@ -784,6 +776,7 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
         @"sandbox_token_active": @(KRESandboxTokenActive()),
         @"platform_granted": @(platformGranted),
         @"pac_failure": @NO,
+        @"pac_fallback": @(pacFallback),
         @"runtime": runtimeDiagnostics,
         @"runtime_lines": runtimeLines,
         @"attempts": attempts,

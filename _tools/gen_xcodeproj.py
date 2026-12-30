@@ -51,6 +51,8 @@ app_files = [
     ("krw_sandbox.m", "krw_sandbox.m", "sourcecode.c.objc"),
     ("krw_runtime_diag.h", "krw_runtime_diag.h", "sourcecode.c.h"),
     ("krw_runtime_diag.m", "krw_runtime_diag.m", "sourcecode.c.objc"),
+    ("hosted_overlay.h", "hosted_overlay.h", "sourcecode.c.h"),
+    ("hosted_overlay.m", "hosted_overlay.m", "sourcecode.c.objc"),
     ("h5gg_engine.h", "h5gg_engine.h", "sourcecode.c.h"),
     ("h5gg_engine.m", "h5gg_engine.m", "sourcecode.c.objc"),
     ("web_shell.h", "web_shell.h", "sourcecode.c.h"),
@@ -73,6 +75,7 @@ app_source_keys = [
     "engine_bridge.m", "engine_log.m", "engine_mem.m", "engine_process.m",
     "engine_script.m", "pm_walk.c", "hud_stage.c", "hud_engine.m",
     "inject_engine.m", "krw_sandbox.m", "krw_runtime_diag.m",
+    "hosted_overlay.m",
     "h5gg_engine.m", "web_shell.m", "mcp_server.m", "demo_target.m",
     "KRWEngineApp.swift", "EngineModel.swift", "ContentView.swift",
 ]

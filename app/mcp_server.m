@@ -6,6 +6,7 @@
 #import "engine_process.h"
 #import "hud_engine.h"
 #import "h5gg_engine.h"
+#import "hosted_overlay.h"
 #import "inject_engine.h"
 #import "krw.h"
 #import "krw_runtime_diag.h"
@@ -801,6 +802,24 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
         KREMCPTool(@"inject_status",
             @"Return the last inject_tweak result (attempts, dlopen ret, dlerror, sandbox/P_PLATFORM state).",
             @{}, @[]),
+        KREMCPTool(@"entitlement_probe",
+            @"Read-only kernel inspection of this process's code-signing chain (proc->p_textvp->vnode->ubc_info->cs_blob->OSEntitlements H/R), signature XML/DER, csops XML, and donor processes that carry com.apple.springboard.accessibility-window-hosting.",
+            @{}, @[]),
+        KREMCPTool(@"hosted_overlay_test",
+            @"ZContainer/non-PAC alternative overlay: optionally borrow a donor's OSEntitlementsReadOnly via an aperture-mapped copy (H+0x10 redirect), then create an in-process UIWindow (level 10000010) and register its _contextId with SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel: on the main thread.",
+            @{@"borrow_entitlements": @{@"type": @"boolean",
+                  @"description": @"Borrow donor entitlements first (default true)"},
+              @"donor": @{@"type": @"string",
+                  @"description": @"Optional donor process name (default: auto-probe assistivetouchd, AccessibilityUIServer, SpringBoard, backboardd)"},
+              @"grant_platform": @{@"type": @"boolean",
+                  @"description": @"Grant P_PLATFORM to this app first (experimental, default false)"}},
+            @[]),
+        KREMCPTool(@"hosted_overlay_stop",
+            @"Hide/stop the hosted overlay window (entitlement patch stays until restore/cleanup).",
+            @{}, @[]),
+        KREMCPTool(@"hosted_overlay_status",
+            @"Return entitlement patch and hosted overlay state (patched, donor, contextId, csops XML).",
+            @{}, @[]),
     ];
 }
 
@@ -1396,6 +1415,57 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
     if ([toolName isEqualToString:@"inject_status"]) {
         return KREMCPText(KREMCPJSONStringPretty(KREInjectStatus()) ?: @"{}",
                           NO);
+    }
+    if ([toolName isEqualToString:@"entitlement_probe"]) {
+        NSString *error = nil;
+        NSDictionary *result = KREEntitlementProbe(^(NSString *line) {
+            (void)line;
+        }, &error);
+        if (!result) {
+            NSDictionary *reply = @{@"ok": @NO,
+                @"error": error ?: @"entitlement probe failed"};
+            *isErrorOut = YES;
+            return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", YES);
+        }
+        return KREMCPText(KREMCPJSONStringPretty(result) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"hosted_overlay_test"]) {
+        BOOL borrow = YES;
+        if (KREMCPHasArg(arguments, @"borrow_entitlements") &&
+            [arguments[@"borrow_entitlements"] isKindOfClass:NSNumber.class]) {
+            borrow = [arguments[@"borrow_entitlements"] boolValue];
+        }
+        NSString *donor = KREMCPHasArg(arguments, @"donor") ?
+            KREMCPStringArg(arguments, @"donor") : nil;
+        BOOL platform = NO;
+        if (KREMCPHasArg(arguments, @"grant_platform") &&
+            [arguments[@"grant_platform"] isKindOfClass:NSNumber.class]) {
+            platform = [arguments[@"grant_platform"] boolValue];
+        }
+        NSString *error = nil;
+        NSDictionary *result = KREHostedOverlayTest(borrow, donor, platform,
+            ^(NSString *line) { (void)line; }, &error);
+        if (!result) {
+            NSDictionary *reply = @{@"ok": @NO,
+                @"error": error ?: @"hosted overlay test failed"};
+            *isErrorOut = YES;
+            return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", YES);
+        }
+        BOOL ok = [result[@"success"] boolValue];
+        NSMutableDictionary *reply = [result mutableCopy];
+        reply[@"ok"] = @(ok);
+        if (error) reply[@"error"] = error;
+        if (!ok) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !ok);
+    }
+    if ([toolName isEqualToString:@"hosted_overlay_stop"]) {
+        KREHostedOverlayStop();
+        return KREMCPText(KREMCPJSONStringPretty(KREHostedOverlayStatus())
+                              ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"hosted_overlay_status"]) {
+        return KREMCPText(KREMCPJSONStringPretty(KREHostedOverlayStatus())
+                              ?: @"{}", NO);
     }
     *isErrorOut = YES;
     return KREMCPText([NSString stringWithFormat:@"unknown tool: %@", toolName], YES);
