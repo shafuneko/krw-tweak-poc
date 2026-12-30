@@ -50,6 +50,8 @@ jobs:
           "$RUNNER_TEMP/hud_stage_test"
 
       - name: Build Krwtweak.dylib variants (unsigned / adhoc / entitled)
+        env:
+          KRW_SKIP_LDID_BREW: ${{ inputs.runner == 'macos-15-intel' && '1' || '0' }}
         run: |
           set -euo pipefail
           bash _tools/build_tweak.sh build/Krwtweak

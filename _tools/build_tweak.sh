@@ -35,6 +35,8 @@ fi
 HAVE_LDID=0
 if command -v ldid >/dev/null 2>&1; then
   HAVE_LDID=1
+elif [[ "${KRW_SKIP_LDID_BREW:-0}" == "1" ]]; then
+  echo "== KRW_SKIP_LDID_BREW=1: skipping brew ldid; using codesign fallback =="
 elif command -v brew >/dev/null 2>&1; then
   echo "== installing ldid via brew =="
   if brew install ldid; then
