@@ -1549,3 +1549,74 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 ### 22.7 CI / Release
 
 - 初回実装 commit `fc4bef9` で ARC の `Class *classes = calloc(...)` エラーを CI が検出 → `9b62df9` で `Class __unsafe_unretained *` キャストに修正し、`macos-latest` で **CI 緑**（run `52800065821`）。`KRWTweakPOC.ipa` の SHA256 は `8d17908732096fb5da2dd58052cd14e1fcc2e08b26d21a4ec1b8f96b9430ca0a`（commit `9b62df9` 時点）。Release **`hosted-cyanide-mcp`** が作成され、`KRWTweakPOC.ipa`, `KRWTweakPOC.ipa.sha256`, `tweak-dylibs.sha256`, 4 つの `Krwtweak-*.dylib` を添付。最終ドキュメント更新コミット後の最新 SHA256 は Release notes / `KRWTweakPOC.ipa.sha256` を参照。
+
+### 22.8 実機 MCP テストでのカーネルパニック（2026-12-30）を受けた安全対策・タイムアウト整理・クラス列挙高速化・ログ強化
+
+#### オーナー報告の事象
+
+1. `ping` / `status` / `tools` / `eval_js` 基本（`1+1`, `sb.sessionActive`, `app.findClasses('Hosting')`）は成功。
+2. `duo_init_hold(pump_ms=25)` 成功（Duo held、`sessionActive=true`）。
+3. `sb.findClasses('Hosting')` を `eval_js timeout_ms=40000` で実行 → 40 秒でタイムアウト。
+4. その後 `eval_js` で自アプリの `app.dlopen()` を 6 フレームワーク（AccessibilityUIService / AccessibilityUtilities / SpringBoardServices / AccessibilityUIUtilities / **SpringBoard.framework/SpringBoard** / FrontBoardServices）に対して実行し、`app.findClasses()` でキーワード検索する JS を実行 → リクエスト abort → **端末パニック/再起動**。
+
+仮説: 危険な platform daemon バイナリ（`SpringBoard.framework/SpringBoard`）を自アプリに `dlopen` した、またはその直後のローカルクラス列挙でアプリがクラッシュし、**KRW carrier が有効なままアプリが落ちたため** sbflush 系パニック → 再起動。パニックログはオーナーに依頼中（未取得）。
+
+#### (1) 安全性: 危険な `dlopen` のブロックと carrier 注意の明記
+
+- `app/mcp_eval_js.m` に `KREMCPDangerousDlopenReason(path)` を追加し、`app.dlopen` と `sb.dlopen` の両方で以下を **JS Error でブロック**（`[mcp][js] app.dlopen BLOCKED path=… reason=…` を fsync ログしてから Error 返却）:
+  - `/springboard.framework/`, `/springboard.app/`, `/backboard.framework/`, `/frontboard.framework/`, `/usbmo.framework/`
+  - 最終コンポーネントが `springboard`, `backboard`, `frontboard`, `backboardd`, `frontboardd`
+  - 既知の app-loadable フレームワーク（AccessibilityUIService, AccessibilityUtilities, AccessibilityUIUtilities, SpringBoardServices, SpringBoardUIServices, BackBoardServices, FrontBoardServices）は許可（Test B の `KRWHostedScanAppHostingAPI()` が既に自アプリで dlopen している実績）。
+- `app.dlopen` / `sb.dlopen` は **呼び出し前**に `BEGIN path=… flags=…`、完了後に `result path=… handle=… error/dlerror=…` を fsync 記録するようにした（dlopen 中にクラッシュしても最後のパスがログに残る）。
+- README 冒頭の MCP セクションに **Safety warning** を追加: 「KRW carrier は Stop / Cleanup Exploit（`kernel_session_shutdown` → `krw_deinit`）で解放が必要。**kernel session 有効中にアプリがクラッシュ/force-quit すると carrier が残り、カーネルパニック/再起動の危険**。`stop_exploit` / UI Stop を必ず実行してから閉じる。`app.dlopen` の platform daemon はブロック済み」。`run_exploit` 成功時にも `[mcp] WARNING: kernel R/W carrier is now active; …` をログ出力。UI の MCP カードにも安全注意を表示。
+- パニック時のログ確認用に、状態変更 MCP ツールは実行前に `[mcp] tools/call begin name=… args=…` を fsync 出力し、`eval_js` は実行前に `[mcp][js] eval_js begin timeout_ms=… code="…"`（最大 3000 字、改行等は `\n` エスケープ）を fsync 出力するようにした。
+
+#### (2) `eval_js` タイムアウト時の RemoteCall 途中状態の確認
+
+- 実装確認: `sb.*` の RemoteCall はすべて同期（`r_dlsym_call` / `r_msg` / `r_msg2` / `r_msg2_main` / `remote_read` / `remote_write`）で、1 回の呼び出しが `r_last_call_ok()` / `r_last_main_ok()` を返して完了してから JS に戻る。タイムアウト処理は **`pthread_cancel` や in-flight RemoteCall の中断を行わない**。
+  - 純粋 JS ループ: `JSContextGroupSetExecutionTimeLimit` のコールバックが `gKREJSEvalTimedOut=YES` を立てて JSC が実行を終了。RemoteCall は実行されていない。
+  - ネイティブループ（`sleep_ms`, `sb.probeClasses`, `sb.fullClassList`, `sb.images`）: 各ループが `KREMCPEvalRemainingMs()` を定期確認し、期限超過時は **リモート malloc バッファを free してから** JS タイムアウト Error を返す（in-flight の RemoteCall はない）。
+  - `KREMCPEvalJavaScript` は `gKREJSEvalDeadlineNs` を `@finally` で必ず 0 に戻し、JSContext を解放し、MCP には `{ok:false,timed_out:true,error:…}` を返す。Duo セッションは held のまま維持され、後続の `eval_js` または `duo_stop` / `stop_exploit` に進める。
+- ただし実際の 40 秒タイムアウトは「JSC の中断」ではなく、`sb.findClasses` の C ループが期限を検知して Error を返したものと考えられる（`JSContextGroupSetExecutionTimeLimit` は C コールバック中は割り込めないため）。タイムアウト時に `[mcp][js] eval_js timeout note: no RemoteCall cancellation/pthread_cancel used; every sb.* call is synchronous and completed before returning; remote_duo=… duo_active=… kernel_active=…` をログするようにし、`eval_js done` ログにも `remote_duo` / `last_remote_ok` を追加した。
+- 残る注意点: `JSContextGroupSetExecutionTimeLimit` が利用できない環境では純粋 JS 無限ループを JSC 側で止められない（`dlsym` 不可時は警告ログ）。ネイティブブリッジの期限チェックは常に有効。実機での JSC タイムアウト中断と Duo セッション継続は未検証（§22.6/§22.8 末尾）。
+
+#### (3) `sb.*` クラス列挙の高速化と Duo transport の実測/ソース確認
+
+- **Duo transport の読み書きサイズ:** `remote_read` は `krw_duo_general_read` → `RCDuoGeneralReadTarget` で **8 or 16 バイトごとに 1 回の RCDuoRemoteDispatch** を行う（`vendor/cyanide/Cyanide/terminus/sources/krw/duo_milestone.m`）。`remote_write` は `RCDuoGeneralWriteTarget` で 80 バイトごと。したがって `sb.read(addr, len)` は 65536 バイトまでプロトコル上切り捨てられないが、**読み出しコストは 16 バイトごとに 1 RemoteCall ラウンドトリップ**で線形増加する（64 KiB で数千回）。これが旧 `sb.findClasses`（全クラスについて `class_getName` + 名前文字列読取 + pointer 配列 bulk read）が 40 秒を超えた主原因。旧実装は 1 eval の監査ログ上限や 50ms settle ではなく、単純に RemoteCall 往復数が膨大（概算 3 万回超）だった。
+- **新 `sb.findClasses(filter?, opts?)`（既定 = 高速 candidate probe）:** `app/mcp_eval_prelude.js` で候補クラス名を生成（curated hosting/overlay リスト約 40 名 + 24 prefixes × 15 suffixes × filter variants、上限 900 名。`'Hosting'` で約 406 候補）。C 側 `__sb_probeClasses` は **リモート malloc 256B バッファを 1 回だけ確保**し、候補ごとに `remote_write(name)` + `r_dlsym_call("objc_getClass", buffer)` のみ（settle なし・`class_getName` なし・クラス名文字列の再読取なし）で存在確認し、見つかった `{name, cls}` を返す。約 400 候補 × 2〜3 往復 ≈ 1000 往復で、数秒以内を目指す。結果は `sb.findClasses` 側で filter 一致のみに絞る。
+  - 既存の `objc_getClassList` + `class_getName` 全列挙は `sb.fullClassList(filter?, max?, limit?)`（または `{mode:'full'}`）に分離。`max` 既定 3000（上限 20000）、`limit` で一致数上限の早期終了、クラス名読取は 16 バイト先行 + 32 バイト刻みの最適化、16 クラスごとに期限確認。遅いことを明示し、タイムアウト時は scanned/total と高速 probe への誘導エラーを返す。
+  - 追加ブリッジ: `sb.probeClasses(namesArray)`（明示候補の probe、`{name, cls}` 配列）、`sb.images(filter?)`（`_dyld_image_count` + `_dyld_get_image_name` + remote `strlen`/read で SpringBoard のロード済みイメージ一覧を取得。pid/generation 単位でキャッシュし、初回に `enumerated/failures/elapsed_ms/interesting=[SpringBoard/Accessibility/FrontBoard/BackBoard/UIKit/WebKit]/paths=…` をログ。自アプリではなく SpringBoard 内の一覧なので、候補フレームワークを `sb.dlopen` → `sb.class`/`sb.probeClasses` で probe する調査に使える）。
+  - `sb.classList(filter?, opts?)` は `sb.findClasses` と同じ高速 probe 既定に変更（旧 `sb.classList(filter, max)` の数値第 2 引数は `{mode:'full', max}` として解釈）。
+- 既知の注意: probe は curated + 命名規則ベースの候補列挙であり、**全クラスの網羅列挙ではない**。未知の新 API 名は `sb.findClasses(filter)` の候補生成で拾えない可能性があるため、必要なら `sb.images()` で対象フレームワークを確認し、`sb.dlopen` + `sb.probeClasses([...])` で追加候補を試すか、`sb.fullClassList(filter, max, limit)` を大きな `timeout_ms`（例 120000）で実行する。
+
+#### (4) ログ強化一覧
+
+- `[mcp] tools/call begin name=… args=…`（状態変更ツール実行前、eval_js は code 1200 字まで）
+- `[mcp][js] eval_js begin timeout_ms=… code="…"`（最大 3000 字、fsync）
+- `[mcp][js] app.dlopen BEGIN/BLOCKED/result path=… flags=… handle=… error=…`
+- `[mcp][js] sb.dlopen BEGIN/BLOCKED/result path=… handle=… call_ok=… dlerror=…`
+- `[mcp][js] app.msg CALL obj=… sel=… a1..a4=…`、`sb.msg/msgMain CALL obj=… sel=… a0..a3=…`、`sb.callName CALL name(args…) timeout=…`（危険な呼び出しの前に記録）
+- `[mcp][js] sb.probeClasses candidates=… probed=… found=… failures=… elapsed_ms=… timed_out=…` + MATCH ログ
+- `[mcp][js] sb.fullClassList total=… scanned=… matched=… failures=… filter=… max=… limit=… elapsed_ms=… timed_out=…`
+- `[mcp][js] sb.images enumerated=… failures=… elapsed_ms=… interesting=[…] paths=…`
+- `[mcp][js] eval_js done ok=… timed_out=… elapsed_ms=… remote_duo=… last_remote_ok=…` + timeout note
+- `[mcp] WARNING: kernel R/W carrier is now active; …`（run_exploit 成功時）
+
+#### 修正ファイル（このフォローアップ）
+
+- `app/mcp_eval_js.m`: `KREMCPDangerousDlopenReason`, 短縮 C 文字列リーダ, C string via strlen, `KREMCPRemoteImagePaths` キャッシュ, `sb.probeClasses` / `sb.images` / `sb.fullClassList` コールバック, `app.dlopen`/`sb.dlopen` ブロック & 事前ログ, `app.msg`/`sb.msg`/`sb.msgMain`/`sb.callName` CALL ログ, `eval_js begin/done` ログ強化, `__sb_classList` 登録を `__sb_probeClasses`/`__sb_images`/`__sb_fullClassList` に置換。
+- `app/mcp_eval_prelude.js`: 候補クラス生成 (`KRE_CURATED_CLASSES`, `KRE_CLASS_PREFIXES`, `KRE_CLASS_SUFFIXES`, `classCandidates`), `sb.findClasses/classList` を高速 probe 既定に変更, `sb.fullClassList`, `sb.probeClasses`, `sb.images` 追加。
+- `app/mcp_server.m`: eval_js 説明更新（安全・高速 probe・carrier 警告）、`tools/call begin` 事前ログ、run_exploit 成功時 carrier WARNING ログ、code preview 1200 字化。
+- `app/CyanideMinimalApp.swift`: MCP カードに高速 probe/images と安全注意を追記。
+- `_tools/mcp_client.py`: `app.dlopen` の SpringBoard ブロック確認テストを追加。
+- `README.md` / `REPORT.md`: 安全警告、`sb.findClasses` 仕様変更、`sb.probeClasses`/`sb.images`/`sb.fullClassList`、transport 16B/80B 特性、timeout 時の RemoteCall 扱い、ログ一覧を追記。
+
+#### 実機未検証項目（この修正版）
+
+- パニックログの確認と、`SpringBoard.framework/SpringBoard` の app.dlopen が実際の原因だったかの確定（オーナー依頼中）。
+- `app.dlopen` ブロック（SpringBoard / BackBoard / FrontBoard / Usbmo / *boardd）が JS Error を返し、安全な 5 フレームワークは従来どおりロードできること。
+- 高速 `sb.findClasses('Hosting')` の実機での候補数・所要時間・検出結果（期待: 数秒以内、旧 40 秒タイムアウトの解消）。candidate probe が iOS 27 の新 hosting API クラスを見つけられるか（見つからない場合は `sb.images()` + `sb.probeClasses` / `sb.fullClassList` で追加調査）。
+- `sb.probeClasses`、`sb.images`（初回列挙の時間とキャッシュ、`_dyld_get_image_name` の文字列読み取り）、`sb.fullClassList`（`max`/`limit`/タイムアウト）。
+- `eval_js` タイムアウト時に Duo セッションが held のまま整合し、後続 `eval_js` / `duo_stop` / `stop_exploit` が正常に動くこと。
+- 新しい事前ログ（`eval_js begin`, `tools/call begin`, `app.dlopen BEGIN`, `sb.* CALL`）がクラッシュ時の最後の手掛かりとして機能すること、および `eval_js` の純粋 JS 無限ループでの JSC タイムアウト中断。
+- `run_exploit` の carrier WARNING ログ、UI MCP カードの表示（lineLimit 5）。

@@ -185,6 +185,116 @@
     }
   };
 
+  // Fast class discovery candidates. sb.findClasses(filter) probes these names
+  // with SpringBoard objc_getClass (one remote call per candidate on a shared
+  // scratch buffer) instead of walking every loaded class (too slow on the
+  // Duo transport: 16 bytes per read round trip).
+  var KRE_CURATED_CLASSES = [
+    'SBSAccessibilityWindowHostingController',
+    'SBSAccessibilityWindowHostingSpecification',
+    'SBAccessibilityWindowHostingControllerServer',
+    'SBAccessibilityWindowHostingController',
+    'SBAccessibilityWindowHostingSpecification',
+    'SBAccessibilityWindowHostingServer',
+    'FBSAccessibilityWindowHostingSceneSpecification',
+    'SBAccessibilityWindowHostingSceneSpecification',
+    'AXUIHostingController', 'AXUIPassiveWindow', 'AXUIWindow',
+    'AXUIDisplayManager', 'AXUIServiceManager',
+    'AXUIServiceEntitlementChecker', 'AXUIHost', 'AXUIHostingWindow',
+    'AXUIRootWindow', 'AXAccessibilityWindow',
+    'SBHUDController', 'SBHUDHostViewController', 'SBHUDWindow',
+    'SBHUDManager', 'HUDWindow', 'SBSceneHostingDisplayController',
+    'SBHostingWindowController', 'SBWindowHostingController',
+    'SBRemoteWindowHost', 'SBOverlayWindow', 'SBPassthroughWindow',
+    'SBSystemAnimationWindow', 'SBWindowScene', 'SBApplication',
+    'SBIconController',
+    'FBSceneManager', 'FBSScene', 'FBSSceneDefinition', 'FBSSceneContext',
+    'FBScene', 'UIWindow', 'UIHostingController',
+    '_UISceneHostingController', '_UISceneHostingView'
+  ];
+  var KRE_CLASS_PREFIXES = [
+    'SB', 'SBS', 'SBA', 'SBB', 'AX', 'AXUI', 'AXUIS', 'FB', 'FBS', 'FBA',
+    'UI', '_UI', 'CA', 'HUD', 'SBHUD', 'BK', 'BKH', 'SpringBoard',
+    'UIScene', '_UIScene', 'WK', 'SBRoot', 'SBWindow', 'SBApplication'
+  ];
+  var KRE_CLASS_SUFFIXES = [
+    '', 'Controller', 'Server', 'Window', 'View', 'Host', 'Hosting',
+    'HostingController', 'HostingServer', 'HostingWindow', 'WindowHost',
+    'AccessibilityWindowHostingController', 'PassiveWindow', 'OverlayWindow',
+    'SceneHostingController'
+  ];
+
+  function classCandidates(filter) {
+    var f = filter ? String(filter) : '';
+    var fl = f.toLowerCase();
+    var seen = {};
+    var out = [];
+    function add(n) {
+      if (typeof n !== 'string' || !n.length || n.length > 200 || seen[n]) return;
+      seen[n] = true;
+      out.push(n);
+    }
+    for (var c = 0; c < KRE_CURATED_CLASSES.length; c++) {
+      var cur = KRE_CURATED_CLASSES[c];
+      if (!fl || cur.toLowerCase().indexOf(fl) >= 0) add(cur);
+    }
+    if (!f) return out;
+    var variants = [f];
+    var cap = f.charAt(0).toUpperCase() + f.slice(1);
+    if (cap !== f) variants.push(cap);
+    if (f.length > 1 && f === f.toUpperCase()) {
+      var lowerCamel = f.charAt(0).toLowerCase() + f.slice(1);
+      if (variants.indexOf(lowerCamel) < 0) variants.push(lowerCamel);
+    }
+    for (var p = 0; p < KRE_CLASS_PREFIXES.length; p++) {
+      var prefix = KRE_CLASS_PREFIXES[p];
+      for (var v = 0; v < variants.length; v++) {
+        var word = variants[v];
+        for (var s = 0; s < KRE_CLASS_SUFFIXES.length; s++) {
+          add(prefix + word + KRE_CLASS_SUFFIXES[s]);
+        }
+        add('_' + prefix + word);
+      }
+    }
+    for (var v2 = 0; v2 < variants.length; v2++) {
+      for (var s2 = 1; s2 < KRE_CLASS_SUFFIXES.length; s2++) {
+        add(variants[v2] + KRE_CLASS_SUFFIXES[s2]);
+      }
+    }
+    if (out.length > 900) out = out.slice(0, 900);
+    return out;
+  }
+
+  function findClassesFast(filter, opts) {
+    var f = (filter === undefined || filter === null) ? '' : String(filter);
+    var o = (typeof opts === 'number') ? { mode: 'full', max: opts } : (opts || {});
+    var mode = String(o.mode || 'probe').toLowerCase();
+    if (mode === 'full' || mode === 'all' || mode === 'exhaustive') {
+      return __sb_fullClassList(
+        f,
+        o.max === undefined ? 0 : Math.trunc(Number(o.max)),
+        o.limit === undefined ? 0 : Math.trunc(Number(o.limit)));
+    }
+    var candidates;
+    if (o.names && Object.prototype.toString.call(o.names) === '[object Array]') {
+      candidates = o.names;
+    } else {
+      candidates = classCandidates(f);
+    }
+    var found = __sb_probeClasses(JSON.stringify(candidates));
+    var fl = f.toLowerCase();
+    var result = [];
+    var lim = o.limit === undefined ? 0 : Math.trunc(Number(o.limit));
+    for (var i = 0; i < found.length; i++) {
+      var n = String(found[i].name || '');
+      if (!n) continue;
+      if (fl && n.toLowerCase().indexOf(fl) < 0) continue;
+      result.push(n);
+      if (lim > 0 && result.length >= lim) break;
+    }
+    return result;
+  }
+
   G.sb = {
     class: function (name) { return __sb_class(s(name)); },
     sel: function (name) { return __sb_sel(s(name)); },
@@ -223,13 +333,31 @@
     read16: function (addr) { return __sb_readInt(toHex(addr), 2); },
     read32: function (addr) { return __sb_readInt(toHex(addr), 4); },
     read64: function (addr) { return __sb_readInt(toHex(addr), 8); },
-    classList: function (filter, max) {
-      return __sb_classList(filter === undefined || filter === null ? '' : s(filter),
-                            max === undefined ? 0 : Math.trunc(Number(max)));
+    probeClasses: function (names) {
+      if (!names) return [];
+      return __sb_probeClasses(JSON.stringify(names));
     },
-    findClasses: function (filter, max) {
-      return __sb_classList(filter === undefined || filter === null ? '' : s(filter),
-                            max === undefined ? 0 : Math.trunc(Number(max)));
+    images: function (filter) {
+      var all = __sb_images();
+      if (filter === undefined || filter === null || String(filter) === '') return all;
+      var fl = String(filter).toLowerCase();
+      var out = [];
+      for (var i = 0; i < all.length; i++) {
+        if (String(all[i]).toLowerCase().indexOf(fl) >= 0) out.push(all[i]);
+      }
+      return out;
+    },
+    findClasses: function (filter, opts) {
+      return findClassesFast(filter, opts);
+    },
+    classList: function (filter, opts) {
+      return findClassesFast(filter, opts);
+    },
+    fullClassList: function (filter, max, limit) {
+      return __sb_fullClassList(
+        filter === undefined || filter === null ? '' : String(filter),
+        max === undefined ? 0 : Math.trunc(Number(max)),
+        limit === undefined ? 0 : Math.trunc(Number(limit)));
     },
     nsvalueRect: function (x, y, w, h) {
       return __sb_nsvalueRect(Number(x), Number(y), Number(w), Number(h));

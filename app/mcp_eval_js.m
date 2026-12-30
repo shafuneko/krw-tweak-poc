@@ -423,6 +423,190 @@ static uint64_t KREMCPRemoteRetainNow(uint64_t object) {
     return retained;
 }
 
+// Returns a human-readable reason when `path` is a platform-only daemon
+// framework/executable that must never be dlopen'd into this app process.
+// Loading SpringBoard.framework/SpringBoard (or similar daemons) can run
+// platform code with the wrong process context and crash the app; if the
+// kernel R/W carrier is live at that moment the device panics/reboots.
+static NSString * _Nullable KREMCPDangerousDlopenReason(NSString *path) {
+    if (!path.length) return @"empty path";
+    NSString *lower = path.lowercaseString;
+    NSArray<NSString *> *patterns = @[
+        @"/springboard.framework/", @"/springboard.app/",
+        @"/backboard.framework/", @"/frontboard.framework/",
+        @"/usbmo.framework/",
+    ];
+    for (NSString *pattern in patterns) {
+        if ([lower rangeOfString:pattern].location != NSNotFound) {
+            return [NSString stringWithFormat:
+                @"platform-only daemon framework/executable (%@) must not be loaded in this process; loading it can run SpringBoard/daemon code and crash the app while the kernel R/W carrier is active (kernel panic / device reboot risk)",
+                pattern];
+        }
+    }
+    NSString *last = lower.lastPathComponent;
+    if ([last isEqualToString:@"springboard"] ||
+        [last isEqualToString:@"backboard"] ||
+        [last isEqualToString:@"frontboard"] ||
+        [last isEqualToString:@"backboardd"] ||
+        [last isEqualToString:@"frontboardd"]) {
+        return [NSString stringWithFormat:
+            @"platform daemon executable '%@' must not be dlopen'd into this process (an app crash while the KRW carrier is active can panic the kernel)",
+            path];
+    }
+    return nil;
+}
+
+// Short NUL-terminated remote string reader optimized for the Duo transport
+// (RCDuoGeneralReadTarget transfers 8 or 16 bytes per RemoteCall): reads 16
+// bytes first (enough for most class names), then 32 bytes at a time.
+static BOOL KREMCPRemoteReadShortCString(uint64_t address, char *out,
+                                         size_t maxLength) {
+    if (!address || !out || maxLength < 2) return NO;
+    memset(out, 0, maxLength);
+    size_t offset = 0;
+    while (offset + 1 < maxLength) {
+        size_t chunk = maxLength - 1 - offset;
+        if (offset == 0) {
+            if (chunk > 16) chunk = 16;
+        } else if (chunk > 32) {
+            chunk = 32;
+        }
+        if (!remote_read(address + offset, out + offset, (uint64_t)chunk)) {
+            return offset > 0 && out[0] != '\0';
+        }
+        if (memchr(out + offset, '\0', chunk)) return out[0] != '\0';
+        offset += chunk;
+    }
+    out[maxLength - 1] = '\0';
+    return out[0] != '\0';
+}
+
+// Reads a remote C string by asking SpringBoard for strlen() first and then
+// fetching exactly that many bytes (fewer 16-byte read dispatches than
+// chunked probing for long paths).
+static BOOL KREMCPRemoteReadCStringViaStrlen(uint64_t address, char *out,
+                                             size_t maxLength) {
+    if (!address || !out || maxLength < 2) return NO;
+    uint64_t length = r_dlsym_call(R_TIMEOUT, "strlen", address,
+                                   0, 0, 0, 0, 0, 0, 0);
+    if (!r_last_call_ok()) return NO;
+    if (length >= (uint64_t)maxLength) length = (uint64_t)maxLength - 1;
+    memset(out, 0, maxLength);
+    if (length > 0 &&
+        !remote_read(address, out, length)) {
+        return NO;
+    }
+    out[length] = '\0';
+    return out[0] != '\0';
+}
+
+// Loaded-image list in SpringBoard (cached per remote pid/generation). Each
+// image costs _dyld_get_image_name + strlen + (path length / 16) reads, so
+// the result is cached across eval_js calls of the same Duo session.
+static NSArray<NSString *> * _Nullable KREMCPRemoteImagePaths(
+    BOOL * _Nullable cachedOut, NSString ** _Nullable errorOut) {
+    if (cachedOut) *cachedOut = NO;
+    if (errorOut) *errorOut = nil;
+    if (!(terminus_backend_is_active() && g_kernel_base != 0 &&
+          remote_call_duo_session_active() &&
+          TerminusDuoGeneralSessionActive() &&
+          krw_duo_general_session_active())) {
+        if (errorOut) *errorOut = @"Duo session is not active";
+        return nil;
+    }
+    int pid = remote_call_current_pid();
+    uint64_t generation = remote_call_current_process_generation();
+    static NSArray<NSString *> *sCache = nil;
+    static int sCachePID = 0;
+    static uint64_t sCacheGeneration = 0;
+    if (sCache && pid == sCachePID && generation == sCacheGeneration) {
+        if (cachedOut) *cachedOut = YES;
+        KREJSEvalAuditLog([NSString stringWithFormat:
+            @"sb.images cache hit count=%lu", (unsigned long)sCache.count], NO);
+        return sCache;
+    }
+    uint64_t startNs = KREJSEvalNowNs();
+    uint64_t count = r_dlsym_call(R_TIMEOUT, "_dyld_image_count",
+                                  0, 0, 0, 0, 0, 0, 0, 0);
+    if (!r_last_call_ok() || count == 0 || count > 4096) {
+        if (errorOut) {
+            *errorOut = [NSString stringWithFormat:
+                @"_dyld_image_count failed count=%llu call_ok=%d",
+                (unsigned long long)count, r_last_call_ok() ? 1 : 0];
+        }
+        return nil;
+    }
+    NSMutableArray<NSString *> *paths =
+        [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    NSUInteger failures = 0;
+    BOOL timedOut = NO;
+    for (uint64_t i = 0; i < count; i++) {
+        if ((i & 7) == 0 && KREMCPEvalRemainingMs() <= 0) {
+            timedOut = YES;
+            break;
+        }
+        uint64_t namePointer = r_dlsym_call(R_TIMEOUT, "_dyld_get_image_name",
+                                            i, 0, 0, 0, 0, 0, 0, 0);
+        if (!namePointer || !r_last_call_ok()) {
+            failures++;
+            continue;
+        }
+        char buffer[512] = {0};
+        if (!KREMCPRemoteReadCStringViaStrlen(namePointer, buffer,
+                                              sizeof(buffer))) {
+            failures++;
+            continue;
+        }
+        NSString *path = [NSString stringWithUTF8String:buffer];
+        if (path.length) [paths addObject:path];
+    }
+    double elapsedMs = (double)(KREJSEvalNowNs() - startNs) / 1e6;
+    if (timedOut) {
+        gKREJSEvalTimedOut = YES;
+        if (errorOut) {
+            *errorOut = [NSString stringWithFormat:
+                @"sb.images timed out after %lu/%llu images (%.0f ms); raise timeout_ms",
+                (unsigned long)paths.count, (unsigned long long)count,
+                elapsedMs];
+        }
+        return nil;
+    }
+    NSArray<NSString *> *result = [paths copy];
+    sCache = result;
+    sCachePID = pid;
+    sCacheGeneration = generation;
+    NSMutableArray<NSString *> *interesting = [NSMutableArray array];
+    for (NSString *path in result) {
+        if ([path containsString:@"SpringBoard"] ||
+            [path containsString:@"Accessibility"] ||
+            [path containsString:@"FrontBoard"] ||
+            [path containsString:@"BackBoard"] ||
+            [path containsString:@"UIKit"] ||
+            [path containsString:@"WebKit"]) {
+            [interesting addObject:path.lastPathComponent ?: path];
+        }
+    }
+    NSString *listText = [result componentsJoinedByString:@" | "];
+    KREJSEvalLogFormat(
+        @"sb.images enumerated=%lu failures=%lu elapsed_ms=%.1f interesting=[%@]",
+        (unsigned long)result.count, (unsigned long)failures, elapsedMs,
+        KREJSEvalOneLine([interesting componentsJoinedByString:@", "], 1200));
+    // Log the full path list in chunks (each line stays under the 4 KiB log
+    // buffer) so a crash log / shared log contains every loaded image.
+    const NSUInteger chunkSize = 3000;
+    NSUInteger chunks = listText.length
+        ? (listText.length + chunkSize - 1) / chunkSize : 0;
+    for (NSUInteger chunk = 0; chunk < chunks; chunk++) {
+        NSRange range = NSMakeRange(chunk * chunkSize,
+            MIN(chunkSize, listText.length - chunk * chunkSize));
+        KREJSEvalLogFormat(@"sb.images list[%lu/%lu]: %@",
+                           (unsigned long)(chunk + 1),
+                           (unsigned long)chunks,
+                           [listText substringWithRange:range]);
+    }
+    return result;
+}
+
 static BOOL KREJSRequireKrw(JSContextRef ctx, JSValueRef *exception) {
     if (terminus_backend_is_active() && g_kernel_base != 0) return YES;
     KREJSEvalLog(@"krw.* refused: kernel session is not ready/stopped");
@@ -1001,6 +1185,15 @@ static JSValueRef KREJSAppDlopenCallback(JSContextRef ctx,
         if (!path.length) {
             return KREJSError(ctx, exception, @"app.dlopen: empty path");
         }
+        KREJSEvalLogFormat(@"app.dlopen BEGIN path=%@ flags=0x%x",
+                           KREJSEvalOneLine(path, 300), flags);
+        NSString *danger = KREMCPDangerousDlopenReason(path);
+        if (danger) {
+            KREJSEvalLogFormat(@"app.dlopen BLOCKED path=%@ reason=%@",
+                               KREJSEvalOneLine(path, 300), danger);
+            return KREJSErrorFormat(ctx, exception,
+                @"app.dlopen blocked for safety: %@", danger);
+        }
         dlerror();
         void *handle = dlopen(path.fileSystemRepresentation, flags);
         const char *errorC = dlerror();
@@ -1012,6 +1205,11 @@ static JSValueRef KREJSAppDlopenCallback(JSContextRef ctx,
                          KREJSStringValue(ctx, [NSString stringWithFormat:
                              @"0x%llx", (unsigned long long)(uintptr_t)handle]));
         KREJSSetProperty(ctx, result, "error", KREJSStringValue(ctx, errorText));
+        KREJSEvalLogFormat(
+            @"app.dlopen result path=%@ handle=0x%llx ok=%d error=%@",
+            KREJSEvalOneLine(path, 300),
+            (unsigned long long)(uintptr_t)handle, handle != NULL ? 1 : 0,
+            KREJSEvalOneLine(errorText, 500));
         KREJSEvalAuditLog([NSString stringWithFormat:
             @"app.dlopen(%@, 0x%x) -> handle=0x%llx error=%@",
             path, flags, (unsigned long long)(uintptr_t)handle,
@@ -1106,6 +1304,11 @@ static JSValueRef KREJSAppMsgCallback(JSContextRef ctx, JSObjectRef function,
         }
         id object = (__bridge id)(void *)(uintptr_t)objectPointer;
         uint64_t result = 0;
+        KREJSEvalAuditLog([NSString stringWithFormat:
+            @"app.msg CALL obj=0x%llx sel=%@ a1=0x%llx a2=0x%llx a3=0x%llx a4=0x%llx",
+            (unsigned long long)objectPointer, selDisplay,
+            (unsigned long long)a1, (unsigned long long)a2,
+            (unsigned long long)a3, (unsigned long long)a4], NO);
         @try {
             result = ((uint64_t (*)(id, SEL, uint64_t, uint64_t,
                                     uint64_t, uint64_t))objc_msgSend)(
@@ -1274,6 +1477,12 @@ static JSValueRef KREJSSBMessageCallback(JSContextRef ctx, JSObjectRef function,
             return KREJSError(ctx, exception,
                               @"sb.msg: invalid selector pointer");
         }
+        KREJSEvalAuditLog([NSString stringWithFormat:
+            @"sb.%@ CALL obj=0x%llx sel=%@ a0=0x%llx a1=0x%llx a2=0x%llx a3=0x%llx",
+            mode == 1 ? @"msgMain" : @"msg",
+            (unsigned long long)objectPointer, selText,
+            (unsigned long long)a0, (unsigned long long)a1,
+            (unsigned long long)a2, (unsigned long long)a3], NO);
         uint64_t result = 0;
         BOOL callOK = NO;
         if (mode == 1) {
@@ -1349,6 +1558,12 @@ static JSValueRef KREJSSBCallNameCallback(JSContextRef ctx,
             argumentCount > 2 ? arguments[2] : NULL, R_TIMEOUT);
         if (timeout <= 0) timeout = R_TIMEOUT;
         if (timeout > 60) timeout = 60;
+        KREJSEvalAuditLog([NSString stringWithFormat:
+            @"sb.callName CALL %@(0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx) timeout=%d",
+            name, (unsigned long long)a[0], (unsigned long long)a[1],
+            (unsigned long long)a[2], (unsigned long long)a[3],
+            (unsigned long long)a[4], (unsigned long long)a[5],
+            (unsigned long long)a[6], (unsigned long long)a[7], timeout], NO);
         uint64_t result = r_dlsym_call(timeout, name.UTF8String,
                                        a[0], a[1], a[2], a[3],
                                        a[4], a[5], a[6], a[7]);
@@ -1390,6 +1605,15 @@ static JSValueRef KREJSSBDlopenCallback(JSContextRef ctx, JSObjectRef function,
         int flags = (int)KREJSArgDouble(ctx,
             argumentCount > 1 ? arguments[1] : NULL, RTLD_NOW);
         if (flags == 0) flags = RTLD_NOW;
+        KREJSEvalLogFormat(@"sb.dlopen BEGIN path=%@ flags=0x%x",
+                           KREJSEvalOneLine(path, 300), flags);
+        NSString *danger = KREMCPDangerousDlopenReason(path);
+        if (danger) {
+            KREJSEvalLogFormat(@"sb.dlopen BLOCKED path=%@ reason=%@",
+                               KREJSEvalOneLine(path, 300), danger);
+            return KREJSErrorFormat(ctx, exception,
+                @"sb.dlopen blocked for safety: %@", danger);
+        }
         uint64_t remotePath = r_alloc_str(path.UTF8String ?: "");
         if (!remotePath) {
             return KREJSError(ctx, exception,
@@ -1427,6 +1651,10 @@ static JSValueRef KREJSSBDlopenCallback(JSContextRef ctx, JSObjectRef function,
                          JSValueMakeBoolean(ctx, callOK ? true : false));
         KREJSSetProperty(ctx, result, "dlerror",
                          KREJSStringValue(ctx, dlerrorText));
+        KREJSEvalLogFormat(
+            @"sb.dlopen result path=%@ handle=0x%llx call_ok=%d dlerror=%@",
+            KREJSEvalOneLine(path, 300), (unsigned long long)handle,
+            callOK ? 1 : 0, KREJSEvalOneLine(dlerrorText, 500));
         KREJSEvalAuditLog([NSString stringWithFormat:
             @"sb.dlopen(%@, 0x%x) -> handle=0x%llx call_ok=%d dlerror=%@",
             path, flags, (unsigned long long)handle, callOK ? 1 : 0,
@@ -1621,36 +1849,193 @@ static JSValueRef KREJSSBReadIntCallback(JSContextRef ctx,
     }
 }
 
-static JSValueRef KREJSSBClassListCallback(JSContextRef ctx,
-                                           JSObjectRef function,
-                                           JSObjectRef thisObject,
-                                           size_t argumentCount,
-                                           const JSValueRef arguments[],
-                                           JSValueRef *exception) {
+// Fast class discovery: probes an explicit candidate list via a single
+// remote scratch buffer + objc_getClass (no settle, no class_getName, no
+// per-class string read). This is what sb.findClasses() uses by default.
+static JSValueRef KREJSSBProbeClassesCallback(JSContextRef ctx,
+                                              JSObjectRef function,
+                                              JSObjectRef thisObject,
+                                              size_t argumentCount,
+                                              const JSValueRef arguments[],
+                                              JSValueRef *exception) {
+    (void)function; (void)thisObject;
+    @try {
+        if (!KREJSRequireDuo(ctx, exception)) return JSValueMakeUndefined(ctx);
+        NSString *namesJSON = argumentCount > 0
+            ? KREJSToString(ctx, arguments[0]) : @"[]";
+        id parsed = KREJSParseJSON(namesJSON);
+        NSArray *names = [parsed isKindOfClass:NSArray.class] ? parsed : @[];
+        NSUInteger limit = MIN(names.count, (NSUInteger)2000);
+        JSObjectRef array = JSObjectMakeArray(ctx, 0, NULL, NULL);
+        if (limit == 0) {
+            KREJSEvalLog(@"sb.probeClasses candidates=0");
+            return array;
+        }
+        uint64_t startNs = KREJSEvalNowNs();
+        uint64_t buffer = r_dlsym_call(R_TIMEOUT, "malloc", 256,
+                                       0, 0, 0, 0, 0, 0, 0);
+        if (!buffer || !r_last_call_ok()) {
+            return KREJSError(ctx, exception,
+                @"sb.probeClasses: remote malloc(256) failed");
+        }
+        NSUInteger probed = 0, found = 0, failures = 0;
+        NSUInteger consecutiveFailures = 0;
+        BOOL timedOut = NO;
+        for (NSUInteger i = 0; i < limit; i++) {
+            if ((i & 7) == 0 && KREMCPEvalRemainingMs() <= 0) {
+                timedOut = YES;
+                break;
+            }
+            id entry = names[i];
+            if (![entry isKindOfClass:NSString.class]) {
+                failures++;
+                continue;
+            }
+            NSString *name = (NSString *)entry;
+            if (name.length == 0 || name.length > 200) {
+                failures++;
+                continue;
+            }
+            const char *nameC = name.UTF8String;
+            if (!nameC) {
+                failures++;
+                continue;
+            }
+            size_t length = strlen(nameC);
+            if (length == 0 || length > 250) {
+                failures++;
+                continue;
+            }
+            if (!remote_write(buffer, nameC, (uint64_t)(length + 1))) {
+                failures++;
+                consecutiveFailures++;
+                if (consecutiveFailures >= 8) break;
+                continue;
+            }
+            uint64_t cls = r_dlsym_call(R_TIMEOUT, "objc_getClass", buffer,
+                                        0, 0, 0, 0, 0, 0, 0);
+            probed++;
+            if (!r_last_call_ok()) {
+                failures++;
+                consecutiveFailures++;
+                if (consecutiveFailures >= 8) break;
+                continue;
+            }
+            consecutiveFailures = 0;
+            if (cls != 0) {
+                JSObjectRef object = KREJSNewObject(ctx);
+                KREJSSetProperty(ctx, object, "name",
+                                 KREJSStringValue(ctx, name));
+                KREJSSetProperty(ctx, object, "cls",
+                                 KREJSStringValue(ctx,
+                                     [NSString stringWithFormat:@"0x%llx",
+                                      (unsigned long long)cls]));
+                JSObjectSetPropertyAtIndex(ctx, array, (unsigned)found,
+                                           object, NULL);
+                found++;
+                if (found <= 60) {
+                    KREJSEvalAuditLog([NSString stringWithFormat:
+                        @"sb.probeClasses MATCH %@ cls=0x%llx",
+                        name, (unsigned long long)cls], NO);
+                }
+            }
+        }
+        (void)r_dlsym_call(R_TIMEOUT, "free", buffer, 0, 0, 0, 0, 0, 0, 0);
+        double elapsedMs = (double)(KREJSEvalNowNs() - startNs) / 1e6;
+        KREJSEvalLog([NSString stringWithFormat:
+            @"sb.probeClasses candidates=%lu probed=%lu found=%lu failures=%lu elapsed_ms=%.1f timed_out=%d",
+            (unsigned long)limit, (unsigned long)probed,
+            (unsigned long)found, (unsigned long)failures, elapsedMs,
+            timedOut ? 1 : 0]);
+        if (timedOut) {
+            gKREJSEvalTimedOut = YES;
+            return KREJSErrorFormat(ctx, exception,
+                @"sb.probeClasses timed out after probing %lu/%lu candidates (%.0f ms); raise timeout_ms or narrow the candidate list",
+                (unsigned long)probed, (unsigned long)limit, elapsedMs);
+        }
+        return array;
+    } @catch (NSException *ex) {
+        return KREJSErrorFormat(ctx, exception,
+            @"sb.probeClasses exception: %@", ex.reason ?: ex.name);
+    }
+}
+
+// Loaded image list (cached) for SpringBoard; used to find dylibs to probe.
+static JSValueRef KREJSSBImagesCallback(JSContextRef ctx,
+                                        JSObjectRef function,
+                                        JSObjectRef thisObject,
+                                        size_t argumentCount,
+                                        const JSValueRef arguments[],
+                                        JSValueRef *exception) {
+    (void)function; (void)thisObject; (void)argumentCount; (void)arguments;
+    @try {
+        if (!KREJSRequireDuo(ctx, exception)) return JSValueMakeUndefined(ctx);
+        BOOL cached = NO;
+        NSString *errorText = nil;
+        NSArray<NSString *> *paths = KREMCPRemoteImagePaths(&cached,
+                                                           &errorText);
+        if (!paths) {
+            return KREJSErrorFormat(ctx, exception, @"sb.images failed: %@",
+                                    errorText ?: @"unknown error");
+        }
+        JSObjectRef array = JSObjectMakeArray(ctx, 0, NULL, NULL);
+        for (NSUInteger i = 0; i < paths.count; i++) {
+            JSObjectSetPropertyAtIndex(ctx, array, (unsigned)i,
+                                       KREJSStringValue(ctx, paths[i]), NULL);
+        }
+        KREJSEvalAuditLog([NSString stringWithFormat:
+            @"sb.images cached=%d count=%lu", cached ? 1 : 0,
+            (unsigned long)paths.count], NO);
+        return array;
+    } @catch (NSException *ex) {
+        return KREJSErrorFormat(ctx, exception, @"sb.images exception: %@",
+                                ex.reason ?: ex.name);
+    }
+}
+
+// Exhaustive legacy enumeration via SpringBoard objc_getClassList +
+// class_getName. Kept opt-in because every class costs one RemoteCall plus
+// 16-byte read dispatches for its name (Duo transport reads 16 bytes per
+// round trip); use sb.findClasses (fast probe) unless you really need all
+// names. Respects timeout_ms, max (default 3000, cap 20000) and limit.
+static JSValueRef KREJSSBFullClassListCallback(JSContextRef ctx,
+                                               JSObjectRef function,
+                                               JSObjectRef thisObject,
+                                               size_t argumentCount,
+                                               const JSValueRef arguments[],
+                                               JSValueRef *exception) {
     (void)function; (void)thisObject;
     @try {
         if (!KREJSRequireDuo(ctx, exception)) return JSValueMakeUndefined(ctx);
         NSString *filter = argumentCount > 0 ? KREJSToString(ctx, arguments[0]) : @"";
         NSString *filterLower = filter.length ? filter.lowercaseString : nil;
-        uint64_t maxRequested = 0;
+        uint64_t maxRequested = 0, limitRequested = 0;
         if (argumentCount > 1 &&
             !KREJSArgUInt64(ctx, arguments[1], &maxRequested)) {
             return KREJSError(ctx, exception,
-                              @"sb.classList: max must be a number");
+                              @"sb.fullClassList: max must be a number");
         }
-        NSUInteger maxClasses = kKREJSEvalMaxClasses;
-        if (maxRequested > 0 && maxRequested < (uint64_t)maxClasses) {
-            maxClasses = (NSUInteger)maxRequested;
+        if (argumentCount > 2 &&
+            !KREJSArgUInt64(ctx, arguments[2], &limitRequested)) {
+            return KREJSError(ctx, exception,
+                              @"sb.fullClassList: limit must be a number");
         }
+        NSUInteger maxClasses = 3000;
+        if (maxRequested > 0) {
+            maxClasses = (NSUInteger)MIN(maxRequested,
+                                         (uint64_t)kKREJSEvalMaxClasses);
+        }
+        NSUInteger matchLimit = limitRequested > 0
+            ? (NSUInteger)MIN(limitRequested, (uint64_t)2000) : 0;
         uint64_t total = r_dlsym_call(R_TIMEOUT, "objc_getClassList",
                                       0, 0, 0, 0, 0, 0, 0, 0);
         if (!r_last_call_ok()) {
             return KREJSError(ctx, exception,
-                @"sb.classList: objc_getClassList(NULL, 0) failed: remote call did not complete");
+                @"sb.fullClassList: objc_getClassList(NULL, 0) failed: remote call did not complete");
         }
         JSObjectRef array = JSObjectMakeArray(ctx, 0, NULL, NULL);
         if (total == 0) {
-            KREJSEvalLog(@"sb.classList: SpringBoard returned 0 classes");
+            KREJSEvalLog(@"sb.fullClassList: SpringBoard returned 0 classes");
             return array;
         }
         NSUInteger count = (NSUInteger)MIN(total, (uint64_t)maxClasses);
@@ -1659,7 +2044,7 @@ static JSValueRef KREJSSBClassListCallback(JSContextRef ctx,
                                        0, 0, 0, 0, 0, 0, 0);
         if (!buffer || !r_last_call_ok()) {
             return KREJSErrorFormat(ctx, exception,
-                @"sb.classList: remote malloc(%llu) failed",
+                @"sb.fullClassList: remote malloc(%llu) failed",
                 (unsigned long long)byteSize);
         }
         uint64_t filled = r_dlsym_call(R_TIMEOUT, "objc_getClassList",
@@ -1670,7 +2055,7 @@ static JSValueRef KREJSSBClassListCallback(JSContextRef ctx,
             (void)r_dlsym_call(R_TIMEOUT, "free", buffer,
                                0, 0, 0, 0, 0, 0, 0);
             return KREJSError(ctx, exception,
-                @"sb.classList: objc_getClassList(buffer, count) failed: remote call did not complete");
+                @"sb.fullClassList: objc_getClassList(buffer, count) failed: remote call did not complete");
         }
         NSUInteger actual = (NSUInteger)MIN(filled, (uint64_t)count);
         NSUInteger matched = 0;
@@ -1690,10 +2075,11 @@ static JSValueRef KREJSSBClassListCallback(JSContextRef ctx,
                                        pointers,
                                        (uint64_t)batch * 8) ? YES : NO;
             for (NSUInteger i = 0; i < batch; i++) {
-                if ((i & 31) == 0 && KREMCPEvalRemainingMs() <= 0) {
+                if ((i & 15) == 0 && KREMCPEvalRemainingMs() <= 0) {
                     timedOut = YES;
                     break;
                 }
+                if (matchLimit > 0 && matched >= matchLimit) break;
                 uint64_t cls = pointers[i];
                 if (!batchOK) {
                     if (!remote_read(buffer + (uint64_t)(base + i) * 8,
@@ -1710,8 +2096,8 @@ static JSValueRef KREJSSBClassListCallback(JSContextRef ctx,
                     continue;
                 }
                 char nameBuffer[201] = {0};
-                if (!KREMCPRemoteReadCString(namePointer, nameBuffer,
-                                             sizeof(nameBuffer))) {
+                if (!KREMCPRemoteReadShortCString(namePointer, nameBuffer,
+                                                  sizeof(nameBuffer))) {
                     failures++;
                     continue;
                 }
@@ -1726,26 +2112,26 @@ static JSValueRef KREJSSBClassListCallback(JSContextRef ctx,
                 JSObjectSetPropertyAtIndex(ctx, array, (unsigned)matched++,
                                            KREJSStringValue(ctx, name), NULL);
             }
-            if (timedOut) break;
+            if (timedOut || (matchLimit > 0 && matched >= matchLimit)) break;
         }
         (void)r_dlsym_call(R_TIMEOUT, "free", buffer, 0, 0, 0, 0, 0, 0, 0);
         double elapsedMs = (double)(KREJSEvalNowNs() - startNs) / 1e6;
         KREJSEvalLog([NSString stringWithFormat:
-            @"sb.classList total=%llu scanned=%lu matched=%lu failures=%lu filter=%@ elapsed_ms=%.1f timed_out=%d",
+            @"sb.fullClassList total=%llu scanned=%lu matched=%lu failures=%lu filter=%@ max=%lu limit=%lu elapsed_ms=%.1f timed_out=%d",
             (unsigned long long)total, (unsigned long)scanned,
             (unsigned long)matched, (unsigned long)failures,
-            filter.length ? filter : @"(none)", elapsedMs,
-            timedOut ? 1 : 0]);
+            filter.length ? filter : @"(none)", (unsigned long)maxClasses,
+            (unsigned long)matchLimit, elapsedMs, timedOut ? 1 : 0]);
         if (timedOut) {
             gKREJSEvalTimedOut = YES;
             return KREJSErrorFormat(ctx, exception,
-                @"sb.classList timed out after scanning %lu/%lu classes (%.0f ms); retry with a larger timeout_ms or pass max",
+                @"sb.fullClassList timed out after scanning %lu/%lu classes (%.0f ms); use fast sb.findClasses(filter) (candidate probe) or raise timeout_ms / lower max",
                 (unsigned long)scanned, (unsigned long)actual, elapsedMs);
         }
         return array;
     } @catch (NSException *ex) {
-        return KREJSErrorFormat(ctx, exception, @"sb.classList exception: %@",
-                                ex.reason ?: ex.name);
+        return KREJSErrorFormat(ctx, exception,
+            @"sb.fullClassList exception: %@", ex.reason ?: ex.name);
     }
 }
 
@@ -2116,8 +2502,12 @@ static void KREJSInstallBridge(JSContextRef ctx, JSObjectRef global) {
     KREJSInstallFunction(ctx, global, "__sb_write", KREJSSBWriteCallback);
     KREJSInstallFunction(ctx, global, "__sb_read", KREJSSBReadCallback);
     KREJSInstallFunction(ctx, global, "__sb_readInt", KREJSSBReadIntCallback);
-    KREJSInstallFunction(ctx, global, "__sb_classList",
-                         KREJSSBClassListCallback);
+    KREJSInstallFunction(ctx, global, "__sb_probeClasses",
+                         KREJSSBProbeClassesCallback);
+    KREJSInstallFunction(ctx, global, "__sb_images",
+                         KREJSSBImagesCallback);
+    KREJSInstallFunction(ctx, global, "__sb_fullClassList",
+                         KREJSSBFullClassListCallback);
     KREJSInstallFunction(ctx, global, "__sb_nsvalueRect",
                          KREJSSBNSValueRectCallback);
     KREJSInstallFunction(ctx, global, "__sb_makeWindow",
@@ -2215,6 +2605,9 @@ NSDictionary<NSString *, id> *KREMCPEvalJavaScript(NSString *code,
         gKREJSEvalRetainedObjects = [NSMutableArray array];
         gKREJSEvalAuditLogCount = 0;
         gKREJSEvalConsoleLogCount = 0;
+        KREJSEvalLogFormat(
+            @"eval_js begin timeout_ms=%ld code=\"%@\"",
+            (long)timeoutMs, KREJSEvalOneLine(code, 3000));
 
         NSString *prelude = KREJSPreludeSource();
         if (!prelude.length) {
@@ -2360,12 +2753,21 @@ NSDictionary<NSString *, id> *KREMCPEvalJavaScript(NSString *code,
     payload[@"elapsed_ms"] = @(elapsedMs);
 
     NSString *logLine = [NSString stringWithFormat:
-        @"eval_js done ok=%d timed_out=%d elapsed_ms=%.1f code=\"%@\" result_type=%@ result=\"%@\" error=\"%@\"",
+        @"eval_js done ok=%d timed_out=%d elapsed_ms=%.1f remote_duo=%d last_remote_ok=%d code=\"%@\" result_type=%@ result=\"%@\" error=\"%@\"",
         ok ? 1 : 0, timedOut ? 1 : 0, elapsedMs,
+        remote_call_duo_session_active() ? 1 : 0,
+        (r_last_call_ok() || r_last_main_ok()) ? 1 : 0,
         KREJSEvalOneLine(code, 240), resultType ?: @"?",
         ok ? KREJSEvalOneLine(resultText, 300) : @"",
         ok ? @"" : KREJSEvalOneLine(errorMessage, 300)];
     KREJSEvalLog(logLine);
+    if (timedOut) {
+        KREJSEvalLogFormat(
+            @"eval_js timeout note: no RemoteCall cancellation/pthread_cancel used; every sb.* call is synchronous and completed before returning; remote_duo=%d duo_active=%d kernel_active=%d",
+            remote_call_duo_session_active() ? 1 : 0,
+            TerminusDuoGeneralSessionActive() ? 1 : 0,
+            (terminus_backend_is_active() && g_kernel_base != 0) ? 1 : 0);
+    }
     if (isErrorOut) *isErrorOut = ok ? NO : YES;
     return [payload copy];
 }

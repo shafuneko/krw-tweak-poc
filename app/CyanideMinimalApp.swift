@@ -1028,10 +1028,10 @@ struct CyanideMinimalView: View {
                 Text("Token: \(model.mcpToken)   (Authorization: Bearer <token> or X-API-Key: <token>)")
                     .font(.system(size: 10, design: .monospaced))
                     .textSelection(.enabled)
-                Text("Tools: engine_status, get_logs, run_exploit, stop_exploit, duo_init_hold, duo_stop, duo_status, hosted_window_start, hosted_window_stop, test_a, test_b, eval_js. URL/token are also logged to krw-engine.log ([mcp] server listening ... token=...). Silent-audio keep-alive auto-starts so MCP answers in foreground and background.")
+                Text("Tools: engine_status, get_logs, run_exploit, stop_exploit, duo_init_hold, duo_stop, duo_status, hosted_window_start, hosted_window_stop, test_a, test_b, eval_js (sb.findClasses = fast candidate probe, sb.images = loaded images). URL/token are also logged to krw-engine.log ([mcp] server listening ... token=...). Silent-audio keep-alive auto-starts so MCP answers in foreground and background. Safety: always Stop/Cleanup (or stop_exploit) before closing; app.dlopen blocks SpringBoard.framework/SpringBoard etc. because an app crash with the kernel carrier active can panic/reboot the device.")
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundColor(.secondary)
-                    .lineLimit(4)
+                    .lineLimit(5)
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)

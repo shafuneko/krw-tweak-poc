@@ -128,6 +128,15 @@ def main():
     check("eval_js sb.* session gate", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
+    status, _, result = call_tool(args.url, args.token, 81, "eval_js", {
+        "code": "try { app.dlopen('/System/Library/CoreServices/SpringBoard.app/SpringBoard'); 'NOT-BLOCKED'; } "
+                "catch (e) { 'blocked: ' + e.message; }",
+    })
+    check("app.dlopen blocks SpringBoard",
+          status == 200 and result is not None and not result[1]
+          and "blocked" in result[0],
+          f"status={status} result={result}")
+
     status, _, result = call_tool(args.url, args.token, 9, "get_logs", {"tail": 5})
     check("get_logs", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")

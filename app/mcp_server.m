@@ -270,7 +270,7 @@ static NSString *KREMCPArgSummary(NSDictionary *arguments) {
     for (NSString *key in arguments) {
         id value = arguments[key];
         if ([key isEqualToString:@"code"] && [value isKindOfClass:NSString.class]) {
-            summary[key] = KREMCPOneLine(value, 400);
+            summary[key] = KREMCPOneLine(value, 1200);
         } else if ([value isKindOfClass:NSString.class]) {
             summary[key] = KREMCPOneLine(value, 160);
         } else if ([value isKindOfClass:NSNumber.class] ||
@@ -421,7 +421,7 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"UI 'Test B' equivalent (no Duo session): app-side entitlement/CAContext probe + SBSAccessibilityWindowHostingController self-call + app hosting-class scan. Creates the local hosted window (and audio keep-alive) if not visible.",
             @{}, @[]),
         KREMCPTool(@"eval_js",
-            @"Evaluate JavaScript in an in-app JavaScriptCore JSContext and return the final expression/return value, console.log lines and exceptions as JSON. Bridge globals (synchronous): log, sleep_ms, hex, krw.* (kernel R/W: read/read8/16/32/64/write/write8/16/32/64/info), app.* (class/classList/sel/nsstr/responds/dlopen/dlsym/msg in this app), sb.* (SpringBoard via held Duo session: class/sel/responds/nsstr/msg/msgMain/callName/dlopen/malloc/free/read/write/read8..64/classList/findClasses/nsvalueRect/makeWindow/retain/release). sb.* fails clearly without an active Duo session (call duo_init_hold first).",
+            @"Evaluate JavaScript in an in-app JavaScriptCore JSContext and return the final expression/return value, console.log lines and exceptions as JSON. Bridge globals (synchronous): log, sleep_ms, hex, krw.* (kernel R/W), app.* (class/classList/sel/nsstr/responds/dlopen/dlsym/msg in this app; platform-only daemon frameworks such as SpringBoard.framework are blocked in app.dlopen), sb.* (SpringBoard via held Duo session: class/sel/responds/nsstr/msg/msgMain/callName/dlopen/malloc/free/read/write/read8..64/probeClasses/images/findClasses (fast candidate probe by default; opts.mode='full' or fullClassList for exhaustive objc_getClassList)/nsvalueRect/makeWindow/retain/release). sb.* fails clearly without an active Duo session (call duo_init_hold first). WARNING: if this app crashes or is force-quit while the kernel R/W carrier is active, the carrier may remain live and cause a kernel panic/reboot; call stop_exploit (or Stop/Cleanup) before closing and avoid risky app-process operations.",
             @{@"code": @{@"type": @"string",
                   @"description": @"JavaScript source; the completion value is returned"},
               @"timeout_ms": @{@"type": @"integer",
@@ -554,6 +554,9 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         result = result ?: @{@"ok": @NO, @"error": @"kernel_session_start returned nil"};
         gKREMCPLastRunExploitResult = [result copy];
         BOOL ok = [result[@"ok"] boolValue] ? YES : NO;
+        if (ok) {
+            KREMCPLog(@"WARNING: kernel R/W carrier is now active; if this app crashes or is force-quit without stop_exploit / Stop-Cleanup, the carrier may stay live and panic/reboot the device. Never dlopen SpringBoard.framework/SpringBoard in this app process (blocked in app.dlopen) and prefer sb.* for SpringBoard inspection.");
+        }
         NSMutableDictionary *out = [KREMCPResultWithLogTail(result, 100)
             mutableCopy];
         out[@"already_ready"] = @NO;
@@ -809,6 +812,10 @@ NSDictionary<NSString *, id> *KREMCPHandleTool(
                         [toolName isEqualToString:@"duo_status"]);
     NSRecursiveLock *lock = KREMCPToolLock();
     if (serialized) [lock lock];
+    if (serialized) {
+        KREMCPLogFormat(@"tools/call begin name=%@ args=%@",
+                        toolName, argSummary);
+    }
     BOOL isError = NO;
     NSDictionary *result = nil;
     @try {
