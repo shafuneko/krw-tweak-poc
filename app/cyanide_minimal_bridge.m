@@ -218,6 +218,16 @@ static uint64_t KRECyanideRemoteRetainNow(uint64_t object) {
     return retained;
 }
 
+static BOOL KRECyanideProbeRespondsMain(uint64_t object, const char *selName) {
+    if (!r_is_objc_ptr(object) || !selName) return NO;
+    uint64_t sel = r_sel(selName);
+    if (!sel) return NO;
+    uint64_t result = r_msg2_main(object, "respondsToSelector:", sel,
+                                  0, 0, 0, 0);
+    if (!(r_last_main_ok() ? YES : NO)) return NO;
+    return (result & 0xff) != 0 ? YES : NO;
+}
+
 // Creates a retained NSValue holding a CGRect in SpringBoard via
 // +[NSValue valueWithBytes:objCType:] (the 16 struct bytes live in remote
 // malloc'd memory). Caller releases it with r_release().
@@ -298,27 +308,28 @@ static uint64_t KRECyanideCreateActiveWindow(uint64_t cls, uint64_t scene,
                                   0, 0, 0);
     if (!(r_last_main_ok() ? YES : NO)) window = 0;
     if (!r_is_objc_ptr(window)) return 0;
-    (void)KRECyanideSetFrameKVC(window, frame);
-    if (level != 0) (void)KRECyanideSetWindowLevelKVC(window, level);
+    BOOL frameOK = KRECyanideSetFrameKVC(window, frame);
+    BOOL levelOK = level != 0 ?
+        KRECyanideSetWindowLevelKVC(window, level) : YES;
     uint64_t clear = r_msg2(r_class("UIColor"), "clearColor", 0, 0, 0, 0);
-    uint64_t clearCG = clear ? r_msg2(clear, "CGColor", 0, 0, 0, 0) : 0;
+    BOOL bgOK = NO;
     if (ciColor.length) {
         uint64_t bg = KRECyanideRemoteColorFromCIString(ciColor);
         if (bg) {
             (void)r_msg2_main(window, "setBackgroundColor:", bg, 0, 0, 0);
+            bgOK = r_last_main_ok() ? YES : NO;
         }
     } else if (clear) {
         (void)r_msg2_main(window, "setBackgroundColor:", clear, 0, 0, 0);
+        bgOK = r_last_main_ok() ? YES : NO;
     }
     (void)r_msg2_main(window, "setOpaque:", 0, 0, 0, 0);
-    uint64_t layer = r_msg2_main(window, "layer", 0, 0, 0, 0);
-    if (r_is_objc_ptr(layer)) {
-        (void)r_msg2_main(layer, "setOpaque:", 0, 0, 0, 0);
-        if (clearCG) {
-            (void)r_msg2_main(layer, "setBackgroundColor:", clearCG,
-                              0, 0, 0);
-        }
-    }
+    BOOL opaqueOK = r_last_main_ok() ? YES : NO;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[h5gg] active window created win=0x%llx class=0x%llx frame=%@ level=%lld frame_kvc_ok=%d level_kvc_ok=%d bg_ok=%d opaque_ok=%d",
+        (unsigned long long)window, (unsigned long long)cls,
+        KRECyanideRectText(frame), level, frameOK ? 1 : 0,
+        levelOK ? 1 : 0, bgOK ? 1 : 0, opaqueOK ? 1 : 0]);
     return window;
 }
 
@@ -3260,15 +3271,19 @@ finish:;
 
 // Interactive floating icon + hidden menu window (H5GG GlobalView / Floating
 // On Screen UX): creates (1) passive full-screen transparent HUD window (same
-// C2 recipe, /ui/hud.html?bare=1), (2) a small interactive AXUIActiveWindow
-// icon (H5GG icon.png, 50x50, cornerRadius 25, alpha 0.8) whose UIButton
-// target is the menu window with the probe-selected show selector
-// (makeKeyAndVisible), and (3) an initially hidden interactive AXUIActiveWindow
-// menu (370x600 class) with a userInteractionEnabled WKWebView loading
-// /ui/index.html?mode=menu (or /ui/menu?name=...) plus a native X UIButton
-// (target=menuWindow, action=setHidden:). All three windows are created in
-// this single Duo session and marked with the KRW HUD tag; stop is immediate
-// (no-hold default).
+// C2 recipe, /ui/hud.html?bare=1), (2) an initially hidden interactive
+// AXUIActiveWindow menu (up to 370x600) with direct subviews (NO
+// rootViewController on AXUIActiveWindow), probe-tested show/hide selectors,
+// a native X UIButton and a userInteractionEnabled WKWebView, and (3) a 50x50
+// interactive AXUIActiveWindow icon (H5GG icon_50.png from upstream icon.png,
+// cornerRadius 25, alpha 0.8) shown immediately; its UIButton target is the
+// menu window with action=makeKeyAndVisible (or the first probe-supported
+// alternative). All three windows are created in this one Duo session and
+// marked with the KRW HUD tag; stop is immediate (no-hold default).
+//
+// The icon window is created/shown BEFORE the second (menu) WKWebView so a
+// menu-webview failure can still leave a usable icon/menu window (partial
+// success) and the detailed step2/step3 logs pinpoint the exact failing call.
 static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
                                                       NSString **detailOut) {
     uint64_t app = KRECyanideSpringBoardAppObject();
@@ -3277,16 +3292,21 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
     if (!r_is_objc_ptr(activeCls)) activeCls = r_class("UIWindow");
     BOOL ok = NO;
     BOOL hudOK = NO;
+    BOOL partialIconMenu = NO;
     NSString *hudDetail = nil;
     NSString *failReason = nil;
     NSString *detail = nil;
-    uint64_t menuWin = 0, menuVC = 0, menuWeb = 0, menuCloseBtn = 0;
-    uint64_t iconWin = 0, iconVC = 0, iconBtn = 0;
+    uint64_t menuWin = 0, menuWeb = 0, menuCloseBtn = 0;
+    uint64_t iconWin = 0, iconBtn = 0;
     uint64_t hudWin = 0, hudWeb = 0;
     CGRect sceneBounds = CGRectMake(0.0, 0.0, 402.0, 874.0);
     unsigned short port = 0;
+    uint64_t menuConfig = 0;
+    BOOL menuHiddenOK = NO;
+    BOOL iconShown = NO;
+    BOOL iconImageLoaded = NO;
 
-    KRECyanideMinimalLogLine(@"[h5gg] menu === interactive floating icon + hidden menu window begin (3 windows: passive HUD + icon AXUIActiveWindow + menu AXUIActiveWindow; one Duo session) ===");
+    KRECyanideMinimalLogLine(@"[h5gg] menu === interactive floating icon + hidden menu window begin (3 windows: passive HUD + icon AXUIActiveWindow + menu AXUIActiveWindow; NO rootVC on active windows; one Duo session) ===");
     gKRWSBIconImageLoaded = NO;
     gKRWSBInteractiveIconWindowShown = NO;
     gKRWSBInteractiveMenuHiddenInitial = YES;
@@ -3298,6 +3318,16 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
     gKRWSBInteractiveShowSelector = @"";
     gKRWSBInteractiveMenuURL = @"";
     gKRWSBInteractiveHudURL = @"";
+    gKRWSBMenuWindow = 0;
+    gKRWSBMenuRootVC = 0;
+    gKRWSBMenuWebView = 0;
+    gKRWSBMenuCloseButton = 0;
+    gKRWSBIconWindow = 0;
+    gKRWSBIconRootVC = 0;
+    gKRWSBIconButton = 0;
+    gKRWSBInteractiveHudWindow = 0;
+    gKRWSBInteractiveHudWebView = 0;
+
     if (!r_is_objc_ptr(app) || !r_is_objc_ptr(scene) ||
         !r_is_objc_ptr(activeCls)) {
         failReason = @"SpringBoard app/scene/AXUIActiveWindow unavailable";
@@ -3309,7 +3339,8 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
         failReason = @"loopback HTTP server port unavailable";
         goto finish;
     }
-    // 1) Passive full-screen transparent HUD/ESP window (C2 recipe, loadRequest).
+
+    // 1) Passive full-screen transparent HUD/ESP window (proven C2 recipe).
     {
         NSString *hudPath = gKRWSBInteractiveHudPath.length ?
             gKRWSBInteractiveHudPath : @"/ui/hud.html?light=0&auto=0&bare=1";
@@ -3330,7 +3361,18 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
         gKRWSBInteractiveHudWindow = hudWin;
         gKRWSBInteractiveHudWebView = hudWeb;
         gKRWSBInteractiveHudURL = gKRWSBOverlayURL ?: @"";
-        (void)KRECyanideRemoteRectMain(hudWin, "bounds", &sceneBounds);
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] menu step0 passive HUD: hud_ok=%d win=0x%llx webview=0x%llx url=%@ detail=%@",
+            hudOK ? 1 : 0, (unsigned long long)hudWin,
+            (unsigned long long)hudWeb,
+            gKRWSBInteractiveHudURL ?: @"-", hudDetail ?: @""]);
+        if (hudOK && r_is_objc_ptr(hudWin)) {
+            CGRect readBounds;
+            if (KRECyanideRemoteRectMain(hudWin, "bounds", &readBounds) &&
+                readBounds.size.width > 1.0 && readBounds.size.height > 1.0) {
+                sceneBounds = readBounds;
+            }
+        }
         if (sceneBounds.size.width < 1.0 || sceneBounds.size.height < 1.0) {
             sceneBounds = CGRectMake(0.0, 0.0, 402.0, 874.0);
         }
@@ -3340,7 +3382,9 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
             goto finish;
         }
     }
-    // 2) Interactive menu window (initially hidden).
+
+    // 2) Menu window (AXUIActiveWindow, initially hidden; NO rootVC, direct
+    //    subviews) + real-instance selector probes + native X button + hide.
     {
         CGFloat menuW = MIN(370.0, sceneBounds.size.width - 16.0);
         CGFloat menuH = MIN(600.0, sceneBounds.size.height - 24.0);
@@ -3355,99 +3399,49 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
             failReason = @"menu AXUIActiveWindow creation failed";
             goto finish;
         }
-        KRECyanideMarkSpringBoardHUDWindow(menuWin, "KRWMenuWindow");
-        uint64_t menuSuper = menuWin;
-        KRECyanideInstallRootVC(menuWin, YES, &menuVC, &menuSuper);
         gKRWSBMenuWindow = menuWin;
-        gKRWSBMenuRootVC = menuVC;
-        uint64_t menuWkCls = KRECyanideLookupClassOnce("WKWebView", "menu");
-        uint64_t menuWkConfigCls =
-            KRECyanideLookupClassOnce("WKWebViewConfiguration", "menu");
-        uint64_t menuConfig = 0;
-        if (r_is_objc_ptr(menuWkCls) && r_is_objc_ptr(menuWkConfigCls)) {
-            uint64_t allocCfg = r_msg2_main(menuWkConfigCls, "alloc", 0, 0, 0, 0);
-            if (r_is_objc_ptr(allocCfg) && (r_last_main_ok() ? YES : NO)) {
-                menuConfig = r_msg2_main(allocCfg, "init", 0, 0, 0, 0);
-                if (!(r_last_main_ok() ? YES : NO)) menuConfig = 0;
-            }
-        }
-        CGRect menuBounds = CGRectMake(0.0, 0.0, menuW, menuH);
-        if (r_is_objc_ptr(menuWkCls) && r_is_objc_ptr(menuConfig)) {
-            uint64_t allocWk = r_msg2_main(menuWkCls, "alloc", 0, 0, 0, 0);
-            if (r_is_objc_ptr(allocWk) && (r_last_main_ok() ? YES : NO)) {
-                menuWeb = r_msg2_main_raw(allocWk,
-                    "initWithFrame:configuration:",
-                    &menuBounds, sizeof(menuBounds),
-                    &menuConfig, sizeof(menuConfig),
-                    NULL, 0, NULL, 0);
-                if (!(r_last_main_ok() ? YES : NO)) menuWeb = 0;
-            }
-        }
-        if (!r_is_objc_ptr(menuWeb)) {
-            failReason = @"menu WKWebView creation failed";
-            goto finish;
-        }
-        gKRWSBMenuWebView = menuWeb;
-        (void)r_msg2_main(menuWeb, "setAutoresizingMask:", 18, 0, 0, 0);
-        (void)r_msg2_main(menuWeb, "setAutoresizesSubviews:", 1, 0, 0, 0);
-        (void)r_msg2_main(menuWeb, "setOpaque:", 0, 0, 0, 0);
-        (void)r_msg2_main(menuWeb, "setUserInteractionEnabled:", 1, 0, 0, 0);
-        uint64_t clearColor = r_msg2(r_class("UIColor"), "clearColor",
-                                     0, 0, 0, 0);
-        uint64_t cgColor = clearColor ?
-            r_msg2(clearColor, "CGColor", 0, 0, 0, 0) : 0;
-        if (clearColor) {
-            (void)r_msg2_main(menuWeb, "setBackgroundColor:", clearColor,
-                              0, 0, 0);
-        }
-        uint64_t webLayer = r_msg2_main(menuWeb, "layer", 0, 0, 0, 0);
-        if (r_is_objc_ptr(webLayer)) {
-            (void)r_msg2_main(webLayer, "setOpaque:", 0, 0, 0, 0);
-            if (cgColor) {
-                (void)r_msg2_main(webLayer, "setBackgroundColor:", cgColor,
-                                  0, 0, 0);
-            }
-        }
-        uint64_t menuScroll = r_msg2_main(menuWeb, "scrollView", 0, 0, 0, 0);
-        if (r_is_objc_ptr(menuScroll)) {
-            (void)r_msg2_main(menuScroll, "setOpaque:", 0, 0, 0, 0);
-            (void)r_msg2_main(menuScroll, "setUserInteractionEnabled:", 1,
-                              0, 0, 0);
-            if (clearColor) {
-                (void)r_msg2_main(menuScroll, "setBackgroundColor:",
-                                  clearColor, 0, 0, 0);
-            }
-            uint64_t scrollLayer = r_msg2_main(menuScroll, "layer", 0, 0, 0, 0);
-            if (r_is_objc_ptr(scrollLayer)) {
-                (void)r_msg2_main(scrollLayer, "setOpaque:", 0, 0, 0, 0);
-                if (cgColor) {
-                    (void)r_msg2_main(scrollLayer, "setBackgroundColor:",
-                                      cgColor, 0, 0, 0);
-                }
-            }
-            (void)r_msg2_main(menuScroll, "setAutoresizingMask:", 18, 0, 0, 0);
-            (void)r_msg2_main(menuScroll, "setScrollEnabled:", 1, 0, 0, 0);
-            (void)r_msg2_main(menuScroll, "setBounces:", 1, 0, 0, 0);
-        }
-        (void)r_msg2_main(menuSuper, "addSubview:", menuWeb, 0, 0, 0);
-        (void)r_msg2_main_raw(menuWeb, "setFrame:", &menuBounds,
-                              sizeof(menuBounds), NULL, 0, NULL, 0, NULL, 0);
-        NSString *menuPath = gKRWSBInteractiveMenuPath.length ?
-            gKRWSBInteractiveMenuPath : @"/ui/index.html?mode=menu";
-        NSString *menuURLString = [NSString stringWithFormat:
-            @"http://127.0.0.1:%u%@", (unsigned)port, menuPath];
-        gKRWSBInteractiveMenuURL = menuURLString;
-        uint64_t urlStr = r_nsstr_retained(menuURLString.UTF8String ?: "");
-        uint64_t nsurl = urlStr ? r_msg2(r_class("NSURL"), "URLWithString:",
-                                         urlStr, 0, 0, 0) : 0;
-        if (urlStr) r_release(urlStr);
-        uint64_t request = r_is_objc_ptr(nsurl) ?
-            r_msg2(r_class("NSURLRequest"), "requestWithURL:", nsurl,
-                   0, 0, 0) : 0;
-        if (r_is_objc_ptr(request)) {
-            (void)r_msg2_main(menuWeb, "loadRequest:", request, 0, 0, 0);
-            gKRWSBInteractiveMenuLoadOK = r_last_main_ok() ? YES : NO;
-        }
+        (void)r_msg2_main(menuWin, "setTag:", KRWSBHUDWindowTag, 0, 0, 0);
+        BOOL tagOK = r_last_main_ok() ? YES : NO;
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] menu step1 menu window: win=0x%llx frame=%@ tag_ok=%d rootvc=NONE direct_subviews=1",
+            (unsigned long long)menuWin, KRECyanideRectText(menuFrame),
+            tagOK ? 1 : 0]);
+        // Probe the real AXUIActiveWindow instance BEFORE any WKWebView work.
+        gKRWSBInteractiveProbeMakeKeyAndVisible =
+            KRECyanideProbeRespondsMain(menuWin, "makeKeyAndVisible");
+        gKRWSBInteractiveProbeOrderFront =
+            KRECyanideProbeRespondsMain(menuWin, "_orderFrontWithoutMakingKey");
+        gKRWSBInteractiveProbeOrderFrontArg =
+            KRECyanideProbeRespondsMain(menuWin, "_orderFrontWithoutMakingKey:");
+        gKRWSBInteractiveProbeSetHidden =
+            KRECyanideProbeRespondsMain(menuWin, "setHidden:");
+        BOOL probeOrderFront = KRECyanideProbeRespondsMain(menuWin, "orderFront:");
+        BOOL probeOrderFrontRegardless =
+            KRECyanideProbeRespondsMain(menuWin, "orderFrontRegardless");
+        BOOL probeMakeKeyWindow =
+            KRECyanideProbeRespondsMain(menuWin, "makeKeyWindow");
+        BOOL probeBecomeKeyWindow =
+            KRECyanideProbeRespondsMain(menuWin, "becomeKeyWindow");
+        BOOL probeSetHiddenAnimated =
+            KRECyanideProbeRespondsMain(menuWin, "setHidden:animated:");
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] menu step1b probe win=0x%llx makeKeyAndVisible=%d _orderFrontWithoutMakingKey=%d _orderFrontWithoutMakingKey:=%d orderFront:=%d orderFrontRegardless=%d makeKeyWindow=%d becomeKeyWindow=%d setHidden:=%d setHidden:animated:=%d",
+            (unsigned long long)menuWin,
+            gKRWSBInteractiveProbeMakeKeyAndVisible ? 1 : 0,
+            gKRWSBInteractiveProbeOrderFront ? 1 : 0,
+            gKRWSBInteractiveProbeOrderFrontArg ? 1 : 0,
+            probeOrderFront ? 1 : 0, probeOrderFrontRegardless ? 1 : 0,
+            probeMakeKeyWindow ? 1 : 0, probeBecomeKeyWindow ? 1 : 0,
+            gKRWSBInteractiveProbeSetHidden ? 1 : 0,
+            probeSetHiddenAnimated ? 1 : 0]);
+        NSString *showSelector = gKRWSBInteractiveProbeMakeKeyAndVisible ?
+            @"makeKeyAndVisible" :
+            (gKRWSBInteractiveProbeOrderFront ?
+                @"_orderFrontWithoutMakingKey" :
+                (probeOrderFrontRegardless ? @"orderFrontRegardless" : @""));
+        gKRWSBInteractiveShowSelector = showSelector;
+        // Native X close button directly on the menu window (target=menuWin,
+        // action=setHidden:).
         CGFloat xSize = 30.0;
         CGRect xFrame = CGRectMake(menuW - xSize - 4.0, 4.0, xSize, xSize);
         uint64_t xBtn = KRECyanideCreateButton(xFrame, @"×",
@@ -3457,30 +3451,34 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
             uint64_t hideSel = r_sel("setHidden:");
             (void)r_msg2_main(xBtn, "addTarget:action:forControlEvents:",
                               menuWin, hideSel, 64, 0);
-            (void)r_msg2_main(menuSuper, "addSubview:", xBtn, 0, 0, 0);
+            BOOL targetOK = r_last_main_ok() ? YES : NO;
+            (void)r_msg2_main(menuWin, "addSubview:", xBtn, 0, 0, 0);
+            BOOL addOK = r_last_main_ok() ? YES : NO;
             menuCloseBtn = xBtn;
             gKRWSBMenuCloseButton = xBtn;
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[h5gg] menu step1c close button: x_btn=0x%llx add_target_ok=%d add_subview_ok=%d target=menu_win(0x%llx) action=setHidden:",
+                (unsigned long long)xBtn, targetOK ? 1 : 0, addOK ? 1 : 0,
+                (unsigned long long)menuWin]);
+        } else {
+            KRECyanideMinimalLogLine(@"[h5gg] menu step1c close button creation FAILED");
         }
-        gKRWSBInteractiveProbeMakeKeyAndVisible =
-            r_responds(menuWin, "makeKeyAndVisible") ? YES : NO;
-        gKRWSBInteractiveProbeOrderFront =
-            r_responds(menuWin, "_orderFrontWithoutMakingKey") ? YES : NO;
-        gKRWSBInteractiveProbeOrderFrontArg =
-            r_responds(menuWin, "_orderFrontWithoutMakingKey:") ? YES : NO;
-        gKRWSBInteractiveProbeSetHidden =
-            r_responds(menuWin, "setHidden:") ? YES : NO;
-        NSString *showSelector = gKRWSBInteractiveProbeMakeKeyAndVisible ?
-            @"makeKeyAndVisible" :
-            (gKRWSBInteractiveProbeOrderFront ?
-                @"_orderFrontWithoutMakingKey" : @"");
-        gKRWSBInteractiveShowSelector = showSelector;
         (void)r_msg2_main(menuWin, "setHidden:", 1, 0, 0, 0);
+        BOOL hideCallOK = r_last_main_ok() ? YES : NO;
         uint64_t hiddenNow = r_msg2_main(menuWin, "isHidden", 0, 0, 0, 0);
         BOOL hiddenReadOK = r_last_main_ok() ? YES : NO;
-        gKRWSBInteractiveMenuHiddenInitial =
-            (hiddenReadOK && (hiddenNow & 0xff) != 0) ? YES : NO;
+        menuHiddenOK = (hideCallOK && hiddenReadOK &&
+                        ((hiddenNow & 0xff) != 0)) ? YES : NO;
+        gKRWSBInteractiveMenuHiddenInitial = menuHiddenOK;
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] menu step1d hide menu: hide_call_ok=%d hidden_read_ok=%d isHidden=%ld menu_hidden_initial=%d",
+            hideCallOK ? 1 : 0, hiddenReadOK ? 1 : 0,
+            hiddenReadOK ? (long)(hiddenNow & 0xff) : -1L,
+            menuHiddenOK ? 1 : 0]);
     }
-    // 3) Interactive icon window (H5GG icon.png 50x50, cornerRadius 25, alpha 0.8).
+
+    // 3) Icon window (AXUIActiveWindow, 50x50, H5GG icon_50.png, alpha 0.8,
+    //    cornerRadius 25) created/shown BEFORE the second WKWebView.
     {
         CGFloat iconSize = 50.0;
         CGRect iconFrame = CGRectMake(
@@ -3493,11 +3491,9 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
             failReason = @"icon AXUIActiveWindow creation failed";
             goto finish;
         }
-        KRECyanideMarkSpringBoardHUDWindow(iconWin, "KRWMenuIcon");
-        uint64_t iconSuper = iconWin;
-        KRECyanideInstallRootVC(iconWin, YES, &iconVC, &iconSuper);
         gKRWSBIconWindow = iconWin;
-        gKRWSBIconRootVC = iconVC;
+        (void)r_msg2_main(iconWin, "setTag:", KRWSBHUDWindowTag, 0, 0, 0);
+        BOOL iconTagOK = r_last_main_ok() ? YES : NO;
         CGRect iconButtonFrame = CGRectMake(0.0, 0.0, iconSize, iconSize);
         uint64_t btn = KRECyanideCreateButton(iconButtonFrame, @"H5GG",
             @"0.07 0.12 0.10 0.55", 25.0, 2.0, @"0.18 0.88 0.54 0.9");
@@ -3519,6 +3515,7 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
                     (void)r_msg2_main(btn, "setBackgroundColor:", clear,
                                       0, 0, 0);
                 }
+                iconImageLoaded = imageSetOK;
                 gKRWSBIconImageLoaded = imageSetOK;
                 if (imageSetOK) {
                     uint64_t btnLayer = r_msg2_main(btn, "layer", 0, 0, 0, 0);
@@ -3530,6 +3527,8 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
                     }
                 }
                 r_release(image);
+            } else {
+                KRECyanideMinimalLogLine(@"[h5gg] menu step3 icon image load FAILED (fallback H5GG title button)");
             }
             double alpha = 0.8;
             (void)r_msg2_main_raw(btn, "setAlpha:", &alpha, sizeof(alpha),
@@ -3541,9 +3540,20 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
                 (void)r_msg2_main(btn, "addTarget:action:forControlEvents:",
                                   menuWin, sel, 64, 0);
             }
-            (void)r_msg2_main(iconSuper, "addSubview:", btn, 0, 0, 0);
+            (void)r_msg2_main(iconWin, "addSubview:", btn, 0, 0, 0);
+            BOOL iconAddOK = r_last_main_ok() ? YES : NO;
             iconBtn = btn;
             gKRWSBIconButton = btn;
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[h5gg] menu step3 icon button: win=0x%llx btn=0x%llx image_loaded=%d add_subview_ok=%d target=menu_win(0x%llx) action=%@ alpha=0.8 cornerRadius=25 tag_ok=%d",
+                (unsigned long long)iconWin, (unsigned long long)btn,
+                iconImageLoaded ? 1 : 0, iconAddOK ? 1 : 0,
+                (unsigned long long)menuWin,
+                gKRWSBInteractiveShowSelector.length ?
+                    gKRWSBInteractiveShowSelector : @"(none)",
+                iconTagOK ? 1 : 0]);
+        } else {
+            KRECyanideMinimalLogLine(@"[h5gg] menu step3 icon button creation FAILED");
         }
         (void)r_msg2_main(iconWin, "setHidden:", 0, 0, 0, 0);
         BOOL iconShowCallOK = r_last_main_ok() ? YES : NO;
@@ -3551,63 +3561,229 @@ static void KRECyanideRunSpringBoardInteractiveMenuOp(BOOL *okOut,
         BOOL iconMakeKeyOK = r_last_main_ok() ? YES : NO;
         uint64_t hiddenVal = r_msg2_main(iconWin, "isHidden", 0, 0, 0, 0);
         BOOL hiddenReadOK = r_last_main_ok() ? YES : NO;
-        gKRWSBInteractiveIconWindowShown =
-            (iconShowCallOK && iconMakeKeyOK && hiddenReadOK &&
-             ((hiddenVal & 0xff) == 0)) ? YES : NO;
+        iconShown = (iconShowCallOK && iconMakeKeyOK && hiddenReadOK &&
+                     ((hiddenVal & 0xff) == 0)) ? YES : NO;
+        gKRWSBInteractiveIconWindowShown = iconShown;
         uint64_t menuHiddenAfter = r_msg2_main(menuWin, "isHidden",
                                                0, 0, 0, 0);
         if (r_last_main_ok()) {
-            gKRWSBInteractiveMenuHiddenInitial =
-                ((menuHiddenAfter & 0xff) != 0) ? YES : NO;
+            menuHiddenOK = ((menuHiddenAfter & 0xff) != 0) ? YES : NO;
+            gKRWSBInteractiveMenuHiddenInitial = menuHiddenOK;
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] menu step3b icon shown: show_call_ok=%d make_key_ok=%d hidden_read_ok=%d isHidden=%ld icon_shown=%d menu_hidden_after_icon_show=%d",
+            iconShowCallOK ? 1 : 0, iconMakeKeyOK ? 1 : 0,
+            hiddenReadOK ? 1 : 0,
+            hiddenReadOK ? (long)(hiddenVal & 0xff) : -1L,
+            iconShown ? 1 : 0, menuHiddenOK ? 1 : 0]);
+    }
+
+    // 4) Menu WKWebView (second WKWebView in this SpringBoard process) with
+    //    detailed step logs; added directly to menuWin (no rootVC).
+    {
+        uint64_t menuWkCls = KRECyanideLookupClassOnce("WKWebView", "menu");
+        uint64_t menuWkConfigCls =
+            KRECyanideLookupClassOnce("WKWebViewConfiguration", "menu");
+        uint64_t allocCfg = 0;
+        BOOL allocCfgMainOK = NO;
+        if (r_is_objc_ptr(menuWkCls) && r_is_objc_ptr(menuWkConfigCls)) {
+            allocCfg = r_msg2_main(menuWkConfigCls, "alloc", 0, 0, 0, 0);
+            allocCfgMainOK = r_last_main_ok() ? YES : NO;
+            if (r_is_objc_ptr(allocCfg) && allocCfgMainOK) {
+                menuConfig = r_msg2_main(allocCfg, "init", 0, 0, 0, 0);
+                if (!(r_last_main_ok() ? YES : NO)) menuConfig = 0;
+            }
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] menu step4 config: wkCls=0x%llx cfgCls=0x%llx allocCfg=0x%llx alloc_main_ok=%d menuConfig=0x%llx",
+            (unsigned long long)menuWkCls,
+            (unsigned long long)menuWkConfigCls,
+            (unsigned long long)allocCfg, allocCfgMainOK ? 1 : 0,
+            (unsigned long long)menuConfig]);
+        CGFloat menuW = MIN(370.0, sceneBounds.size.width - 16.0);
+        CGFloat menuH = MIN(600.0, sceneBounds.size.height - 24.0);
+        if (menuW < 180.0) menuW = sceneBounds.size.width;
+        if (menuH < 180.0) menuH = sceneBounds.size.height;
+        CGRect menuBounds = CGRectMake(0.0, 0.0, menuW, menuH);
+        uint64_t allocWk = 0;
+        BOOL allocWkMainOK = NO;
+        if (r_is_objc_ptr(menuWkCls) && r_is_objc_ptr(menuConfig)) {
+            allocWk = r_msg2_main(menuWkCls, "alloc", 0, 0, 0, 0);
+            allocWkMainOK = r_last_main_ok() ? YES : NO;
+            if (r_is_objc_ptr(allocWk) && allocWkMainOK) {
+                menuWeb = r_msg2_main_raw(allocWk,
+                    "initWithFrame:configuration:",
+                    &menuBounds, sizeof(menuBounds),
+                    &menuConfig, sizeof(menuConfig),
+                    NULL, 0, NULL, 0);
+                BOOL rawMainOK = r_last_main_ok() ? YES : NO;
+                KRECyanideMinimalLogLine([NSString stringWithFormat:
+                    @"[h5gg] menu step4b webview init: allocWk=0x%llx alloc_main_ok=%d raw_return=0x%llx raw_main_ok=%d frame=%@",
+                    (unsigned long long)allocWk, allocWkMainOK ? 1 : 0,
+                    (unsigned long long)menuWeb, rawMainOK ? 1 : 0,
+                    KRECyanideRectText(menuBounds)]);
+                if (!rawMainOK) menuWeb = 0;
+            } else {
+                KRECyanideMinimalLogLine([NSString stringWithFormat:
+                    @"[h5gg] menu step4b webview alloc FAILED allocWk=0x%llx alloc_main_ok=%d",
+                    (unsigned long long)allocWk, allocWkMainOK ? 1 : 0]);
+            }
+        } else {
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[h5gg] menu step4b skipped webview creation (wkCls=0x%llx menuConfig=0x%llx)",
+                (unsigned long long)menuWkCls,
+                (unsigned long long)menuConfig]);
+        }
+        if (r_is_objc_ptr(menuWeb)) {
+            gKRWSBMenuWebView = menuWeb;
+            (void)r_msg2_main(menuWeb, "setAutoresizingMask:", 18, 0, 0, 0);
+            (void)r_msg2_main(menuWeb, "setAutoresizesSubviews:", 1, 0, 0, 0);
+            (void)r_msg2_main(menuWeb, "setOpaque:", 0, 0, 0, 0);
+            (void)r_msg2_main(menuWeb, "setUserInteractionEnabled:", 1,
+                              0, 0, 0);
+            uint64_t clearColor = r_msg2(r_class("UIColor"), "clearColor",
+                                         0, 0, 0, 0);
+            uint64_t cgColor = clearColor ?
+                r_msg2(clearColor, "CGColor", 0, 0, 0, 0) : 0;
+            if (clearColor) {
+                (void)r_msg2_main(menuWeb, "setBackgroundColor:", clearColor,
+                                  0, 0, 0);
+            }
+            uint64_t webLayer = r_msg2_main(menuWeb, "layer", 0, 0, 0, 0);
+            if (r_is_objc_ptr(webLayer)) {
+                (void)r_msg2_main(webLayer, "setOpaque:", 0, 0, 0, 0);
+                if (cgColor) {
+                    (void)r_msg2_main(webLayer, "setBackgroundColor:",
+                                      cgColor, 0, 0, 0);
+                }
+            }
+            uint64_t menuScroll = r_msg2_main(menuWeb, "scrollView", 0, 0, 0, 0);
+            if (r_is_objc_ptr(menuScroll)) {
+                (void)r_msg2_main(menuScroll, "setOpaque:", 0, 0, 0, 0);
+                (void)r_msg2_main(menuScroll, "setUserInteractionEnabled:", 1,
+                                  0, 0, 0);
+                if (clearColor) {
+                    (void)r_msg2_main(menuScroll, "setBackgroundColor:",
+                                      clearColor, 0, 0, 0);
+                }
+                uint64_t scrollLayer = r_msg2_main(menuScroll, "layer",
+                                                   0, 0, 0, 0);
+                if (r_is_objc_ptr(scrollLayer)) {
+                    (void)r_msg2_main(scrollLayer, "setOpaque:", 0, 0, 0, 0);
+                    if (cgColor) {
+                        (void)r_msg2_main(scrollLayer, "setBackgroundColor:",
+                                          cgColor, 0, 0, 0);
+                    }
+                }
+                (void)r_msg2_main(menuScroll, "setAutoresizingMask:", 18,
+                                  0, 0, 0);
+                (void)r_msg2_main(menuScroll, "setScrollEnabled:", 1, 0, 0, 0);
+                (void)r_msg2_main(menuScroll, "setBounces:", 1, 0, 0, 0);
+            }
+            (void)r_msg2_main(menuWin, "addSubview:", menuWeb, 0, 0, 0);
+            BOOL webAddOK = r_last_main_ok() ? YES : NO;
+            (void)r_msg2_main_raw(menuWeb, "setFrame:", &menuBounds,
+                                  sizeof(menuBounds), NULL, 0, NULL, 0,
+                                  NULL, 0);
+            BOOL webFrameOK = r_last_main_ok() ? YES : NO;
+            NSString *menuPath = gKRWSBInteractiveMenuPath.length ?
+                gKRWSBInteractiveMenuPath : @"/ui/index.html?mode=menu";
+            NSString *menuURLString = [NSString stringWithFormat:
+                @"http://127.0.0.1:%u%@", (unsigned)port, menuPath];
+            gKRWSBInteractiveMenuURL = menuURLString;
+            uint64_t urlStr = r_nsstr_retained(menuURLString.UTF8String ?: "");
+            uint64_t nsurl = urlStr ?
+                r_msg2(r_class("NSURL"), "URLWithString:", urlStr,
+                       0, 0, 0) : 0;
+            if (urlStr) r_release(urlStr);
+            uint64_t request = r_is_objc_ptr(nsurl) ?
+                r_msg2(r_class("NSURLRequest"), "requestWithURL:", nsurl,
+                       0, 0, 0) : 0;
+            if (r_is_objc_ptr(request)) {
+                (void)r_msg2_main(menuWeb, "loadRequest:", request, 0, 0, 0);
+                gKRWSBInteractiveMenuLoadOK = r_last_main_ok() ? YES : NO;
+            }
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[h5gg] menu step4c webview attached: add_subview_ok=%d set_frame_ok=%d load_request_ok=%d url=%@ user_interaction=YES",
+                webAddOK ? 1 : 0, webFrameOK ? 1 : 0,
+                gKRWSBInteractiveMenuLoadOK ? 1 : 0,
+                gKRWSBInteractiveMenuURL ?: @"-"]);
         }
     }
+
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[h5gg] menu step1 windows: passive_hud=0x%llx/0x%llx hud_url=%@ | menu_win=0x%llx menu_web=0x%llx menu_rootvc=0x%llx x_btn=0x%llx menu_hidden_initial=%d menu_load_ok=%d menu_url=%@ | icon_win=0x%llx icon_btn=0x%llx icon_rootvc=0x%llx icon_shown=%d icon_image_loaded=%d icon_alpha=0.8 icon_cornerRadius=25 target=%@",
+        @"[h5gg] menu step5 windows: passive_hud=0x%llx/0x%llx hud_url=%@ | menu_win=0x%llx menu_web=0x%llx x_btn=0x%llx menu_hidden_initial=%d menu_load_ok=%d menu_url=%@ | icon_win=0x%llx icon_btn=0x%llx icon_shown=%d icon_image_loaded=%d target=%@",
         (unsigned long long)hudWin, (unsigned long long)hudWeb,
         gKRWSBInteractiveHudURL ?: @"-",
         (unsigned long long)menuWin, (unsigned long long)menuWeb,
-        (unsigned long long)menuVC, (unsigned long long)menuCloseBtn,
-        gKRWSBInteractiveMenuHiddenInitial ? 1 : 0,
+        (unsigned long long)menuCloseBtn, menuHiddenOK ? 1 : 0,
         gKRWSBInteractiveMenuLoadOK ? 1 : 0,
         gKRWSBInteractiveMenuURL ?: @"-",
         (unsigned long long)iconWin, (unsigned long long)iconBtn,
-        (unsigned long long)iconVC,
-        gKRWSBInteractiveIconWindowShown ? 1 : 0,
-        gKRWSBIconImageLoaded ? 1 : 0,
+        iconShown ? 1 : 0, iconImageLoaded ? 1 : 0,
         gKRWSBInteractiveTarget ?: @"Game"]);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[h5gg] menu step2 probe: makeKeyAndVisible=%d _orderFrontWithoutMakingKey=%d _orderFrontWithoutMakingKey:=%d setHidden:=%d chosen_show_selector=%@ close_selector=setHidden: icon_target=menu_win(0x%llx) close_target=menu_win(0x%llx) menu_hidden_after_icon_show=%d",
+        @"[h5gg] menu step5 probe: makeKeyAndVisible=%d _orderFrontWithoutMakingKey=%d _orderFrontWithoutMakingKey:=%d setHidden:=%d chosen_show_selector=%@ close_selector=setHidden: icon_target=menu_win(0x%llx) close_target=menu_win(0x%llx)",
         gKRWSBInteractiveProbeMakeKeyAndVisible ? 1 : 0,
         gKRWSBInteractiveProbeOrderFront ? 1 : 0,
         gKRWSBInteractiveProbeOrderFrontArg ? 1 : 0,
         gKRWSBInteractiveProbeSetHidden ? 1 : 0,
         gKRWSBInteractiveShowSelector.length ?
             gKRWSBInteractiveShowSelector : @"(none)",
-        (unsigned long long)menuWin, (unsigned long long)menuWin,
-        gKRWSBInteractiveMenuHiddenInitial ? 1 : 0]);
+        (unsigned long long)menuWin, (unsigned long long)menuWin]);
+
     ok = hudOK && r_is_objc_ptr(menuWin) && r_is_objc_ptr(menuWeb) &&
-        r_is_objc_ptr(iconWin) && r_is_objc_ptr(iconBtn) &&
-        gKRWSBInteractiveMenuHiddenInitial &&
-        gKRWSBInteractiveIconWindowShown &&
-        gKRWSBInteractiveMenuLoadOK;
-    if (!ok && !failReason.length) {
-        failReason = @"interactive menu window setup incomplete (see probes)";
-    }
-finish:;
+        r_is_objc_ptr(iconWin) && r_is_objc_ptr(iconBtn) && iconShown &&
+        menuHiddenOK && gKRWSBInteractiveMenuLoadOK &&
+        gKRWSBInteractiveShowSelector.length > 0;
     if (!ok) {
-        if (r_is_objc_ptr(iconBtn)) (void)r_msg2_main(iconBtn, "release", 0, 0, 0, 0);
-        if (r_is_objc_ptr(menuCloseBtn)) (void)r_msg2_main(menuCloseBtn, "release", 0, 0, 0, 0);
-        if (r_is_objc_ptr(menuWeb)) (void)r_msg2_main(menuWeb, "release", 0, 0, 0, 0);
-        if (r_is_objc_ptr(iconWin)) KRECyanideHideAndReleaseSpringBoardWindow(iconWin, "menu-fail-icon");
-        if (r_is_objc_ptr(menuWin)) KRECyanideHideAndReleaseSpringBoardWindow(menuWin, "menu-fail-menu");
-        if (r_is_objc_ptr(iconVC)) (void)r_msg2_main(iconVC, "release", 0, 0, 0, 0);
-        if (r_is_objc_ptr(menuVC)) (void)r_msg2_main(menuVC, "release", 0, 0, 0, 0);
+        partialIconMenu = iconShown && r_is_objc_ptr(iconWin) &&
+            r_is_objc_ptr(iconBtn) && r_is_objc_ptr(menuWin) && menuHiddenOK;
+        if (!failReason.length) {
+            if (!r_is_objc_ptr(menuWeb)) {
+                failReason = @"menu WKWebView creation failed (see step4/step4b logs)";
+            } else if (!gKRWSBInteractiveMenuLoadOK) {
+                failReason = @"menu WKWebView loadRequest failed";
+            } else if (!iconShown) {
+                failReason = @"icon window was not shown";
+            } else if (!gKRWSBInteractiveShowSelector.length) {
+                failReason = @"no show selector responded on menu AXUIActiveWindow";
+            } else {
+                failReason = @"interactive menu setup incomplete";
+            }
+        }
+    }
+
+finish:;
+    if (!ok && !partialIconMenu) {
+        // Deterministic cleanup of any partially created objects.
+        if (r_is_objc_ptr(menuCloseBtn)) {
+            (void)r_msg2_main(menuCloseBtn, "release", 0, 0, 0, 0);
+        }
+        if (r_is_objc_ptr(iconBtn)) {
+            (void)r_msg2_main(iconBtn, "release", 0, 0, 0, 0);
+        }
+        if (r_is_objc_ptr(menuWeb)) {
+            (void)r_msg2_main(menuWeb, "release", 0, 0, 0, 0);
+        }
+        if (r_is_objc_ptr(iconWin)) {
+            KRECyanideHideAndReleaseSpringBoardWindow(iconWin,
+                                                      "menu-fail-icon");
+        }
+        if (r_is_objc_ptr(menuWin)) {
+            KRECyanideHideAndReleaseSpringBoardWindow(menuWin,
+                                                      "menu-fail-menu");
+        }
+        if (r_is_objc_ptr(menuConfig)) {
+            (void)r_msg2(menuConfig, "release", 0, 0, 0, 0);
+        }
         if (r_is_objc_ptr(gKRWSBWebView)) {
             (void)r_msg2_main(gKRWSBWebView, "release", 0, 0, 0, 0);
             gKRWSBWebView = 0;
         }
         if (r_is_objc_ptr(gKRWSBWebViewWindow)) {
-            KRECyanideHideAndReleaseSpringBoardWindow(gKRWSBWebViewWindow, "menu-fail-hud");
+            KRECyanideHideAndReleaseSpringBoardWindow(gKRWSBWebViewWindow,
+                                                      "menu-fail-hud");
             gKRWSBWebViewWindow = 0;
         }
         if (r_is_objc_ptr(gKRWSBWebViewRootVC)) {
@@ -3615,25 +3791,31 @@ finish:;
             gKRWSBWebViewRootVC = 0;
             (void)r_msg2_main(vc, "release", 0, 0, 0, 0);
         }
-        gKRWSBIconWindow = 0; gKRWSBIconRootVC = 0; gKRWSBIconButton = 0;
-        gKRWSBMenuWindow = 0; gKRWSBMenuRootVC = 0; gKRWSBMenuWebView = 0;
+        gKRWSBIconWindow = 0;
+        gKRWSBIconRootVC = 0;
+        gKRWSBIconButton = 0;
+        gKRWSBMenuWindow = 0;
+        gKRWSBMenuRootVC = 0;
+        gKRWSBMenuWebView = 0;
         gKRWSBMenuCloseButton = 0;
-        gKRWSBInteractiveHudWindow = 0; gKRWSBInteractiveHudWebView = 0;
+        gKRWSBInteractiveHudWindow = 0;
+        gKRWSBInteractiveHudWebView = 0;
         gKRWSBWebViewShown = NO;
+    } else if (!ok && partialIconMenu) {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] menu PARTIAL SUCCESS: icon + menu window created/shown/hidden (icon_shown=1 menu_hidden=1) but menu WKWebView unavailable (menu_web=0x%llx); windows intentionally left in SpringBoard for icon/tap/X verification. reason=%@",
+            (unsigned long long)menuWeb, failReason ?: @"unknown"]);
     }
     detail = [NSString stringWithFormat:
-        @"Interactive menu(3 windows, H5GG Floating On Screen): passive_hud=0x%llx webview=0x%llx hud_url=%@ | menu_win=0x%llx menu_web=0x%llx menu_rootvc=0x%llx x_btn=0x%llx menu_hidden_initial=%d menu_load_ok=%d menu_url=%@ | icon_win=0x%llx icon_rootvc=0x%llx icon_btn=0x%llx icon_shown=%d icon_image_loaded=%d icon_alpha=0.8 icon_cornerRadius=25 | probe(makeKeyAndVisible=%d orderFront=%d orderFrontArg=%d setHidden=%d) show_selector=%@ close_selector=setHidden: target=%@%@",
+        @"Interactive menu(3 windows, H5GG Floating On Screen): passive_hud=0x%llx webview=0x%llx hud_url=%@ | menu_win=0x%llx menu_web=0x%llx x_btn=0x%llx menu_hidden_initial=%d menu_load_ok=%d menu_url=%@ | icon_win=0x%llx icon_btn=0x%llx icon_shown=%d icon_image_loaded=%d icon_alpha=0.8 icon_cornerRadius=25 | probe(makeKeyAndVisible=%d orderFront=%d orderFrontArg=%d setHidden=%d) show_selector=%@ close_selector=setHidden: target=%@ partial=%d%@",
         (unsigned long long)hudWin, (unsigned long long)hudWeb,
         gKRWSBInteractiveHudURL ?: @"-",
         (unsigned long long)menuWin, (unsigned long long)menuWeb,
-        (unsigned long long)menuVC, (unsigned long long)menuCloseBtn,
-        gKRWSBInteractiveMenuHiddenInitial ? 1 : 0,
+        (unsigned long long)menuCloseBtn, menuHiddenOK ? 1 : 0,
         gKRWSBInteractiveMenuLoadOK ? 1 : 0,
         gKRWSBInteractiveMenuURL ?: @"-",
-        (unsigned long long)iconWin, (unsigned long long)iconVC,
-        (unsigned long long)iconBtn,
-        gKRWSBInteractiveIconWindowShown ? 1 : 0,
-        gKRWSBIconImageLoaded ? 1 : 0,
+        (unsigned long long)iconWin, (unsigned long long)iconBtn,
+        iconShown ? 1 : 0, iconImageLoaded ? 1 : 0,
         gKRWSBInteractiveProbeMakeKeyAndVisible ? 1 : 0,
         gKRWSBInteractiveProbeOrderFront ? 1 : 0,
         gKRWSBInteractiveProbeOrderFrontArg ? 1 : 0,
@@ -3641,9 +3823,11 @@ finish:;
         gKRWSBInteractiveShowSelector.length ?
             gKRWSBInteractiveShowSelector : @"(none)",
         gKRWSBInteractiveTarget ?: @"Game",
+        partialIconMenu ? 1 : 0,
         ok ? @"" : [@" reason=" stringByAppendingString:failReason ?: @"unknown"]];
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[h5gg] menu result ok=%d detail=%@", ok ? 1 : 0, detail]);
+        @"[h5gg] menu result ok=%d partial=%d detail=%@",
+        ok ? 1 : 0, partialIconMenu ? 1 : 0, detail]);
     if (okOut) *okOut = ok;
     if (detailOut) *detailOut = detail;
 }
@@ -4548,6 +4732,11 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
         result[@"sb_c_rotation_scene_orientation"] = @(gKRWSBSceneOrientation);
         result[@"sb_c_window_bounds"] = gKRWSBWindowBoundsText ?: @"";
         result[@"sb_c_webview_frame"] = gKRWSBWebViewFrameText ?: @"";
+        NSString *interactiveDetail = result[@"op_detail"];
+        result[@"sb_menu_partial"] = @(
+            [interactiveDetail isKindOfClass:NSString.class] &&
+            [interactiveDetail rangeOfString:@"partial=1"].location != NSNotFound
+                ? YES : NO);
     }
     if (step == KRECyanideOneShotStepSpringBoardInteractiveMenu) {
         result[@"sb_menu_mode"] = @"floating-icon+hidden-menu";
@@ -4878,8 +5067,9 @@ NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardInteractiveMenu(
             KRECyanideOneShotStepSpringBoardInteractiveMenu, nil, 0,
             holdSession);
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[h5gg] === interactive menu overlay end: ok=%d init_ok=%d op_ok=%d session_held=%d stop_ok=%d used_up=%d icon=0x%llx icon_shown=%d icon_btn=0x%llx menu=0x%llx menu_hidden=%d x_btn=0x%llx webview=0x%llx show_selector=%@ detail=%@ error=%@ ===",
+        @"[h5gg] === interactive menu overlay end: ok=%d partial=%d init_ok=%d op_ok=%d session_held=%d stop_ok=%d used_up=%d icon=0x%llx icon_shown=%d icon_btn=0x%llx menu=0x%llx menu_hidden=%d x_btn=0x%llx webview=0x%llx show_selector=%@ detail=%@ error=%@ ===",
         [result[@"ok"] boolValue] ? 1 : 0,
+        [result[@"sb_menu_partial"] boolValue] ? 1 : 0,
         [result[@"init_ok"] boolValue] ? 1 : 0,
         [result[@"op_ok"] boolValue] ? 1 : 0,
         [result[@"session_held"] boolValue] ? 1 : 0,
@@ -4903,6 +5093,14 @@ NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardInteractiveMenu(
             [result[@"springboard_alive_after_stop"] boolValue] ? 1 : 0,
             [result[@"used_up"] boolValue] ? 1 : 0,
             result[@"sb_menu_show_selector"] ?: @"makeKeyAndVisible"]);
+    }
+    if (!holdSession && ![result[@"ok"] boolValue] &&
+        [result[@"sb_menu_partial"] boolValue]) {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] menu partial note: Duo session STOPPED (stop_ok=%d alive=%d used_up=%d); icon/menu windows left alive for icon tap/X verification (menu WKWebView missing; see step4/step4b logs). Remove with h5gg_overlay_stop / cleanup_old_hud after relaunch or respring.",
+            [result[@"stop_ok"] boolValue] ? 1 : 0,
+            [result[@"springboard_alive_after_stop"] boolValue] ? 1 : 0,
+            [result[@"used_up"] boolValue] ? 1 : 0]);
     }
     return result;
 }
