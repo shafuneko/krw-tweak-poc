@@ -14,6 +14,7 @@
 #import <mach/mach_time.h>
 #import <string.h>
 #import <sys/stat.h>
+#import <sys/time.h>
 #import <time.h>
 #import <unistd.h>
 
