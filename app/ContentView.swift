@@ -325,6 +325,22 @@ struct ContentView: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
                 .textSelection(.enabled)
+            Text("home: \(model.hostedHomePath)")
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
+            if !model.hostedLogTail.isEmpty {
+                ScrollView {
+                    Text(model.hostedLogTail)
+                        .font(.system(size: 9, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+                .padding(8)
+                .background(Color.black.opacity(0.35))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
             Text("⚠️ KRW 実行中（socket carrier active）にアプリを強制終了・スワイプ終了しないでください。必ず「Stop / クリーンアップ」を押して carrier を復元してから終了してください。")
                 .font(.caption2)
                 .foregroundColor(.orange)

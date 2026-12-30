@@ -20,6 +20,7 @@
 #import <string.h>
 #import <sys/mman.h>
 #import <sys/stat.h>
+#import <time.h>
 #import <unistd.h>
 
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
@@ -43,7 +44,63 @@ enum {
     KREHOMaxNSDataLength = 0x40000,
     KREHOMaxCSOpsEntitlementsSize = 0x100000,
     KREHOMaxCStringLength = 256,
+    KREHOMaxProbeReadCalls = 200000,
+    KREHOMaxProbeReadBytes = 8 * 1024 * 1024,
 };
+
+// Per-thread probe deadline and read budget. Zero deadline means "not armed"
+// (normal reads are unaffected); KREHOSetProbeDeadline() arms it for a probe.
+static __thread NSTimeInterval tKREHOProbeDeadline = 0;
+static __thread NSUInteger tKREHOProbeReadCalls = 0;
+static __thread uint64_t tKREHOProbeReadBytes = 0;
+static __thread BOOL tKREHOProbeBudgetExceeded = NO;
+static __thread BOOL tKREHOProbeTimedOut = NO;
+
+static NSTimeInterval KREHOMonotonicNow(void) {
+    struct timespec ts = {0, 0};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return [NSDate timeIntervalSinceReferenceDate];
+    }
+    return (NSTimeInterval)ts.tv_sec + (NSTimeInterval)ts.tv_nsec / 1e9;
+}
+
+static void KREHOSetProbeDeadline(NSTimeInterval seconds) {
+    tKREHOProbeDeadline = KREHOMonotonicNow() + seconds;
+    tKREHOProbeReadCalls = 0;
+    tKREHOProbeReadBytes = 0;
+    tKREHOProbeBudgetExceeded = NO;
+    tKREHOProbeTimedOut = NO;
+}
+
+static void KREHOClearProbeDeadline(void) {
+    tKREHOProbeDeadline = 0;
+}
+
+static BOOL KREHOProbeDeadlineArmed(void) {
+    return tKREHOProbeDeadline != 0;
+}
+
+static BOOL KREHOProbeExpired(void) {
+    if (tKREHOProbeDeadline != 0 &&
+        KREHOMonotonicNow() >= tKREHOProbeDeadline) {
+        tKREHOProbeTimedOut = YES;
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL KREHOProbeAborted(void) {
+    return tKREHOProbeTimedOut || tKREHOProbeBudgetExceeded ||
+        KREHOProbeExpired();
+}
+
+static BOOL KREHOProbeTimedOut(void) {
+    return tKREHOProbeTimedOut;
+}
+
+static BOOL KREHOProbeBudgetExceeded(void) {
+    return tKREHOProbeBudgetExceeded;
+}
 
 static NSString *const KREHOWindowHostingEntitlement =
     @"com.apple.springboard.accessibility-window-hosting";
@@ -67,18 +124,64 @@ static NSArray<NSString *> *KREHORelevantEntitlementKeys(void) {
     ];
 }
 
+static NSArray<NSString *> *KREHostedLogCandidatePaths(void) {
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    // Prefer the directory that already holds krw-engine.log so the owner
+    // always finds both files in the same place (important under
+    // LiveContainer where NSHomeDirectory() is nested).
+    NSString *engineLog = KRELogFilePath();
+    NSString *engineDir = engineLog.stringByDeletingLastPathComponent;
+    if (engineDir.length) {
+        [candidates addObject:
+            [engineDir stringByAppendingPathComponent:@"krw-hosted.log"]];
+    }
+    NSString *documents = [NSHomeDirectory()
+        stringByAppendingPathComponent:@"Documents"];
+    NSString *documentsPath =
+        [documents stringByAppendingPathComponent:@"krw-hosted.log"];
+    if (![candidates containsObject:documentsPath]) {
+        [candidates addObject:documentsPath];
+    }
+    NSString *homePath =
+        [NSHomeDirectory() stringByAppendingPathComponent:@"krw-hosted.log"];
+    if (![candidates containsObject:homePath]) {
+        [candidates addObject:homePath];
+    }
+    NSString *tmpPath = [NSTemporaryDirectory()
+        stringByAppendingPathComponent:@"krw-hosted.log"];
+    if (![candidates containsObject:tmpPath]) {
+        [candidates addObject:tmpPath];
+    }
+    return candidates;
+}
+
 static NSString *KREHostedLogPathInternal(void) {
     static NSString *path;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *documents = [NSHomeDirectory()
-            stringByAppendingPathComponent:@"Documents"];
-        [[NSFileManager defaultManager]
-            createDirectoryAtPath:documents
-      withIntermediateDirectories:YES
-                       attributes:nil
-                            error:nil];
-        path = [documents stringByAppendingPathComponent:@"krw-hosted.log"];
+        for (NSString *candidate in KREHostedLogCandidatePaths()) {
+            NSString *directory = candidate.stringByDeletingLastPathComponent;
+            if (directory.length) {
+                [[NSFileManager defaultManager]
+                    createDirectoryAtPath:directory
+              withIntermediateDirectories:YES
+                               attributes:nil
+                                    error:nil];
+            }
+            int fd = open(candidate.fileSystemRepresentation,
+                          O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd >= 0) {
+                fsync(fd);
+                close(fd);
+                path = candidate;
+                break;
+            }
+        }
+        if (!path) {
+            path = KREHostedLogCandidatePaths().firstObject ?:
+                [NSTemporaryDirectory()
+                    stringByAppendingPathComponent:@"krw-hosted.log"];
+        }
     });
     return path;
 }
@@ -110,37 +213,86 @@ static NSLock *KREHostedLogLock(void) {
 
 // Appends exactly one line and fsync()s it before returning. The file is
 // opened O_APPEND for every line so a crash or a killed process never leaves
-// buffered lines behind and the log is still readable via Files.app.
-static void KREHostedAppendLogLine(NSString *taggedLine) {
-    if (!taggedLine.length) return;
+// buffered lines behind. Returns NO with errno/path on any failure instead of
+// silently dropping the line.
+static BOOL KREHostedAppendLogLineInternal(NSString *taggedLine,
+                                           int *outErrno,
+                                           NSString **outPath) {
+    if (outErrno) *outErrno = 0;
+    if (outPath) *outPath = nil;
+    if (!taggedLine.length) return YES;
     NSLock *lock = KREHostedLogLock();
     [lock lock];
+    BOOL ok = NO;
+    int savedErrno = 0;
+    NSString *path = KREHostedLogPathInternal();
     @try {
         NSString *stamp =
             [KREHostedLogFormatter() stringFromDate:[NSDate date]];
         NSString *text =
             [NSString stringWithFormat:@"[%@] %@\n", stamp, taggedLine];
         NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
-        if (!data.length) return;
-        int fd = open(KREHostedLogPathInternal().fileSystemRepresentation,
-                      O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if (fd < 0) return;
-        const uint8_t *bytes = data.bytes;
-        size_t remaining = data.length;
-        while (remaining > 0) {
-            ssize_t written = write(fd, bytes, remaining);
-            if (written < 0) {
-                if (errno == EINTR) continue;
-                break;
+        if (!data.length) {
+            savedErrno = EINVAL;
+        } else {
+            int fd = open(path.fileSystemRepresentation,
+                          O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd < 0) {
+                savedErrno = errno;
+            } else {
+                const uint8_t *bytes = data.bytes;
+                size_t remaining = data.length;
+                BOOL writeOK = YES;
+                while (remaining > 0) {
+                    ssize_t written = write(fd, bytes, remaining);
+                    if (written < 0) {
+                        if (errno == EINTR) continue;
+                        savedErrno = errno;
+                        writeOK = NO;
+                        break;
+                    }
+                    if (written == 0) {
+                        savedErrno = EIO;
+                        writeOK = NO;
+                        break;
+                    }
+                    bytes += (size_t)written;
+                    remaining -= (size_t)written;
+                }
+                if (writeOK && fsync(fd) != 0) {
+                    savedErrno = errno;
+                    writeOK = NO;
+                }
+                if (close(fd) != 0 && writeOK) {
+                    savedErrno = errno;
+                    writeOK = NO;
+                }
+                ok = writeOK;
             }
-            bytes += (size_t)written;
-            remaining -= (size_t)written;
         }
-        fsync(fd);
-        close(fd);
     } @finally {
         [lock unlock];
     }
+    if (outErrno) *outErrno = savedErrno;
+    if (outPath) *outPath = path;
+    return ok;
+}
+
+static BOOL KREHostedAppendLogLine(NSString *taggedLine) {
+    int err = 0;
+    NSString *path = nil;
+    BOOL ok = KREHostedAppendLogLineInternal(taggedLine, &err, &path);
+    if (!ok) {
+        KRELogFormat(@"[hosted][logfail] path=%@ errno=%d (%s) home=%@",
+            path ?: @"?", err, strerror(err), NSHomeDirectory());
+    }
+    return ok;
+}
+
+static void KREHostedAppendLogLineQuiet(NSString *taggedLine) {
+    int err = 0;
+    NSString *path = nil;
+    KREHostedAppendLogLineInternal(taggedLine, &err, &path);
 }
 
 static NSString *KREHostedOneLine(NSString *text) {
@@ -162,6 +314,8 @@ static void KREHostedEmit(KRELogBlock log, NSString *format, ...) {
     if (!line.length) return;
     NSString *tagged = [@"[hosted] " stringByAppendingString:line];
     KREHostedAppendLogLine(tagged);
+    // Always mirror to krw-engine.log / in-app screen log, even when the
+    // dedicated hosted log file could not be written.
     KRELogFormat(@"[hosted] %@", line);
     if (log) log(tagged);
 }
@@ -224,6 +378,17 @@ static BOOL KREHORead(uint64_t address, void *buffer, size_t size) {
         !KREHOIsKernelAddress(end)) {
         return NO;
     }
+    if (KREHOProbeDeadlineArmed()) {
+        if (KREHOProbeExpired()) return NO;
+        if (tKREHOProbeReadCalls >= (NSUInteger)KREHOMaxProbeReadCalls ||
+            (uint64_t)size >
+                (uint64_t)KREHOMaxProbeReadBytes - tKREHOProbeReadBytes) {
+            tKREHOProbeBudgetExceeded = YES;
+            return NO;
+        }
+        tKREHOProbeReadCalls++;
+        tKREHOProbeReadBytes += (uint64_t)size;
+    }
     return krw_kreadbuf(address, buffer, size) == KRWStatusOK;
 }
 
@@ -284,6 +449,7 @@ static BOOL KREHODataContainsKey(NSData *data, NSString *key) {
 
 static NSString *KREHOCSOPSEntitlementsXML(pid_t pid, int *outRC,
                                            int *outErrno) {
+    if (KREHOProbeDeadlineArmed() && KREHOProbeExpired()) return nil;
     size_t capacity = 1 << 16;
     uint8_t *buffer = calloc(1, capacity);
     if (!buffer) return nil;
@@ -360,6 +526,13 @@ static BOOL KREHOResolveVnodeToCSBlob(KREHOPointer vnode, KREHOChain *chain,
         return NO;
     }
     for (uint32_t off = 0x8; off + 8 <= sizeof(vnodeBytes); off += 8) {
+        if (KREHOProbeAborted()) {
+            if (stepLog) {
+                KREHostedEmit(stepLog,
+                    @"step 3/7: aborted at vnode scan (deadline/budget)");
+            }
+            return NO;
+        }
         uint64_t raw = 0;
         memcpy(&raw, vnodeBytes + off, sizeof(raw));
         KREHOPointer ubc;
@@ -423,6 +596,14 @@ static BOOL KREHOResolveProcChain(KREHOPointer proc, KREHOChain *chain,
         }
         return YES;
     }
+    if (KREHOProbeAborted()) {
+        if (stepLog) {
+            KREHostedEmit(stepLog,
+                @"step 2/7: aborted before p_textvp fallback (deadline/budget)");
+        }
+        if (error) *error = @"probe deadline/budget exceeded";
+        return NO;
+    }
     // Fallback: scan proc fields around the expected p_textvp offset.
     uint8_t procBytes[0x120];
     const uint32_t scanStart = KREHOProcTextVpOffset - 0x40;
@@ -433,6 +614,14 @@ static BOOL KREHOResolveProcChain(KREHOPointer proc, KREHOChain *chain,
     }
     if (KREHORead(proc.access + scanStart, procBytes, sizeof(procBytes))) {
         for (uint32_t off = 0; off + 8 <= sizeof(procBytes); off += 8) {
+            if (KREHOProbeAborted()) {
+                if (stepLog) {
+                    KREHostedEmit(stepLog,
+                        @"step 2/7: aborted in p_textvp fallback scan (deadline/budget)");
+                }
+                if (error) *error = @"probe deadline/budget exceeded";
+                return NO;
+            }
             KREHOPointer candidate;
             if (!KREHODecodePointer(*(uint64_t *)(procBytes + off),
                                     &candidate)) continue;
@@ -532,6 +721,14 @@ static BOOL KREHOInspectCSBlob(KREHOChain *chain, KREHOCSBlobInfo *info,
             @"step 6/7: read cs_blob @0x%016llx (0x%x bytes)",
             chain->csBlob.access, KREHOCSBlobReadSize);
     }
+    if (KREHOProbeAborted()) {
+        if (error) *error = @"probe deadline/budget exceeded";
+        if (stepLog) {
+            KREHostedEmit(stepLog,
+                @"step 6/7: aborted before cs_blob read (deadline/budget)");
+        }
+        return NO;
+    }
     uint8_t blobBytes[KREHOCSBlobReadSize];
     if (!KREHORead(chain->csBlob.access, blobBytes, sizeof(blobBytes))) {
         if (error) *error = @"cs_blob read failed";
@@ -543,6 +740,10 @@ static BOOL KREHOInspectCSBlob(KREHOChain *chain, KREHOCSBlobInfo *info,
 
     // 1. Find the code-signature superblob pointer (csb_mem_kaddr).
     for (uint32_t off = 0x18; off + 8 <= sizeof(blobBytes); off += 8) {
+        if (KREHOProbeAborted()) {
+            if (error) *error = @"probe deadline/budget exceeded";
+            return NO;
+        }
         uint64_t raw = 0;
         memcpy(&raw, blobBytes + off, sizeof(raw));
         KREHOPointer candidate;
@@ -584,6 +785,10 @@ static BOOL KREHOInspectCSBlob(KREHOChain *chain, KREHOCSBlobInfo *info,
 
     // 2. Find embedded blob pointers + OSEntitlements object candidate.
     for (uint32_t off = 0x18; off + 8 <= sizeof(blobBytes); off += 8) {
+        if (KREHOProbeAborted()) {
+            if (error) *error = @"probe deadline/budget exceeded";
+            return NO;
+        }
         uint64_t raw = 0;
         memcpy(&raw, blobBytes + off, sizeof(raw));
         if (!raw) continue;
@@ -634,6 +839,10 @@ static BOOL KREHOInspectCSBlob(KREHOChain *chain, KREHOCSBlobInfo *info,
     // 3. Read and parse the superblob. Every offset/length pair is checked
     // with overflow-safe arithmetic before any byte is read or any NSRange or
     // NSData is created; count is capped to the index area.
+    if (KREHOProbeAborted()) {
+        if (error) *error = @"probe deadline/budget exceeded";
+        return NO;
+    }
     NSData *superblob = KREHOReadData(info->memKaddr.access,
                                       info->superblobLength);
     if (!superblob) {
@@ -670,6 +879,14 @@ static BOOL KREHOInspectCSBlob(KREHOChain *chain, KREHOCSBlobInfo *info,
             (unsigned long)superblob.length, count);
     }
     for (uint32_t i = 0; i < count; ++i) {
+        if ((i & 0xFFU) == 0 && KREHOProbeAborted()) {
+            if (error) *error = @"probe deadline/budget exceeded";
+            if (stepLog) {
+                KREHostedEmit(stepLog,
+                    @"step 6/7: aborted in superblob parse (deadline/budget)");
+            }
+            return NO;
+        }
         uint64_t indexOffset = 12ULL + (uint64_t)i * 8ULL;
         if (!KREHORangeFits(indexOffset, 8, superblob.length)) break;
         uint32_t type = KREHOBe32(sb + indexOffset);
@@ -715,6 +932,10 @@ static BOOL KREHOInspectCSBlob(KREHOChain *chain, KREHOCSBlobInfo *info,
 static NSDictionary<NSString *, id> *KREHOInspectReadOnly(
     KREHOPointer R, KRELogBlock log, BOOL logDetails) {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    if (KREHOProbeAborted()) {
+        result[@"error"] = @"probe deadline/budget exceeded";
+        return result;
+    }
     uint8_t rBytes[KREHOReadOnlySize];
     if (!KREHORead(R.access, rBytes, sizeof(rBytes))) {
         result[@"error"] = @"OSEintitlementsReadOnly read failed";
@@ -859,6 +1080,7 @@ static NSDictionary<NSString *, id> *KREHOInspectReadOnly(
     NSMutableDictionary<NSString *, NSNumber *> *keyPresence =
         [NSMutableDictionary dictionary];
     for (NSString *key in KREHORelevantEntitlementKeys()) {
+        if (KREHOProbeAborted()) break;
         BOOL present = NO;
         for (NSData *blob in entitlementBlobs) {
             if (KREHODataContainsKey(blob, key)) {
@@ -920,6 +1142,10 @@ static NSDictionary<NSString *, id> *KREHOProbePIDInner(
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     result[@"name"] = processName ?: @"?";
     result[@"pid"] = @(pid);
+    if (KREHOProbeAborted()) {
+        result[@"error"] = @"probe deadline/budget exceeded";
+        return result;
+    }
     if (pid <= 0 || pid > 99999) {
         result[@"error"] = @"invalid pid";
         return result;
@@ -956,6 +1182,10 @@ static NSDictionary<NSString *, id> *KREHOProbePIDInner(
 
     KREHOChain chain;
     NSString *chainError = nil;
+    if (KREHOProbeAborted()) {
+        result[@"error"] = @"probe deadline/budget exceeded";
+        return result;
+    }
     if (!KREHOResolveProcChain(proc, &chain, &chainError,
                                logDetails ? log : NULL)) {
         result[@"error"] = chainError ?: @"chain resolution failed";
@@ -987,6 +1217,10 @@ static NSDictionary<NSString *, id> *KREHOProbePIDInner(
     KREHOCSBlobInfo info;
     NSData *superblob = nil, *xml = nil, *der = nil;
     NSString *inspectError = nil;
+    if (KREHOProbeAborted()) {
+        result[@"error"] = @"probe deadline/budget exceeded";
+        return result;
+    }
     if (logDetails) {
         KREHostedEmit(log, @"[%@ pid=%d] step 6/7: inspect cs_blob",
                       processName ?: @"?", pid);
@@ -1079,6 +1313,10 @@ static NSDictionary<NSString *, id> *KREHOProbePIDInner(
             processName ?: @"?", info.entitlements.R.access,
             KREHOReadOnlySize);
     }
+    if (KREHOProbeAborted()) {
+        result[@"error"] = @"probe deadline/budget exceeded";
+        return result;
+    }
     NSDictionary *rInfo = KREHOInspectReadOnly(info.entitlements.R, log,
                                                logDetails);
     result[@"readonly"] = rInfo;
@@ -1144,19 +1382,29 @@ static NSDictionary<NSString *, id> *KREHOProbeSelf(KRELogBlock log,
 NSDictionary<NSString *, id> *KREEntitlementProbe(KRELogBlock log,
                                                   NSString **error) {
     if (error) *error = nil;
-    if (!krw_is_ready()) {
-        NSString *message = @"KRW is not initialized; run the exploit first";
-        if (error) *error = message;
-        KREHostedEmit(log, @"probe refused: %@", message);
-        return nil;
-    }
+    // The first line is always written (fsynced + mirrored to krw-engine.log)
+    // BEFORE any readiness/layout check so a crash or refusal still leaves
+    // evidence in both log files and on screen.
     KREHostedEmit(log,
-        @"=== Entitlement probe (self only, read-only) begin pid=%d log=%@ ===",
-        getpid(), KREHostedLogPath());
+        @"=== Entitlement probe (self only, read-only) begin pid=%d krw_ready=%d home=%@ log=%@ ===",
+        getpid(), krw_is_ready() ? 1 : 0, NSHomeDirectory(),
+        KREHostedLogPath());
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     result[@"scope"] = @"self_only";
     result[@"log_path"] = KREHostedLogPath();
+    result[@"home_path"] = NSHomeDirectory();
+    if (!krw_is_ready()) {
+        NSString *message = @"KRW is not initialized; run the exploit first";
+        if (error) *error = message;
+        result[@"error"] = message;
+        KREHostedEmit(log, @"probe refused: %@", message);
+        KREHostedEmit(log,
+            @"=== Entitlement probe (self only) end (refused) ===");
+        return result;
+    }
 
+    const NSTimeInterval probeStart = KREHOMonotonicNow();
+    KREHOSetProbeDeadline(5.0);
     @try {
         KREHostedEmit(log,
             @"step 1/7: csops self (cs_flags + CS_OPS_ENTITLEMENTS_BLOB, initial=64KiB max=%u)",
@@ -1181,57 +1429,88 @@ NSDictionary<NSString *, id> *KREEntitlementProbe(KRELogBlock log,
         result[@"csops_entitlements_errno"] = @(csopsErrno);
         result[@"csops_xml"] = selfXML ?: @"";
 
-        KREHostedEmit(log,
-            @"step 2/7: resolve self proc -> p_textvp -> vnode -> ubc_info -> cs_blob -> OSEntitlements H/R (no process snapshot, no donor scan)");
-        NSString *probeError = nil;
-        KREHOCSBlobInfo selfBlob;
-        KREHOChain selfChain;
-        memset(&selfBlob, 0, sizeof(selfBlob));
-        memset(&selfChain, 0, sizeof(selfChain));
-        NSDictionary *selfProbe = KREHOProbeSelf(log, YES, &selfBlob,
-                                                  &selfChain, &probeError);
-        result[@"self_probe"] = selfProbe ?: @{};
-        if (!selfProbe) {
-            NSString *message = probeError ?: @"self probe failed";
+        if (KREHOProbeAborted()) {
+            NSString *message = KREHOProbeTimedOut() ?
+                @"probe deadline exceeded (5s) before self chain" :
+                @"probe read budget exceeded before self chain";
             if (error) *error = message;
             result[@"error"] = message;
-            KREHostedEmit(log, @"self probe failed: %@", message);
-        } else if (![selfProbe[@"has_osentitlements"] boolValue]) {
-            NSString *message = selfProbe[@"error"] ?:
-                @"self OSEntitlements object not found";
-            if (error) *error = message;
-            result[@"error"] = message;
-            KREHostedEmit(log, @"self probe incomplete: %@", message);
+            KREHostedEmit(log, @"probe aborted after step 1/7: %@",
+                          message);
         } else {
-            result[@"self_H"] = selfProbe[@"H"] ?: @"";
-            result[@"self_R"] = selfProbe[@"R"] ?: @"";
-            result[@"self_has_hosting_key"] =
-                selfProbe[@"has_hosting_key"] ?: @NO;
             KREHostedEmit(log,
-                @"step 6/7 done: self cs_blob=%@ H=%@ R=%@ has_hosting_key=%d",
-                selfProbe[@"cs_blob"] ?: @"-",
-                selfProbe[@"H"] ?: @"-", selfProbe[@"R"] ?: @"-",
-                [selfProbe[@"has_hosting_key"] boolValue] ? 1 : 0);
+                @"step 2/7: resolve self proc -> p_textvp -> vnode -> ubc_info -> cs_blob -> OSEntitlements H/R (no process snapshot, no donor scan)");
+            NSString *probeError = nil;
+            KREHOCSBlobInfo selfBlob;
+            KREHOChain selfChain;
+            memset(&selfBlob, 0, sizeof(selfBlob));
+            memset(&selfChain, 0, sizeof(selfChain));
+            NSDictionary *selfProbe = KREHOProbeSelf(log, YES, &selfBlob,
+                                                      &selfChain, &probeError);
+            result[@"self_probe"] = selfProbe ?: @{};
+            if (KREHOProbeAborted()) {
+                NSString *message = KREHOProbeTimedOut() ?
+                    @"probe deadline exceeded (5s) during self chain" :
+                    @"probe read budget exceeded during self chain";
+                if (error) *error = message;
+                result[@"error"] = message;
+                KREHostedEmit(log,
+                    @"probe aborted during self chain: %@ (calls=%lu bytes=%llu)",
+                    message, (unsigned long)tKREHOProbeReadCalls,
+                    (unsigned long long)tKREHOProbeReadBytes);
+            } else if (!selfProbe) {
+                NSString *message = probeError ?: @"self probe failed";
+                if (error) *error = message;
+                result[@"error"] = message;
+                KREHostedEmit(log, @"self probe failed: %@", message);
+            } else if (![selfProbe[@"has_osentitlements"] boolValue]) {
+                NSString *message = selfProbe[@"error"] ?:
+                    @"self OSEntitlements object not found";
+                if (error) *error = message;
+                result[@"error"] = message;
+                KREHostedEmit(log, @"self probe incomplete: %@", message);
+            } else {
+                result[@"self_H"] = selfProbe[@"H"] ?: @"";
+                result[@"self_R"] = selfProbe[@"R"] ?: @"";
+                result[@"self_has_hosting_key"] =
+                    selfProbe[@"has_hosting_key"] ?: @NO;
+                KREHostedEmit(log,
+                    @"step 6/7 done: self cs_blob=%@ H=%@ R=%@ has_hosting_key=%d",
+                    selfProbe[@"cs_blob"] ?: @"-",
+                    selfProbe[@"H"] ?: @"-", selfProbe[@"R"] ?: @"-",
+                    [selfProbe[@"has_hosting_key"] boolValue] ? 1 : 0);
+            }
         }
 
-        KREHostedEmit(log,
-            @"step 7/7: csops self CS_OPS_ENTITLEMENTS_BLOB after self probe");
-        int finalRC = 0, finalErrno = 0;
-        NSString *finalXML = KREHOCSOPSEntitlementsXML(getpid(), &finalRC,
-                                                      &finalErrno);
-        BOOL finalKey =
-            [finalXML containsString:KREHOWindowHostingEntitlement];
-        result[@"csops_xml_after"] = finalXML ?: @"";
-        result[@"csops_after_rc"] = @(finalRC);
-        result[@"csops_after_errno"] = @(finalErrno);
-        KREHostedEmit(log,
-            @"step 7/7 done: csops after rc=%d errno=%d xml_len=%lu hostingKey=%d",
-            finalRC, finalErrno, (unsigned long)finalXML.length,
-            finalKey ? 1 : 0);
-        if (finalXML.length) {
-            KREHostedEmit(log, @"csops self XML after: %@",
-                          KREHostedOneLine([finalXML substringToIndex:
-                              MIN((NSUInteger)800, finalXML.length)]));
+        if (KREHOProbeAborted()) {
+            if (!result[@"error"]) {
+                NSString *message = KREHOProbeTimedOut() ?
+                    @"probe deadline exceeded (5s) before final csops" :
+                    @"probe read budget exceeded before final csops";
+                if (error) *error = message;
+                result[@"error"] = message;
+                KREHostedEmit(log, @"probe aborted: %@", message);
+            }
+        } else {
+            KREHostedEmit(log,
+                @"step 7/7: csops self CS_OPS_ENTITLEMENTS_BLOB after self probe");
+            int finalRC = 0, finalErrno = 0;
+            NSString *finalXML = KREHOCSOPSEntitlementsXML(getpid(), &finalRC,
+                                                          &finalErrno);
+            BOOL finalKey =
+                [finalXML containsString:KREHOWindowHostingEntitlement];
+            result[@"csops_xml_after"] = finalXML ?: @"";
+            result[@"csops_after_rc"] = @(finalRC);
+            result[@"csops_after_errno"] = @(finalErrno);
+            KREHostedEmit(log,
+                @"step 7/7 done: csops after rc=%d errno=%d xml_len=%lu hostingKey=%d",
+                finalRC, finalErrno, (unsigned long)finalXML.length,
+                finalKey ? 1 : 0);
+            if (finalXML.length) {
+                KREHostedEmit(log, @"csops self XML after: %@",
+                              KREHostedOneLine([finalXML substringToIndex:
+                                  MIN((NSUInteger)800, finalXML.length)]));
+            }
         }
     } @catch (NSException *exception) {
         NSString *message = [NSString stringWithFormat:
@@ -1241,90 +1520,127 @@ NSDictionary<NSString *, id> *KREEntitlementProbe(KRELogBlock log,
         result[@"error"] = message;
         result[@"exception"] = message;
         KREHostedEmit(log, @"probe FAILED (exception caught): %@", message);
+    } @finally {
+        result[@"timed_out"] = @(KREHOProbeTimedOut());
+        result[@"budget_exceeded"] = @(KREHOProbeBudgetExceeded());
+        result[@"read_calls"] = @(tKREHOProbeReadCalls);
+        result[@"read_bytes"] = @(tKREHOProbeReadBytes);
+        KREHOClearProbeDeadline();
     }
-    KREHostedEmit(log, @"=== Entitlement probe (self only) end ===");
+    KREHostedEmit(log,
+        @"=== Entitlement probe (self only) end elapsed_ms=%.0f error=%@ ===",
+        (KREHOMonotonicNow() - probeStart) * 1000.0,
+        result[@"error"] ?: @"");
     return result;
 }
 
 NSDictionary<NSString *, id> *KREEntitlementProbeDonors(KRELogBlock log,
                                                         NSString **error) {
     if (error) *error = nil;
-    if (!krw_is_ready()) {
-        NSString *message = @"KRW is not initialized; run the exploit first";
-        if (error) *error = message;
-        KREHostedEmit(log, @"donor probe refused: %@", message);
-        return nil;
-    }
-    KREHostedEmit(log, @"=== Donor probe (read-only) begin pid=%d log=%@ ===",
-                  getpid(), KREHostedLogPath());
+    KREHostedEmit(log,
+        @"=== Donor probe (read-only) begin pid=%d krw_ready=%d home=%@ log=%@ ===",
+        getpid(), krw_is_ready() ? 1 : 0, NSHomeDirectory(),
+        KREHostedLogPath());
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     result[@"scope"] = @"donors";
     result[@"log_path"] = KREHostedLogPath();
+    result[@"home_path"] = NSHomeDirectory();
     NSMutableArray<NSDictionary *> *donorProbes = [NSMutableArray array];
+    if (!krw_is_ready()) {
+        NSString *message = @"KRW is not initialized; run the exploit first";
+        if (error) *error = message;
+        result[@"error"] = message;
+        KREHostedEmit(log, @"donor probe refused: %@", message);
+        KREHostedEmit(log, @"=== Donor probe end (refused) ===");
+        return result;
+    }
 
+    const NSTimeInterval probeStart = KREHOMonotonicNow();
+    KREHOSetProbeDeadline(10.0);
     @try {
-        NSString *listError = nil;
-        KREHostedEmit(log, @"donor probe: snapshot processes begin");
-        NSArray<NSDictionary<NSString *, id> *> *processes =
-            KRESnapshotProcesses(&listError);
-        if (!processes) {
-            NSString *message = listError ?: @"process list failed";
-            if (error) *error = message;
-            result[@"error"] = message;
-            KREHostedEmit(log, @"donor probe: process list failed: %@",
-                          message);
+        if (KREHOProbeAborted()) {
+            result[@"error"] = @"probe deadline/budget exceeded";
+            KREHostedEmit(log, @"donor probe aborted before snapshot");
         } else {
-            KREHostedEmit(log, @"donor probe: process list ok count=%lu",
-                          (unsigned long)processes.count);
-            NSMutableDictionary<NSString *, NSNumber *> *pidByName =
-                [NSMutableDictionary dictionary];
-            for (NSDictionary *process in processes) {
-                NSString *name = process[@"name"];
-                NSNumber *pid = process[@"pid"];
-                if (name.length && pid) pidByName[name] = pid;
-            }
-            NSArray<NSString *> *names = @[
-                @"assistivetouchd", @"AccessibilityUIServer", @"axassetsd",
-                @"SpringBoard", @"backboardd", @"Preferences",
-            ];
-            for (NSString *name in names) {
-                @try {
-                    NSNumber *pidNumber = pidByName[name];
-                    if (!pidNumber) {
-                        [donorProbes addObject:@{@"name": name,
-                            @"running": @NO}];
-                        KREHostedEmit(log, @"donor probe %@: not running",
-                                      name);
-                        continue;
+            NSString *listError = nil;
+            KREHostedEmit(log, @"donor probe: snapshot processes begin");
+            NSArray<NSDictionary<NSString *, id> *> *processes =
+                KRESnapshotProcesses(&listError);
+            if (!processes) {
+                NSString *message = listError ?: @"process list failed";
+                if (error) *error = message;
+                result[@"error"] = message;
+                KREHostedEmit(log, @"donor probe: process list failed: %@",
+                              message);
+            } else if (KREHOProbeAborted()) {
+                result[@"error"] = @"probe deadline/budget exceeded";
+                KREHostedEmit(log,
+                    @"donor probe aborted after process snapshot (timeout/budget)");
+            } else {
+                KREHostedEmit(log, @"donor probe: process list ok count=%lu",
+                              (unsigned long)processes.count);
+                NSMutableDictionary<NSString *, NSNumber *> *pidByName =
+                    [NSMutableDictionary dictionary];
+                for (NSDictionary *process in processes) {
+                    NSString *name = process[@"name"];
+                    NSNumber *pid = process[@"pid"];
+                    if (name.length && pid) pidByName[name] = pid;
+                }
+                NSArray<NSString *> *names = @[
+                    @"assistivetouchd", @"AccessibilityUIServer", @"axassetsd",
+                    @"SpringBoard", @"backboardd", @"Preferences",
+                ];
+                for (NSString *name in names) {
+                    if (KREHOProbeAborted()) {
+                        result[@"error"] = KREHOProbeTimedOut() ?
+                            @"probe deadline exceeded (10s) during donor scan" :
+                            @"probe read budget exceeded during donor scan";
+                        KREHostedEmit(log,
+                            @"donor probe aborted before %@ (timeout/budget)",
+                            name);
+                        break;
                     }
-                    NSDictionary *probe = KREHOProbePID(name,
-                        pidNumber.intValue, 0, 0, log, NO, NULL, NULL);
-                    int rc = 0, err = 0;
-                    NSString *xml = KREHOCSOPSEntitlementsXML(
-                        pidNumber.intValue, &rc, &err);
-                    NSMutableDictionary *entry = [probe mutableCopy] ?:
-                        [NSMutableDictionary dictionary];
-                    entry[@"running"] = @YES;
-                    entry[@"csops_rc"] = @(rc);
-                    entry[@"csops_errno"] = @(err);
-                    entry[@"csops_has_hosting_key"] =
-                        @([xml containsString:KREHOWindowHostingEntitlement]);
-                    [donorProbes addObject:entry];
-                    KREHostedEmit(log,
-                        @"donor probe %@ pid=%d: hasH=%d hasKey=%d csopsKey=%d csops_rc=%d errno=%d H=%@ R=%@ %@",
-                        name, pidNumber.intValue,
-                        [probe[@"has_osentitlements"] boolValue],
-                        [probe[@"has_hosting_key"] boolValue],
-                        [entry[@"csops_has_hosting_key"] boolValue], rc, err,
-                        probe[@"H"] ?: @"-", probe[@"R"] ?: @"-",
-                        KREHOKeySummary(probe));
-                } @catch (NSException *exception) {
-                    NSString *message = [NSString stringWithFormat:
-                        @"donor %@ exception %@: %@", name, exception.name,
-                        exception.reason ?: @"(no reason)"];
-                    [donorProbes addObject:@{@"name": name,
-                        @"running": @YES, @"error": message}];
-                    KREHostedEmit(log, @"donor probe %@: %@", name, message);
+                    @try {
+                        NSNumber *pidNumber = pidByName[name];
+                        if (!pidNumber) {
+                            [donorProbes addObject:@{@"name": name,
+                                @"running": @NO}];
+                            KREHostedEmit(log,
+                                @"donor probe %@: not running", name);
+                            continue;
+                        }
+                        NSDictionary *probe = KREHOProbePID(name,
+                            pidNumber.intValue, 0, 0, log, NO, NULL, NULL);
+                        int rc = 0, err = 0;
+                        NSString *xml = KREHOCSOPSEntitlementsXML(
+                            pidNumber.intValue, &rc, &err);
+                        NSMutableDictionary *entry = [probe mutableCopy] ?:
+                            [NSMutableDictionary dictionary];
+                        entry[@"running"] = @YES;
+                        entry[@"csops_rc"] = @(rc);
+                        entry[@"csops_errno"] = @(err);
+                        entry[@"csops_has_hosting_key"] =
+                            @([xml containsString:
+                                KREHOWindowHostingEntitlement]);
+                        [donorProbes addObject:entry];
+                        KREHostedEmit(log,
+                            @"donor probe %@ pid=%d: hasH=%d hasKey=%d csopsKey=%d csops_rc=%d errno=%d H=%@ R=%@ %@",
+                            name, pidNumber.intValue,
+                            [probe[@"has_osentitlements"] boolValue],
+                            [probe[@"has_hosting_key"] boolValue],
+                            [entry[@"csops_has_hosting_key"] boolValue], rc,
+                            err, probe[@"H"] ?: @"-", probe[@"R"] ?: @"-",
+                            KREHOKeySummary(probe));
+                    } @catch (NSException *exception) {
+                        NSString *message = [NSString stringWithFormat:
+                            @"donor %@ exception %@: %@", name,
+                            exception.name,
+                            exception.reason ?: @"(no reason)"];
+                        [donorProbes addObject:@{@"name": name,
+                            @"running": @YES, @"error": message}];
+                        KREHostedEmit(log, @"donor probe %@: %@", name,
+                                      message);
+                    }
                 }
             }
         }
@@ -1336,9 +1652,18 @@ NSDictionary<NSString *, id> *KREEntitlementProbeDonors(KRELogBlock log,
         result[@"error"] = message;
         KREHostedEmit(log, @"donor probe FAILED (exception caught): %@",
                       message);
+    } @finally {
+        result[@"timed_out"] = @(KREHOProbeTimedOut());
+        result[@"budget_exceeded"] = @(KREHOProbeBudgetExceeded());
+        result[@"read_calls"] = @(tKREHOProbeReadCalls);
+        result[@"read_bytes"] = @(tKREHOProbeReadBytes);
+        KREHOClearProbeDeadline();
     }
     result[@"donor_probes"] = donorProbes;
-    KREHostedEmit(log, @"=== Donor probe end ===");
+    KREHostedEmit(log,
+        @"=== Donor probe end elapsed_ms=%.0f error=%@ ===",
+        (KREHOMonotonicNow() - probeStart) * 1000.0,
+        result[@"error"] ?: @"");
     return result;
 }
 
@@ -2244,15 +2569,15 @@ void KREHostedEmergencyTeardown(NSString *reason) {
     NSString *text = reason.length ? reason : @"(no reason)";
     // Use the fsync log directly so this path never takes the shared
     // KRELogWrite lock while an exception is unwinding.
-    KREHostedAppendLogLine([NSString stringWithFormat:
+    KREHostedAppendLogLineQuiet([NSString stringWithFormat:
         @"[hosted] !!! emergency teardown: %@", text]);
     if (!krw_is_ready()) {
-        KREHostedAppendLogLine(
+        KREHostedAppendLogLineQuiet(
             @"[hosted] emergency teardown: KRW not ready; carrier socket not active");
         return;
     }
     int status = krw_deinit();
-    KREHostedAppendLogLine([NSString stringWithFormat:
+    KREHostedAppendLogLineQuiet([NSString stringWithFormat:
         @"[hosted] emergency teardown: krw_deinit status=%d error=%@",
         status, krw_last_error() ?: @""]);
 }

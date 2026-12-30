@@ -29,7 +29,7 @@ for pushes to `hosted-overlay` and publishes:
 - Release tag **`hosted-overlay-latest`**: `KRWTweakPOC.ipa`, `KRWTweakPOC.ipa.sha256`,
   dylib variants + `tweak-dylibs.sha256`; also uploaded as the `KRWTweakPOC-ipa` artifact
   (30 days) on every run.
-- Unsigned IPA, bundle id `com.shafuneko.krwtweakpoc`, version `1.2 (4)`.
+- Unsigned IPA, bundle id `com.shafuneko.krwtweakpoc`, version `1.3 (5)`.
 
 Local build (macOS + Xcode) is the same as CI:
 
@@ -52,7 +52,10 @@ you can also type a donor name such as `assistivetouchd` / `AccessibilityUIServe
 2. **Run Exploit** → wait for READY. (No RemoteCall / Inject Tweak button is used in this build;
    the legacy section is collapsed and the floating H5GG overlay is forced OFF.)
 3. **1. Entitlement Probe (self)** — read-only and **self-only** (no process snapshot, no
-   donor scan). Each step is fsynced to `Documents/krw-hosted.log` in order:
+   donor scan). The very first line (`begin pid=... krw_ready=... home=... log=...`) is
+   written/fsynced **before** the readiness check (and mirrored to `krw-engine.log`), then
+   each step is fsynced to `krw-hosted.log` in order (whole probe has a 5 s deadline and a
+   read-call/byte budget; on expiry it stops and logs `timed_out`):
    - step 1: `csops` status + `CS_OPS_ENTITLEMENTS_BLOB` XML
    - step 2: `proc → p_textvp` (offset +0x538, fallback scan logged)
    - step 3: `vnode` read / scan for `ubc_info`
@@ -98,9 +101,14 @@ you can also type a donor name such as `assistivetouchd` / `AccessibilityUIServe
    before `krw_deinit`.
 
 Logs:
-- `Documents/krw-hosted.log` — every hosted line is appended and **fsynced individually**
-  (`O_APPEND` + `write` + `fsync`); contains all offsets, H/R/owner, `kwrite` old/new/readback
-  and `csops` XML before/after. Mirrored to the on-screen Log card and `Documents/krw-engine.log`.
+- `Documents/krw-hosted.log` (path resolved to the directory holding `krw-engine.log` first,
+  then `Documents`, `$HOME`, tmp; actual `home`/`log` path and the last 24 lines are shown on
+  the Ready screen) — every hosted line is appended and **fsynced individually**
+  (`O_APPEND` + `write` + `fsync`); contains all offsets, H/R/owner, `kwrite`
+  old/new/readback and `csops` XML before/after. Every line is also mirrored to
+  `Documents/krw-engine.log` and the on-screen Log card. If the hosted file cannot be
+  opened/written, `[hosted][logfail] path=... errno=... (strerror) home=...` is logged to
+  `krw-engine.log`/screen instead of failing silently.
 - `Documents/krw-engine.log` — general engine/keepalive log.
 
 MCP alternative: `POST /mcp` → `tools/call` `entitlement_probe`, `entitlement_borrow {donor}`,
@@ -130,6 +138,11 @@ MCP alternative: `POST /mcp` → `tools/call` `entitlement_probe`, `entitlement_
   quit / watchdog) while the socket carrier is active can still panic the kernel**; press
   `Stop / クリーンアップ` before killing the app. Stock iOS-side mitigation (deinit carrier
   while backgrounded) is a follow-up if needed.
+- **`krw-hosted.log` not found on 1.1/1.2**: the owner's `Documents` did not show the file
+  (while `krw-engine.log` was available). 1.3 build 5 resolves the hosted log next to
+  `krw-engine.log`, creates it at app launch, mirrors every `[hosted]` line into
+  `krw-engine.log`, reports open/write failures with errno+path, and shows the actual
+  `NSHomeDirectory()` / hosted log path / tail on screen.
 
 ## Legacy (not used on this branch)
 

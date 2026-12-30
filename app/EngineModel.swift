@@ -89,6 +89,8 @@ final class EngineModel: ObservableObject {
     @Published var hostedStateText = "Entitlements: original | Window: hidden"
     @Published var hostedSummary = ""
     @Published var hostedLogPath = ""
+    @Published var hostedHomePath = ""
+    @Published var hostedLogTail = ""
 
     // Scripts (Documents/scripts, served to the overlay WebView over HTTP)
     @Published var scripts: [KRWScriptRow] = []
@@ -159,6 +161,7 @@ final class EngineModel: ObservableObject {
         hostedDonorName =
             defaults.string(forKey: "KRWHostedDonorName") ?? ""
         hostedLogPath = KREHostedLogPath()
+        hostedHomePath = NSHomeDirectory()
         injectLogPath = KREInjectLogPath()
         startupScript = defaults.string(forKey: "KRWStartupScript") ?? ""
         if defaults.object(forKey: "KRWLogSaveEnabled") != nil {
@@ -206,7 +209,12 @@ final class EngineModel: ObservableObject {
     // MARK: - Status refresh
 
     func refreshLogs() {
-        logLines = KRELogRecentLines()
+        let lines = KRELogRecentLines()
+        logLines = lines
+        let hosted = lines.filter { $0.contains("[hosted]") }
+        if !hosted.isEmpty {
+            hostedLogTail = hosted.suffix(24).joined(separator: "\n")
+        }
     }
 
     func refreshAttach() {
@@ -831,6 +839,16 @@ final class EngineModel: ObservableObject {
         parts.append("interactive=\(hostedInteractive ? "YES" : "NO")")
         hostedStateText = parts.joined(separator: " | ")
         hostedLogPath = KREHostedLogPath()
+        hostedHomePath = NSHomeDirectory()
+        if let data = FileManager.default.contents(atPath: hostedLogPath),
+           let text = String(data: data, encoding: .utf8),
+           !text.isEmpty {
+            let lines = text.split(separator: "\n",
+                                   omittingEmptySubsequences: true)
+            hostedLogTail = lines.suffix(24).joined(separator: "\n")
+        } else {
+            hostedLogTail = "(krw-hosted.log はまだありません: \(hostedLogPath))"
+        }
     }
 
     private static func prettyJSON(_ object: Any) -> String {

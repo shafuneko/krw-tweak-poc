@@ -560,7 +560,7 @@ UI（Ready 画面の「C route: Hosted Overlay (SBS)」セクション:
 - 実機手順は README の「Device test procedure (owner, C route only)」を参照。実機結果は未検証
   （上記 12.3 の項目はオーナー実機テスト待ち）。
 
-### 12.5 1.1 build 2 の Entitlement Probe panic と 1.2 build 4 の修正
+### 12.5 1.1 build 2 の Entitlement Probe panic と 1.3 build 5 の修正
 
 - 実機報告: `hosted-overlay-latest` (f47abc4 / 1.1 build 2) で Entitlement Probe 押下後に
   kernel panic。panic は `sbflush` の `sb_empty_assert`: `cc 8 mbcnt 0 mb=mbtail=lastrecord
@@ -570,7 +570,7 @@ UI（Ready 画面の「C route: Hosted Overlay (SBS)」セクション:
 - つまり **アプリ側が何らかの理由で異常終了し、その終了経路で socket carrier の teardown が
   走らなかった**ことによる二次的な panic。probe 自体は read-only だが、旧 probe は
   self + 全プロセススナップショット + donor 6 プロセスの cs_blob 解析を一度に行っていた。
-- 1.2 build 4 の修正:
+- 1.3 build 5 の修正:
   - `KREEntitlementProbe` を **self-only** に分離（`KRESnapshotProcesses` も donor probe も
     呼ばない）。donor スキャンは `KREEntitlementProbeDonors` / UI の「Probe Donors」に分離。
   - csops → proc → p_textvp → vnode → ubc_info → cs_blob → OSEntitlements H/R → R → csops
@@ -588,3 +588,29 @@ UI（Ready 画面の「C route: Hosted Overlay (SBS)」セクション:
     carrier が queue を復元できず sbflush panic の可能性が残る。通常は Stop / クリーンアップ
     で `krw_deinit()` を実行してからアプリを終了する。恒久対策は背景移行時の carrier 停止
     または carrier 方式自体の見直し（krw-engine-v2 側）。
+
+### 12.6 1.3 build 5: `krw-hosted.log` が見えない問題・probe begin 保証・時間上限
+
+- オーナー補足: 1.1/1.2 で `Documents` に `krw-hosted.log` が見当たらない（`krw-engine.log` は
+  閲覧可能）。原因候補: (a) probe が最初の行を書く前にクラッシュ/ハングして kill された、
+  (b) `KREHostedAppendLogLine` の open 失敗を silent return していた、(c) LiveContainer の
+  `NSHomeDirectory()`/Documents の仮想パスがオーナーの見る場所と異なる。
+- 1.3 build 5 の対策:
+  - `KREHostedLogPathInternal` は `KRELogFilePath()`（`krw-engine.log` のディレクトリ）を
+    最優先候補にし、次に `NSHomeDirectory()/Documents` → `$HOME` → tmp を open して
+    書ける実パスを選択。アプリ起動時（`EngineModel.init` の `KREHostedLogPath()`）に
+    ファイル作成＋fsync する。
+  - `KREHostedAppendLogLineInternal` は open/write/fsync/close の失敗を errno 付きで返し、
+    失敗時は `[hosted][logfail] path=... errno=... (strerror) home=...` を
+    `KRELogFormat`（画面＋`krw-engine.log`）へ出力。`[hosted]` 全行を従来どおり
+    `krw-engine.log` と画面 Log にミラーする。
+  - `KREEntitlementProbe` / `KREEntitlementProbeDonors` は **krw_is_ready チェックより前**に
+    begin 行（pid, krw_ready, NSHomeDirectory, hosted log path）を fsync する。
+  - Ready 画面に hosted log の実パス、`NSHomeDirectory()`、ホストログ末尾 24 行を表示。
+  - 時間上限: self probe 5 秒 / donor probe 10 秒の monotonic deadline と、
+    read-call 200,000 回 / 読出 8 MiB の thread-local 予算を導入。期限超過/予算超過時は
+    `KREHORead` が即 NO を返し、各 scan ループ（vnode / p_textvp fallback / cs_blob /
+    superblob / donor ループ）が `KREHOProbeAborted()` で中断、`timed_out` / `budget_exceeded`
+    / `read_calls` / `read_bytes` / `elapsed_ms` を結果とログに記録する。
+  - 例外は引き続き `@catch` し、`KREStopExploit` の cleanup 例外も捕捉して `krw_deinit()` を
+    必ず実行する。
