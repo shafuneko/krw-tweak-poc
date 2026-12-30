@@ -161,6 +161,7 @@ check("default ESP overlay draws on canvas and is replaceable",
 check("H5GG official icon.png is bundled with pin credit",
       (ROOT / "third_party" / "H5GG" / "icon.png").is_file() and
       (ROOT / "third_party" / "H5GG" / "icon.png").stat().st_size > 100000 and
+      (ROOT / "third_party" / "H5GG" / "icon_50.png").is_file() and
       "icon.png" in read("third_party/H5GG/UPSTREAM.md"))
 
 # --- native sources: Cyanide KRW consistency ---
@@ -255,6 +256,8 @@ check("interactive floating icon + hidden menu window implemented",
       '"setUserInteractionEnabled:", 1' in bridge and
       "KRECyanideLoadRemoteIconImage" in bridge and
       "icon.png" in bridge and
+      "icon_50" in bridge and
+      '"dataWithBytes:length:"' in bridge and
       "setBackgroundImage:forState:" in bridge and
       "icon_alpha=0.8" in bridge and "icon_cornerRadius=25" in bridge and
       "menu_hidden_initial" in bridge and
@@ -323,7 +326,7 @@ for src in ["engine_mem.m", "engine_process.m", "engine_bridge.m",
 for res in ["h5gg_shim.js", "h5gg_hud.html", "h5gg_hud.js",
             "h5gg_selftest.html", "h5gg_selftest.js", "default_scripts",
             "Index-ja.html", "h5gg-js-doc-ja.js", "jquery.min.js", "initial.js",
-            "icon.png"]:
+            "icon.png", "icon_50.png"]:
     check(f"project bundles {res}", f"{res} in Resources" in pbx)
 check("project bundles default_scripts as a folder",
       'lastKnownFileType = folder; path = "default_scripts"' in pbx)

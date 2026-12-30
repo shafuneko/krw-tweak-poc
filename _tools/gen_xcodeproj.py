@@ -147,7 +147,7 @@ h5gg_asset_names = [
     "Index-ja.html", "Index-en.html", "Index.html",
     "jquery.min.js", "initial.js",
     "h5gg-js-doc.js", "h5gg-js-doc-en.js", "h5gg-js-doc-ja.js",
-    "icon.png",
+    "icon.png", "icon_50.png",
 ]
 for name in h5gg_asset_names:
     if name.endswith(".js"):

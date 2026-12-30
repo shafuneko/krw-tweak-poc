@@ -94,13 +94,14 @@
 		B000000000000000000000BB /* h5gg-js-doc-en.js in Resources */ = {isa = PBXBuildFile; fileRef = F000000000000000000000BA /* h5gg-js-doc-en.js */; };
 		B000000000000000000000BD /* h5gg-js-doc-ja.js in Resources */ = {isa = PBXBuildFile; fileRef = F000000000000000000000BC /* h5gg-js-doc-ja.js */; };
 		B000000000000000000000BF /* icon.png in Resources */ = {isa = PBXBuildFile; fileRef = F000000000000000000000BE /* icon.png */; };
-		B000000000000000000000C7 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C0 /* UIKit.framework */; };
-		B000000000000000000000C8 /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C1 /* IOKit.framework */; };
-		B000000000000000000000C9 /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C2 /* JavaScriptCore.framework */; };
-		B000000000000000000000CA /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C3 /* WebKit.framework */; };
-		B000000000000000000000CB /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C4 /* AVFoundation.framework */; };
-		B000000000000000000000CC /* CoreImage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C5 /* CoreImage.framework */; };
-		B000000000000000000000CD /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C6 /* UniformTypeIdentifiers.framework */; };
+		B000000000000000000000C1 /* icon_50.png in Resources */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C0 /* icon_50.png */; };
+		B000000000000000000000C9 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C2 /* UIKit.framework */; };
+		B000000000000000000000CA /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C3 /* IOKit.framework */; };
+		B000000000000000000000CB /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C4 /* JavaScriptCore.framework */; };
+		B000000000000000000000CC /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C5 /* WebKit.framework */; };
+		B000000000000000000000CD /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C6 /* AVFoundation.framework */; };
+		B000000000000000000000CE /* CoreImage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C7 /* CoreImage.framework */; };
+		B000000000000000000000CF /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F000000000000000000000C8 /* UniformTypeIdentifiers.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -208,35 +209,36 @@
 		F000000000000000000000BA /* h5gg-js-doc-en.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "h5gg-js-doc-en.js"; sourceTree = "<group>"; };
 		F000000000000000000000BC /* h5gg-js-doc-ja.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "h5gg-js-doc-ja.js"; sourceTree = "<group>"; };
 		F000000000000000000000BE /* icon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "icon.png"; sourceTree = "<group>"; };
-		F000000000000000000000C0 /* System/Library/Frameworks/UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "UIKit.framework"; path = "System/Library/Frameworks/UIKit.framework"; sourceTree = "SDKROOT"; };
-		F000000000000000000000C1 /* System/Library/Frameworks/IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "IOKit.framework"; path = "System/Library/Frameworks/IOKit.framework"; sourceTree = "SDKROOT"; };
-		F000000000000000000000C2 /* System/Library/Frameworks/JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "JavaScriptCore.framework"; path = "System/Library/Frameworks/JavaScriptCore.framework"; sourceTree = "SDKROOT"; };
-		F000000000000000000000C3 /* System/Library/Frameworks/WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "WebKit.framework"; path = "System/Library/Frameworks/WebKit.framework"; sourceTree = "SDKROOT"; };
-		F000000000000000000000C4 /* System/Library/Frameworks/AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "AVFoundation.framework"; path = "System/Library/Frameworks/AVFoundation.framework"; sourceTree = "SDKROOT"; };
-		F000000000000000000000C5 /* System/Library/Frameworks/CoreImage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "CoreImage.framework"; path = "System/Library/Frameworks/CoreImage.framework"; sourceTree = "SDKROOT"; };
-		F000000000000000000000C6 /* System/Library/Frameworks/UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "UniformTypeIdentifiers.framework"; path = "System/Library/Frameworks/UniformTypeIdentifiers.framework"; sourceTree = "SDKROOT"; };
-		F000000000000000000000CE /* KRWEngine.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "KRWEngine.app"; sourceTree = "BUILT_PRODUCTS_DIR"; };
+		F000000000000000000000C0 /* icon_50.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "icon_50.png"; sourceTree = "<group>"; };
+		F000000000000000000000C2 /* System/Library/Frameworks/UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "UIKit.framework"; path = "System/Library/Frameworks/UIKit.framework"; sourceTree = "SDKROOT"; };
+		F000000000000000000000C3 /* System/Library/Frameworks/IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "IOKit.framework"; path = "System/Library/Frameworks/IOKit.framework"; sourceTree = "SDKROOT"; };
+		F000000000000000000000C4 /* System/Library/Frameworks/JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "JavaScriptCore.framework"; path = "System/Library/Frameworks/JavaScriptCore.framework"; sourceTree = "SDKROOT"; };
+		F000000000000000000000C5 /* System/Library/Frameworks/WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "WebKit.framework"; path = "System/Library/Frameworks/WebKit.framework"; sourceTree = "SDKROOT"; };
+		F000000000000000000000C6 /* System/Library/Frameworks/AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "AVFoundation.framework"; path = "System/Library/Frameworks/AVFoundation.framework"; sourceTree = "SDKROOT"; };
+		F000000000000000000000C7 /* System/Library/Frameworks/CoreImage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "CoreImage.framework"; path = "System/Library/Frameworks/CoreImage.framework"; sourceTree = "SDKROOT"; };
+		F000000000000000000000C8 /* System/Library/Frameworks/UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "UniformTypeIdentifiers.framework"; path = "System/Library/Frameworks/UniformTypeIdentifiers.framework"; sourceTree = "SDKROOT"; };
+		F000000000000000000000D0 /* KRWEngine.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "KRWEngine.app"; sourceTree = "BUILT_PRODUCTS_DIR"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		P000000000000000000000D7 /* Frameworks */ = {
+		P000000000000000000000D9 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B000000000000000000000C7 /* UIKit.framework in Frameworks */,
-				B000000000000000000000C8 /* IOKit.framework in Frameworks */,
-				B000000000000000000000C9 /* JavaScriptCore.framework in Frameworks */,
-				B000000000000000000000CA /* WebKit.framework in Frameworks */,
-				B000000000000000000000CB /* AVFoundation.framework in Frameworks */,
-				B000000000000000000000CC /* CoreImage.framework in Frameworks */,
-				B000000000000000000000CD /* UniformTypeIdentifiers.framework in Frameworks */,
+				B000000000000000000000C9 /* UIKit.framework in Frameworks */,
+				B000000000000000000000CA /* IOKit.framework in Frameworks */,
+				B000000000000000000000CB /* JavaScriptCore.framework in Frameworks */,
+				B000000000000000000000CC /* WebKit.framework in Frameworks */,
+				B000000000000000000000CD /* AVFoundation.framework in Frameworks */,
+				B000000000000000000000CE /* CoreImage.framework in Frameworks */,
+				B000000000000000000000CF /* UniformTypeIdentifiers.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		G000000000000000000000CF /* vendor-cyanide */ = {
+		G000000000000000000000D1 /* vendor-cyanide */ = {
 			isa = PBXGroup;
 			children = (
 				F00000000000000000000044 /* Exception.m */,
@@ -285,7 +287,7 @@
 			path = "vendor/cyanide/Cyanide";
 			sourceTree = "<group>";
 		};
-		G000000000000000000000D0 /* app */ = {
+		G000000000000000000000D2 /* app */ = {
 			isa = PBXGroup;
 			children = (
 				F00000000000000000000001 /* cyanide_minimal.h */,
@@ -335,7 +337,7 @@
 			path = "app";
 			sourceTree = "<group>";
 		};
-		G000000000000000000000D1 /* resources */ = {
+		G000000000000000000000D3 /* resources */ = {
 			isa = PBXGroup;
 			children = (
 				F00000000000000000000096 /* read_h12_template.hwx */,
@@ -355,7 +357,7 @@
 			path = "resources";
 			sourceTree = "<group>";
 		};
-		G000000000000000000000D2 /* h5gg-ui */ = {
+		G000000000000000000000D4 /* h5gg-ui */ = {
 			isa = PBXGroup;
 			children = (
 				F000000000000000000000AE /* Index-ja.html */,
@@ -367,55 +369,56 @@
 				F000000000000000000000BA /* h5gg-js-doc-en.js */,
 				F000000000000000000000BC /* h5gg-js-doc-ja.js */,
 				F000000000000000000000BE /* icon.png */,
+				F000000000000000000000C0 /* icon_50.png */,
 			);
 			name = "h5gg-ui";
 			path = "third_party/H5GG";
 			sourceTree = "<group>";
 		};
-		G000000000000000000000D3 /* Frameworks */ = {
+		G000000000000000000000D5 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				F000000000000000000000C0 /* UIKit.framework */,
-				F000000000000000000000C1 /* IOKit.framework */,
-				F000000000000000000000C2 /* JavaScriptCore.framework */,
-				F000000000000000000000C3 /* WebKit.framework */,
-				F000000000000000000000C4 /* AVFoundation.framework */,
-				F000000000000000000000C5 /* CoreImage.framework */,
-				F000000000000000000000C6 /* UniformTypeIdentifiers.framework */,
+				F000000000000000000000C2 /* UIKit.framework */,
+				F000000000000000000000C3 /* IOKit.framework */,
+				F000000000000000000000C4 /* JavaScriptCore.framework */,
+				F000000000000000000000C5 /* WebKit.framework */,
+				F000000000000000000000C6 /* AVFoundation.framework */,
+				F000000000000000000000C7 /* CoreImage.framework */,
+				F000000000000000000000C8 /* UniformTypeIdentifiers.framework */,
 			);
 			name = "Frameworks";
 			sourceTree = "<group>";
 		};
-		G000000000000000000000D4 /* Products */ = {
+		G000000000000000000000D6 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				F000000000000000000000CE /* KRWEngine.app */,
+				F000000000000000000000D0 /* KRWEngine.app */,
 			);
 			name = "Products";
 			sourceTree = "<group>";
 		};
-		G000000000000000000000D5 = {
+		G000000000000000000000D7 = {
 			isa = PBXGroup;
 			children = (
-				G000000000000000000000D0 /* app */,
-				G000000000000000000000D1 /* resources */,
-				G000000000000000000000CF /* vendor-cyanide */,
-				G000000000000000000000D2 /* h5gg-ui */,
-				G000000000000000000000D3 /* Frameworks */,
-				G000000000000000000000D4 /* Products */,
+				G000000000000000000000D2 /* app */,
+				G000000000000000000000D3 /* resources */,
+				G000000000000000000000D1 /* vendor-cyanide */,
+				G000000000000000000000D4 /* h5gg-ui */,
+				G000000000000000000000D5 /* Frameworks */,
+				G000000000000000000000D6 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		T000000000000000000000D9 /* KRWEngine */ = {
+		T000000000000000000000DB /* KRWEngine */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = L000000000000000000000DC /* Build configuration list for PBXNativeTarget "KRWEngine" */;
+			buildConfigurationList = L000000000000000000000DE /* Build configuration list for PBXNativeTarget "KRWEngine" */;
 			buildPhases = (
-				P000000000000000000000D6 /* Sources */,
-				P000000000000000000000D7 /* Frameworks */,
-				P000000000000000000000D8 /* Resources */,
+				P000000000000000000000D8 /* Sources */,
+				P000000000000000000000D9 /* Frameworks */,
+				P000000000000000000000DA /* Resources */,
 			);
 			buildRules = (
 			);
@@ -423,24 +426,24 @@
 			);
 			name = KRWEngine;
 			productName = KRWEngine;
-			productReference = F000000000000000000000CE /* KRWEngine.app */;
+			productReference = F000000000000000000000D0 /* KRWEngine.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		T000000000000000000000DA /* Project object */ = {
+		T000000000000000000000DC /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
-					T000000000000000000000D9 = {
+					T000000000000000000000DB = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
 			};
-			buildConfigurationList = L000000000000000000000DB /* Build configuration list for PBXProject "KRWEngine" */;
+			buildConfigurationList = L000000000000000000000DD /* Build configuration list for PBXProject "KRWEngine" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -448,18 +451,18 @@
 				en,
 				Base,
 			);
-			mainGroup = G000000000000000000000D5;
-			productRefGroup = G000000000000000000000D4 /* Products */;
+			mainGroup = G000000000000000000000D7;
+			productRefGroup = G000000000000000000000D6 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				T000000000000000000000D9 /* KRWEngine */,
+				T000000000000000000000DB /* KRWEngine */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		P000000000000000000000D8 /* Resources */ = {
+		P000000000000000000000DA /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -492,13 +495,14 @@
 				B000000000000000000000BB /* h5gg-js-doc-en.js in Resources */,
 				B000000000000000000000BD /* h5gg-js-doc-ja.js in Resources */,
 				B000000000000000000000BF /* icon.png in Resources */,
+				B000000000000000000000C1 /* icon_50.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		P000000000000000000000D6 /* Sources */ = {
+		P000000000000000000000D8 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -566,7 +570,7 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
-		C000000000000000000000DD /* Debug */ = {
+		C000000000000000000000DF /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = "NO";
@@ -583,7 +587,7 @@
 			};
 			name = Debug;
 		};
-		C000000000000000000000DE /* Release */ = {
+		C000000000000000000000E0 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = "NO";
@@ -598,7 +602,7 @@
 			};
 			name = Release;
 		};
-		C000000000000000000000DF /* Debug */ = {
+		C000000000000000000000E1 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = "arm64e";
@@ -636,7 +640,7 @@
 			};
 			name = Debug;
 		};
-		C000000000000000000000E0 /* Release */ = {
+		C000000000000000000000E2 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = "arm64e";
@@ -677,16 +681,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		L000000000000000000000DB /* Build configuration list for PBXProject "KRWEngine" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				C000000000000000000000DD /* Debug */,
-				C000000000000000000000DE /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		L000000000000000000000DC /* Build configuration list for PBXNativeTarget "KRWEngine" */ = {
+		L000000000000000000000DD /* Build configuration list for PBXProject "KRWEngine" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				C000000000000000000000DF /* Debug */,
@@ -695,7 +690,16 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		L000000000000000000000DE /* Build configuration list for PBXNativeTarget "KRWEngine" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C000000000000000000000E1 /* Debug */,
+				C000000000000000000000E2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 	};
-	rootObject = T000000000000000000000DA /* Project object */;
+	rootObject = T000000000000000000000DC /* Project object */;
 }

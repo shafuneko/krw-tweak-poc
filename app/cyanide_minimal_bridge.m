@@ -411,46 +411,41 @@ static uint64_t KRECyanideCreateButton(CGRect frame, NSString *title,
     return button;
 }
 
-// Loads the bundled H5GG icon.png inside SpringBoard and returns a retained
-// UIImage (0 on failure). Tries the app bundle file path first (fast, no
-// network) and then the loopback URL http://127.0.0.1:<port>/ui/assets/icon.png.
+// Loads the bundled H5GG icon (icon_50.png, 50x50 derived from upstream
+// icon.png; falls back to icon.png) into SpringBoard without depending on
+// SpringBoard's filesystem/network access: read the PNG in this app process,
+// copy the bytes into remote malloc'd memory via remote_write (only ~5 KB),
+// build NSData dataWithBytes:length: + UIImage imageWithData:, and return a
+// retained UIImage (0 on failure).
 static uint64_t KRECyanideLoadRemoteIconImage(unsigned short port) {
-    uint64_t data = 0;
-    NSString *path = [[NSBundle mainBundle] pathForResource:@"icon" ofType:@"png"];
-    if (path.length) {
-        uint64_t pathStr = r_nsstr_retained(path.UTF8String ?: "");
-        if (pathStr) {
-            uint64_t value = r_msg2(r_class("NSData"),
-                                    "dataWithContentsOfFile:", pathStr,
-                                    0, 0, 0);
-            if (r_is_objc_ptr(value)) {
-                data = KRECyanideRemoteRetainNow(value);
-            }
-            r_release(pathStr);
-        }
+    (void)port;
+    NSString *path = [[NSBundle mainBundle] pathForResource:@"icon_50"
+                                                     ofType:@"png"];
+    if (!path.length) {
+        path = [[NSBundle mainBundle] pathForResource:@"icon" ofType:@"png"];
     }
-    if (!r_is_objc_ptr(data) && port) {
-        NSString *urlString = [NSString stringWithFormat:
-            @"http://127.0.0.1:%u/ui/assets/icon.png", (unsigned)port];
-        uint64_t urlStr = r_nsstr_retained(urlString.UTF8String ?: "");
-        uint64_t nsurl = urlStr ? r_msg2(r_class("NSURL"), "URLWithString:",
-                                         urlStr, 0, 0, 0) : 0;
-        if (urlStr) r_release(urlStr);
-        if (r_is_objc_ptr(nsurl)) {
-            uint64_t value = r_msg2(r_class("NSData"),
-                                    "dataWithContentsOfURL:", nsurl,
-                                    0, 0, 0);
-            if (r_is_objc_ptr(value)) {
-                data = KRECyanideRemoteRetainNow(value);
-            }
-        }
+    if (!path.length) return 0;
+    NSData *iconData = [NSData dataWithContentsOfFile:path];
+    if (!iconData.length || iconData.length > 1024 * 1024) return 0;
+    uint64_t buffer = r_dlsym_call(R_TIMEOUT, "malloc",
+                                   (uint64_t)iconData.length,
+                                   0, 0, 0, 0, 0, 0, 0);
+    if (!buffer || !r_last_call_ok()) return 0;
+    if (!remote_write(buffer, iconData.bytes, iconData.length)) {
+        (void)r_dlsym_call(R_TIMEOUT, "free", buffer, 0, 0, 0, 0, 0, 0, 0);
+        return 0;
     }
+    uint64_t data = r_msg2(r_class("NSData"), "dataWithBytes:length:",
+                           buffer, (uint64_t)iconData.length, 0, 0);
+    (void)r_dlsym_call(R_TIMEOUT, "free", buffer, 0, 0, 0, 0, 0, 0, 0);
     if (!r_is_objc_ptr(data)) return 0;
-    uint64_t image = r_msg2(r_class("UIImage"), "imageWithData:", data,
-                            0, 0, 0);
+    uint64_t retainedData = KRECyanideRemoteRetainNow(data);
+    if (!retainedData) return 0;
+    uint64_t image = r_msg2(r_class("UIImage"), "imageWithData:",
+                            retainedData, 0, 0, 0);
     uint64_t retainedImage = r_is_objc_ptr(image) ?
         KRECyanideRemoteRetainNow(image) : 0;
-    r_release(data);
+    r_release(retainedData);
     return retainedImage;
 }
 

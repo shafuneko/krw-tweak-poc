@@ -22,6 +22,7 @@
 | `h5gg-js-doc-ja.js` | `h5gg-js-doc`（v7.5 基準）の日本語訳 | 日本語 JS API ドキュメント（v2 main から同梱） |
 | `jquery.min.js` | jQuery **v2.1.4**（上流同梱物） | `/ui/index.html` で `var h5gg_jquery_stub;` を置換してインライン化（CDN 不使用） |
 | `icon.png` | 上流 `H5GG/H5GG` main ルートの `icon.png`（310,684 bytes、SHA256 `fe90256f05fd1d4b01953c85bbd057a7e3e1474bb64aa8c5a7257874b7353e27`、MIT）。`https://raw.githubusercontent.com/H5GG/H5GG/main/icon.png` から取得 | H5GG GlobalView "Floating On Screen" 風のフローティングアイコン（50×50、cornerRadius 25、alpha 0.8）に使用。`/ui/assets/icon.png` でも配信 |
+| `icon_50.png` | `icon.png`（620×620 RGBA）を 50×50 に縮小した派生ファイル（4,853 bytes、SHA256 `3b2e9b7c32e4519d7abd5068f86f1ea12c4860dfaa412acd66a335936326a881`） | フローティングアイコンの `UIButton` 用。SpringBoard へは `NSData dataWithBytes:length:` + `remote_write`（約 5 KB）で渡すため、SpringBoard のファイル/ネットワーク権限に依存しない。元の `icon.png` も同梱・`/ui/assets/icon.png` 配信 |
 | `initial.js` | 上流 `b47b5667` + 日本語ロケール分岐（v2 main 版） | JS エラーの日本語表示 |
 | `LICENSE`, `README.md`, `KRW-ENGINE-NOTE.md` | 上流 / 参考メモ | クレジット・参考情報 |
 | `float`/native 層の `.h` / `Tweak.mm` 等 | 上流 `b47b5667` | 参考のみ（未コンパイル） |

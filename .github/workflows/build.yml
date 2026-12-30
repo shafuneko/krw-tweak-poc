@@ -107,7 +107,7 @@ jobs:
           for f in Index-ja.html Index-en.html Index.html jquery.min.js initial.js \
                    h5gg-js-doc-ja.js h5gg-js-doc-en.js h5gg-js-doc.js \
                    h5gg_shim.js h5gg_hud.html h5gg_hud.js \
-                   h5gg_selftest.html h5gg_selftest.js icon.png; do
+                   h5gg_selftest.html h5gg_selftest.js icon.png icon_50.png; do
             test -f "$APP/$f" || { echo "missing $APP/$f"; exit 1; }
           done
           test -d "$APP/default_scripts"
