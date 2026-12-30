@@ -28,7 +28,7 @@ static const uint32_t KREProcPFlagOffset = 0x454;
 static const uint32_t KREPlatformFlagBit = 0x80000000U;
 
 NSArray<NSString *> *KREInjectVariantNames(void) {
-    return @[@"adhoc", @"entitled", @"unsigned"];
+    return @[@"adhoc", @"codesign-adhoc", @"entitled", @"unsigned"];
 }
 
 NSString *KREInjectLogPath(void) {
@@ -274,7 +274,8 @@ BOOL KREGrantPlatformToSelf(KRELogBlock log, NSString **error) {
 // `record` with dlopen_ret / dlerror / classification / success.
 static void KREInjectAttemptPath(NSString *path,
                                  NSMutableDictionary<NSString *, id> *record,
-                                 KRELogBlock log) {
+                                 KRELogBlock log,
+                                 BOOL verifyReadback) {
     KREInjectEmit(log, @"dlopen attempt path=%@", path);
     const char *cpath = path.UTF8String;
     if (!cpath) {
@@ -315,7 +316,7 @@ static void KREInjectAttemptPath(NSString *path,
     }
     // Read back the path string to validate the target write/read path.
     char verify[512] = {0};
-    if (length <= sizeof(verify)) {
+    if (verifyReadback && length <= sizeof(verify)) {
         NSError *verifyError = nil;
         if (krw_duo_general_read(remoteString, verify, length, &verifyError)) {
             BOOL matches = memcmp(verify, cpath, length) == 0;
@@ -436,7 +437,7 @@ static BOOL KREInjectRunGeneralSession(
         dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             started = krw_duo_general_session_start(^(NSString *line) {
-                if ([line containsString:@"general-session:"] ||
+                if ([line containsString:@"general-session:call:"] ||
                     [line containsString:@"GENERAL"] ||
                     [line containsString:@"FAIL"] ||
                     [line containsString:@"CLEANUP"] ||
@@ -479,10 +480,12 @@ static BOOL KREInjectRunGeneralSession(
             krw_duo_general_session_generation(),
             (unsigned long)attempts.count);
 
+        NSUInteger attemptIndex = 0;
         for (NSMutableDictionary<NSString *, id> *record in attempts) {
             NSString *path = record[@"path"];
             if (![path isKindOfClass:NSString.class] || !path.length) continue;
-            KREInjectAttemptPath(path, record, log);
+            KREInjectAttemptPath(path, record, log, attemptIndex == 0);
+            attemptIndex++;
             if ([record[@"success"] boolValue]) {
                 anySuccess = YES;
                 break;

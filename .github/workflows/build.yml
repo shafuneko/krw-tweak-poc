@@ -72,12 +72,13 @@ jobs:
           mkdir -p "$APP/Krwtweak"
           cp build/Krwtweak/Krwtweak-unsigned.dylib "$APP/Krwtweak/"
           cp build/Krwtweak/Krwtweak-adhoc.dylib "$APP/Krwtweak/"
+          cp build/Krwtweak/Krwtweak-codesign-adhoc.dylib "$APP/Krwtweak/"
           cp build/Krwtweak/Krwtweak-entitled.dylib "$APP/Krwtweak/"
           echo "== app bundle =="
           find "$APP" -maxdepth 2 -type f | sort
           echo "== architectures =="
           lipo -info "$APP/KRWEngine"
-          for variant in unsigned adhoc entitled; do
+          for variant in unsigned adhoc codesign-adhoc entitled; do
             test -f "$APP/Krwtweak/Krwtweak-$variant.dylib"
             lipo -info "$APP/Krwtweak/Krwtweak-$variant.dylib"
             if otool -l "$APP/Krwtweak/Krwtweak-$variant.dylib" | grep -q LC_CODE_SIGNATURE; then
@@ -123,6 +124,7 @@ jobs:
             tweak-dylibs.sha256
             build/Krwtweak/Krwtweak-unsigned.dylib
             build/Krwtweak/Krwtweak-adhoc.dylib
+            build/Krwtweak/Krwtweak-codesign-adhoc.dylib
             build/Krwtweak/Krwtweak-entitled.dylib
           if-no-files-found: error
           retention-days: 30
@@ -136,7 +138,7 @@ jobs:
           tag="main-latest"
           title="Latest main build"
           sha256="$(cut -d' ' -f1 KRWTweakPOC.ipa.sha256)"
-          notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh api --method PATCH \
@@ -146,6 +148,7 @@ jobs:
               KRWTweakPOC.ipa KRWTweakPOC.ipa.sha256 tweak-dylibs.sha256 \
               build/Krwtweak/Krwtweak-unsigned.dylib \
               build/Krwtweak/Krwtweak-adhoc.dylib \
+              build/Krwtweak/Krwtweak-codesign-adhoc.dylib \
               build/Krwtweak/Krwtweak-entitled.dylib --clobber
             # Drop stale assets from the old KRWEngine name, if present.
             for old_asset in KRWEngine.ipa KRWEngine.ipa.sha256; do
@@ -158,6 +161,7 @@ jobs:
               KRWTweakPOC.ipa KRWTweakPOC.ipa.sha256 tweak-dylibs.sha256 \
               build/Krwtweak/Krwtweak-unsigned.dylib \
               build/Krwtweak/Krwtweak-adhoc.dylib \
+              build/Krwtweak/Krwtweak-codesign-adhoc.dylib \
               build/Krwtweak/Krwtweak-entitled.dylib \
               --target "$GITHUB_SHA" --title "$title" \
               --notes "$notes" --latest

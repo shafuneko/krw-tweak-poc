@@ -29,6 +29,7 @@ CI (`.github/workflows/build.yml`) runs on `macos-latest` and produces:
 - `KRWTweakPOC.ipa` + `KRWTweakPOC.ipa.sha256`
 - `Krwtweak-unsigned.dylib` (no `LC_CODE_SIGNATURE`)
 - `Krwtweak-adhoc.dylib` (`ldid -S`)
+- `Krwtweak-codesign-adhoc.dylib` (`codesign --sign -`, CodeDirectory flag `CS_ADHOC`)
 - `Krwtweak-entitled.dylib` (`ldid -S` with `platform-application`, `no-sandbox`, `get-task-allow`, `run-unsigned-code`, `skip-library-validation`)
 - `tweak-dylibs.sha256`
 
@@ -46,7 +47,7 @@ bash _tools/build_tweak.sh --app build/Build/Products/Release-iphoneos/KRWEngine
 
 1. Sign & install `KRWTweakPOC.ipa` (TrollStore etc.; bundle id `com.shafuneko.krwtweakpoc`).
 2. Launch the app → **Run Exploit** → wait for READY.
-3. In "SpringBoard Tweak Injection (PoC)" pick a variant (start with `adhoc`, then `entitled`, then `unsigned`) → **Inject Tweak**.
+3. In "SpringBoard Tweak Injection (PoC)" pick a variant (start with `adhoc`, then `codesign-adhoc`, then `entitled`, then `unsigned`) → **Inject Tweak**.
 4. Read the result card + `Documents/krw-tweak-inject.log` (also mirrored to `Documents/krw-engine.log`):
    - each candidate path, `dlopen` return handle, full `dlerror` text and its classification
    - sandbox escape status / P_PLATFORM status

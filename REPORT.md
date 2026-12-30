@@ -133,10 +133,11 @@ overlay/HUD は維持した。主な追加・変更点:
 | --- | --- | --- |
 | `Krwtweak-unsigned.dylib` | なし | `codesign --remove-signature` で `LC_CODE_SIGNATURE` を除去 |
 | `Krwtweak-adhoc.dylib` | ad-hoc | `ldid -S`（entitlements なし） |
+| `Krwtweak-codesign-adhoc.dylib` | ad-hoc (CS_ADHOC) | `codesign --force --sign -`。CodeDirectory flags に `CS_ADHOC` (0x2) が立つ |
 | `Krwtweak-entitled.dylib` | ad-hoc + entitlements | `ldid -S tweak/entitlements.plist`：`platform-application`, `com.apple.private.security.no-sandbox`, `get-task-allow`, `run-unsigned-code`, `com.apple.private.skip-library-validation` |
 
 CI は各バリアントの `lipo -info`、`LC_CODE_SIGNATURE` の有無、`codesign -dvvv`、`ldid -e` を
-ログ出力し、3 ファイルを app bundle の `Krwtweak/` に同梱する。
+ログ出力し、4 ファイルを app bundle の `Krwtweak/` に同梱する。
 
 ### 4.2 参考実装・上流からの知見（なぜ dlopen が拒否され得るか）
 
@@ -259,7 +260,7 @@ krw-engine 側の `proc_ro` は runtime layout の値（実機で 0x18）を使�
    Bundle ID は `com.shafuneko.krwtweakpoc`、表示名 `KRW Tweak PoC`。
 2. アプリを起動 → **Run Exploit** → READY まで待つ（初回は kernelcache ダウンロードでネット必要）。
 3. メイン画面の「SpringBoard Tweak Injection (PoC)」で:
-   - Variant: まず `adhoc` → 次に `entitled` → 最後に `unsigned`
+   - Variant: まず `adhoc` → `codesign-adhoc` → `entitled` → 最後に `unsigned`
    - `Sandbox escape (zero-length extension) if write denied`: ON 推奨
    - `Grant P_PLATFORM to this app (experimental)`: まず OFF で。AMFI 切り分けのため ON でも試す
    - **Inject Tweak** をタップ

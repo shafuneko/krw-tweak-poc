@@ -5,7 +5,8 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Dylib signing variants bundled in Resources/Krwtweak:
-/// "adhoc" (ldid -S), "entitled" (ldid -S + tweak/entitlements.plist),
+/// "adhoc" (ldid -S), "codesign-adhoc" (codesign -s -, CS_ADHOC),
+/// "entitled" (ldid -S + tweak/entitlements.plist),
 /// "unsigned" (no LC_CODE_SIGNATURE).
 FOUNDATION_EXPORT NSArray<NSString *> *KREInjectVariantNames(void);
 
