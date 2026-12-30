@@ -34,6 +34,10 @@ final class CyanideMinimalModel: ObservableObject {
     @Published var donorName: String = ""
     @Published var entitlementsBorrowed: Bool = false
     @Published var entitlementsStatus: String = "Entitlements not probed (Borrow requires Step 1 READY; in-memory only for this app process)."
+    // LAN MCP server state (shown prominently in the UI).
+    @Published var mcpRunning: Bool = false
+    @Published var mcpEndpoint: String = ""
+    @Published var mcpToken: String = ""
 
     private var timer: Timer?
     private var audioPlayer: AVAudioPlayer?
@@ -42,6 +46,12 @@ final class CyanideMinimalModel: ObservableObject {
     init() {
         logPath = KRECyanideMinimalLogPath()
         KRECyanideMinimalLogLine("[app] Cyanide minimal M1.5 build launched (one-shot Init->op->Stop tests + Hosted Window Test)")
+        gCyanideMinimalModelForMCP = self
+        KRECyanideMinimalLogLine("[app] MCP: work queue bridge installed; starting silent-audio keep-alive and LAN MCP server")
+        KREMCPBridgeSetWorkQueue(workQueue)
+        startAudioKeepAlive()
+        _ = KREMCPServerAutoStart()
+        refreshMCPState()
         refreshLogs()
         timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             self?.refreshLogs()
@@ -57,6 +67,37 @@ final class CyanideMinimalModel: ObservableObject {
         if text != logs {
             logs = text
         }
+        refreshMCPState()
+        if !busy {
+            syncRuntimeState()
+        }
+    }
+
+    private func refreshMCPState() {
+        let server = KREMCPSharedServer()
+        if mcpRunning != server.isRunning { mcpRunning = server.isRunning }
+        if mcpEndpoint != server.endpointURL { mcpEndpoint = server.endpointURL }
+        if mcpToken != server.token { mcpToken = server.token }
+    }
+
+    // Reflect operations started from MCP (run_exploit / stop_exploit /
+    // duo_init_hold / hosted_window_start / test_a / ...) in the SwiftUI state
+    // so the screen and button enablement stay in sync.
+    private func syncRuntimeState() {
+        guard Thread.isMainThread else { return }
+        let state = KRECyanideMinimalRuntimeState()
+        let ready = (state["kernel_ready"] as? NSNumber)?.boolValue ?? false
+        if exploitReady != ready { exploitReady = ready }
+        let usedUp = (state["used_up"] as? NSNumber)?.boolValue ?? false
+        if sessionConsumed != usedUp { sessionConsumed = usedUp }
+        let held = (state["session_held"] as? NSNumber)?.boolValue ?? false
+        if hostedSessionHeld != held { hostedSessionHeld = held }
+        let stopped = (state["kernel_stopped"] as? NSNumber)?.boolValue ?? false
+        if exploitStopped != stopped { exploitStopped = stopped }
+        let visible = KRWHostedWindowIsVisible()
+        if hostedWindowVisible != visible { hostedWindowVisible = visible }
+        let ctx = (state["hosted_context_id"] as? NSNumber)?.uint32Value ?? 0
+        if ctx != 0 && hostedContextId != ctx { hostedContextId = ctx }
     }
 
     func log(_ line: String) {
@@ -794,7 +835,7 @@ final class CyanideMinimalModel: ObservableObject {
         refreshLogs()
     }
 
-    private func startAudioKeepAlive() {
+    func startAudioKeepAlive() {
         if keepAliveActive, let player = audioPlayer, player.isPlaying {
             KRECyanideMinimalLogLine("[keepalive] already active (audio_playing=1)")
             return
@@ -828,7 +869,7 @@ final class CyanideMinimalModel: ObservableObject {
         refreshLogs()
     }
 
-    private func stopAudioKeepAlive() {
+    func stopAudioKeepAlive() {
         let wasActive = keepAliveActive
         audioPlayer?.stop()
         audioPlayer = nil
@@ -975,6 +1016,27 @@ struct CyanideMinimalView: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
                 .lineLimit(4)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("LAN MCP SERVER — Streamable HTTP (JSON-RPC 2.0, POST /mcp)")
+                    .font(.caption2.bold())
+                    .foregroundColor(.cyan)
+                Text(model.mcpRunning ? "POST \(model.mcpEndpoint)" : "not running (see [mcp] log lines)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .textSelection(.enabled)
+                    .foregroundColor(model.mcpRunning ? .primary : .red)
+                Text("Token: \(model.mcpToken)   (Authorization: Bearer <token> or X-API-Key: <token>)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .textSelection(.enabled)
+                Text("Tools: engine_status, get_logs, run_exploit, stop_exploit, duo_init_hold, duo_stop, duo_status, hosted_window_start, hosted_window_stop, test_a, test_b, eval_js. URL/token are also logged to krw-engine.log ([mcp] server listening ... token=...). Silent-audio keep-alive auto-starts so MCP answers in foreground and background.")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(4)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.cyan.opacity(0.08))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cyan.opacity(0.45), lineWidth: 1))
 
             Button {
                 model.runExploit()
@@ -1220,4 +1282,48 @@ struct CyanideMinimalView: View {
         .tint(.orange)
         .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld)
     }
+}
+
+// MARK: - C hooks for the MCP server (implemented in ObjC, declared in mcp_server.h)
+
+fileprivate weak var gCyanideMinimalModelForMCP: CyanideMinimalModel?
+
+@_cdecl("KREMinimalAudioKeepAliveStart")
+public func KREMinimalAudioKeepAliveStart() -> Int32 {
+    if Thread.isMainThread {
+        guard let model = gCyanideMinimalModelForMCP else { return 0 }
+        model.startAudioKeepAlive()
+        return model.keepAliveActive ? 1 : 0
+    }
+    var active: Int32 = 0
+    DispatchQueue.main.sync {
+        if let model = gCyanideMinimalModelForMCP {
+            model.startAudioKeepAlive()
+            active = model.keepAliveActive ? 1 : 0
+        }
+    }
+    return active
+}
+
+@_cdecl("KREMinimalAudioKeepAliveStop")
+public func KREMinimalAudioKeepAliveStop() {
+    if Thread.isMainThread {
+        gCyanideMinimalModelForMCP?.stopAudioKeepAlive()
+        return
+    }
+    DispatchQueue.main.sync {
+        gCyanideMinimalModelForMCP?.stopAudioKeepAlive()
+    }
+}
+
+@_cdecl("KREMinimalAudioKeepAliveActive")
+public func KREMinimalAudioKeepAliveActive() -> Int32 {
+    if Thread.isMainThread {
+        return (gCyanideMinimalModelForMCP?.keepAliveActive ?? false) ? 1 : 0
+    }
+    var active: Int32 = 0
+    DispatchQueue.main.sync {
+        active = (gCyanideMinimalModelForMCP?.keepAliveActive ?? false) ? 1 : 0
+    }
+    return active
 }

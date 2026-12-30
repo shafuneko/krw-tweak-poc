@@ -24,8 +24,10 @@
 static pthread_mutex_t gLogLock = PTHREAD_MUTEX_INITIALIZER;
 static int gEngineFD = -1;
 static int gInjectFD = -1;
+static int gHostedFD = -1;
 static char gEnginePath[PATH_MAX];
 static char gInjectPath[PATH_MAX];
+static char gHostedPath[PATH_MAX];
 static bool gLogVerbose = true;
 
 static NSString *KREMinimalDocumentsDirectory(void) {
@@ -46,12 +48,19 @@ static NSString *KREMinimalInjectPath(void) {
         stringByAppendingPathComponent:@"krw-tweak-inject.log"];
 }
 
+static NSString *KREMinimalHostedPath(void) {
+    return [KREMinimalDocumentsDirectory()
+        stringByAppendingPathComponent:@"krw-hosted.log"];
+}
+
 static void KREMinimalOpenLogsLocked(void) {
     if (gEngineFD >= 0) return;
     NSString *engine = KREMinimalEnginePath();
     NSString *inject = KREMinimalInjectPath();
+    NSString *hosted = KREMinimalHostedPath();
     const char *engineC = engine.fileSystemRepresentation;
     const char *injectC = inject.fileSystemRepresentation;
+    const char *hostedC = hosted.fileSystemRepresentation;
     if (engineC) {
         strlcpy(gEnginePath, engineC, sizeof(gEnginePath));
         gEngineFD = open(gEnginePath, O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -59,6 +68,10 @@ static void KREMinimalOpenLogsLocked(void) {
     if (injectC) {
         strlcpy(gInjectPath, injectC, sizeof(gInjectPath));
         gInjectFD = open(gInjectPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
+    if (hostedC) {
+        strlcpy(gHostedPath, hostedC, sizeof(gHostedPath));
+        gHostedFD = open(gHostedPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     }
 }
 
@@ -83,6 +96,15 @@ static void KREMinimalWriteAll(int fd, const char *bytes, size_t length) {
     fsync(fd);
 }
 
+static bool KREMinimalLineMirrorsToHostedLog(const char *text) {
+    if (!text) return false;
+    return strstr(text, "[hosted]") != NULL ||
+           strstr(text, "[keepalive]") != NULL ||
+           strstr(text, "[duo]") != NULL ||
+           strstr(text, "[apiscan]") != NULL ||
+           strstr(text, "[HUD]") != NULL;
+}
+
 static void KREMinimalAppendLocked(const char *text, bool timestamp) {
     if (!text || !text[0]) return;
     KREMinimalOpenLogsLocked();
@@ -105,6 +127,9 @@ static void KREMinimalAppendLocked(const char *text, bool timestamp) {
     }
     KREMinimalWriteAll(gEngineFD, buffer, usable);
     KREMinimalWriteAll(gInjectFD, buffer, usable);
+    if (KREMinimalLineMirrorsToHostedLog(buffer)) {
+        KREMinimalWriteAll(gHostedFD, buffer, usable);
+    }
     // Also mirror to stderr for Console/idevicesyslog captures (unbuffered).
     KREMinimalWriteAll(STDERR_FILENO, buffer, usable);
 }
@@ -120,6 +145,10 @@ void KRECyanideMinimalLogLine(NSString *line) {
 
 NSString *KRECyanideMinimalLogPath(void) {
     return KREMinimalEnginePath();
+}
+
+NSString *KRECyanideMinimalHostedLogPath(void) {
+    return KREMinimalHostedPath();
 }
 
 NSString *KRECyanideMinimalReadLog(NSUInteger maxBytes) {
@@ -218,6 +247,7 @@ void log_session_flush(void) {
     KREMinimalOpenLogsLocked();
     if (gEngineFD >= 0) fsync(gEngineFD);
     if (gInjectFD >= 0) fsync(gInjectFD);
+    if (gHostedFD >= 0) fsync(gHostedFD);
     pthread_mutex_unlock(&gLogLock);
 }
 void log_session_run_finished(void) { log_session_flush(); }

@@ -21,6 +21,10 @@ FOUNDATION_EXPORT void KRECyanideMinimalLogLine(NSString *line);
 // Absolute path of the primary log (Documents/krw-engine.log).
 FOUNDATION_EXPORT NSString *KRECyanideMinimalLogPath(void);
 
+// Absolute path of the hosted/Duo log (Documents/krw-hosted.log). Hosted,
+// keep-alive, Duo and API-scan lines are mirrored here with fsync per line.
+FOUNDATION_EXPORT NSString *KRECyanideMinimalHostedLogPath(void);
+
 // Reads the last maxBytes of Documents/krw-engine.log for the UI log view.
 FOUNDATION_EXPORT NSString *KRECyanideMinimalReadLog(NSUInteger maxBytes);
 
@@ -101,5 +105,15 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebV
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStopExploit(void);
 
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void);
+
+// MCP support (mcp-eval): full status snapshot used by engine_status, and
+// duo_init_hold which opens Cyanide's Duo general session and leaves it HELD
+// with the live main-loop pump ON (pump_ms 5...200, default 25) so later
+// eval_js sb.* calls run in that session.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalDuoInitHold(int pumpMs);
+
+// Lightweight snapshot polled by the Swift UI (and engine_status) so the
+// screen reflects operations started from MCP.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalRuntimeState(void);
 
 NS_ASSUME_NONNULL_END

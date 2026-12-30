@@ -43,6 +43,11 @@ app_files = [
     ("krw_hosting_scan.m", "krw_hosting_scan.m", "sourcecode.c.objc"),
     ("pm_walk.h", "pm_walk.h", "sourcecode.c.h"),
     ("pm_walk.c", "pm_walk.c", "sourcecode.c.c"),
+    ("mcp_server.h", "mcp_server.h", "sourcecode.c.h"),
+    ("mcp_server.m", "mcp_server.m", "sourcecode.c.objc"),
+    ("mcp_eval_js.h", "mcp_eval_js.h", "sourcecode.c.h"),
+    ("mcp_eval_js.m", "mcp_eval_js.m", "sourcecode.c.objc"),
+    ("mcp_eval_prelude.js", "mcp_eval_prelude.js", "sourcecode.javascript"),
     ("CyanideMinimalApp.swift", "CyanideMinimalApp.swift", "sourcecode.swift"),
     ("info.plist", "info.plist", "text.plist.xml"),
     ("Assets.xcassets", "Assets.xcassets", "folder.assetcatalog"),
@@ -54,6 +59,7 @@ app_source_keys = [
     "cyanide_minimal_log.m", "cyanide_minimal_bridge.m",
     "krw_hosted_window.m", "krw_hosted_diag.m",
     "krw_entitlement.m", "krw_hosting_scan.m", "pm_walk.c",
+    "mcp_server.m", "mcp_eval_js.m",
     "CyanideMinimalApp.swift",
 ]
 for key in app_source_keys:
@@ -61,6 +67,8 @@ for key in app_source_keys:
 
 add_build(("app", "Assets.xcassets"), ("app", "Assets.xcassets"),
           resources_phase, "Assets.xcassets in Resources")
+add_build(("app", "mcp_eval_prelude.js"), ("app", "mcp_eval_prelude.js"),
+          resources_phase, "mcp_eval_prelude.js in Resources")
 
 # ---- vendor/cyanide (full Cyanide beta-7 Terminus/KRW + TaskRop stack) ----
 # Minimal M1 build: krw-engine sources are not compiled. Cyanide's own

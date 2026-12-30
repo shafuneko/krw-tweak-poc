@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Small MCP (JSON-RPC 2.0 over HTTP) smoke-test client for KRW Engine.
+"""Small MCP (JSON-RPC 2.0 over HTTP) smoke-test client for the Cyanide
+minimal PoC app (mcp-eval branch: MCP server + eval_js bridge + logs).
 
 Usage:
     python _tools/mcp_client.py http://<iphone-ip>:8765/mcp <token> [--write]
 
-Requires the LAN MCP server to be enabled in the app (Settings -> LAN MCP server).
-No third-party Python packages are needed.
+The endpoint URL and token are shown in the cyan "LAN MCP SERVER" card at the
+top of the app and logged to Documents/krw-engine.log ([mcp] server listening
+... token=...). No third-party Python packages are needed.
 """
 import argparse
 import json
@@ -91,14 +93,10 @@ def main():
     status, response = rpc(args.url, args.token, 3, "tools/list")
     tools = [tool["name"] for tool in response.get("result", {}).get("tools", [])] \
         if isinstance(response, dict) else []
-    required = ["engine_status", "list_processes", "attach", "list_regions",
-                "read_memory", "write_memory", "get_value", "set_value",
-                "scan_number", "get_results", "clear_results", "eval_js",
-                "load_html", "load_js", "save_script", "list_scripts",
-                "read_script", "delete_script", "get_ui_html", "get_logs",
-                "hud_enable", "hud_disable", "hud_ready", "hud_clear",
-                "hud_box", "hud_text", "hud_line", "hud_commit", "hud_status",
-                "hud_start_loop", "hud_stop_loop"]
+    required = ["engine_status", "get_logs", "run_exploit", "stop_exploit",
+                "duo_init_hold", "duo_stop", "duo_status",
+                "hosted_window_start", "hosted_window_stop",
+                "test_a", "test_b", "eval_js"]
     missing = [name for name in required if name not in tools]
     check("tools/list contains all tools", not missing, f"missing={missing}")
 
@@ -111,60 +109,40 @@ def main():
     check("engine_status", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
-    status, _, result = call_tool(args.url, args.token, 6, "list_processes")
-    check("list_processes", status == 200 and result is not None and not result[1],
+    status, _, result = call_tool(args.url, args.token, 6, "duo_status")
+    check("duo_status", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
     status, _, result = call_tool(args.url, args.token, 7, "eval_js", {
-        "code": "JSON.stringify({pid: pid, regions: h5gg.getRangesList().length, ver: h5gg_internel_version})",
+        "code": "JSON.stringify({hex: hex(255), krwReady: krw.ready(), "
+                "appClass: app.class('UIApplication'), "
+                "appList: app.classList('UIApplication')})",
     })
-    check("eval_js h5gg bridge", status == 200 and result is not None and not result[1],
+    check("eval_js krw/app bridge", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
-    status, _, result = call_tool(args.url, args.token, 8, "scan_number", {
-        "value": "1", "type": "I32", "maxBytes": 262144,
+    status, _, result = call_tool(args.url, args.token, 8, "eval_js", {
+        "code": "try { sb.class('UIApplication'); 'sb-session-active'; } "
+                "catch (e) { 'expected-no-duo: ' + e.message; }",
     })
-    check("scan_number (bounded)", status == 200 and result is not None,
+    check("eval_js sb.* session gate", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
-    status, _, result = call_tool(args.url, args.token, 9, "get_results", {"count": 5})
-    check("get_results", status == 200 and result is not None,
-          f"status={status} result={result}")
-
-    status, _, result = call_tool(args.url, args.token, 10, "clear_results")
-    check("clear_results", status == 200 and result is not None and not result[1],
-          f"status={status} result={result}")
-
-    status, _, result = call_tool(args.url, args.token, 11, "save_script", {
-        "name": "krw-smoke.js", "code": "log('smoke', pid);\n'ok'\n",
-    })
-    check("save_script", status == 200 and result is not None and not result[1],
-          f"status={status} result={result}")
-    status, _, result = call_tool(args.url, args.token, 12, "read_script",
-                                  {"name": "krw-smoke.js"})
-    check("read_script", status == 200 and result is not None and "log('smoke'" in result[0],
-          f"status={status} result={result}")
-    status, _, result = call_tool(args.url, args.token, 13, "delete_script",
-                                  {"name": "krw-smoke.js"})
-    check("delete_script", status == 200 and result is not None and not result[1],
-          f"status={status} result={result}")
-
-    status, _, result = call_tool(args.url, args.token, 14, "get_logs", {"tail": 5})
+    status, _, result = call_tool(args.url, args.token, 9, "get_logs", {"tail": 5})
     check("get_logs", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
-    status, _, result = call_tool(args.url, args.token, 15, "hud_ready")
-    check("hud_ready", status == 200 and result is not None and not result[1],
-          f"status={status} result={result}")
-    status, _, result = call_tool(args.url, args.token, 16, "hud_status")
-    check("hud_status", status == 200 and result is not None and not result[1],
+    status, _, result = call_tool(args.url, args.token, 10, "get_logs",
+                                  {"tail": 5, "file": "hosted"})
+    check("get_logs hosted", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
     if args.write:
-        status, _, result = call_tool(args.url, args.token, 17, "write_memory", {
-            "addr": "0x100000000", "hexdata": "00000000",
+        # Opt-in only: eval_js can perform real kernel / SpringBoard operations.
+        status, _, result = call_tool(args.url, args.token, 17, "eval_js", {
+            "code": "1 + 1",
         })
-        print("write_memory result:", result)
+        print("eval_js result:", result)
 
     print("failures:", failures)
     sys.exit(1 if failures else 0)

@@ -35,6 +35,7 @@
 #import "cyanide_minimal.h"
 #import "krw_entitlement.h"
 #import "krw_hosting_scan.h"
+#import "krw_hosted_window.h"
 
 #import "../vendor/cyanide/Cyanide/kexploit/kernel_session.h"
 #import "../vendor/cyanide/Cyanide/kexploit/krw.h"
@@ -112,6 +113,10 @@ static long gKRWSBInfo1SceneCount = -1, gKRWSBInfo2SceneCount = -1;
 static BOOL gKRWSBInfo1SceneActive = NO, gKRWSBInfo2SceneActive = NO;
 static BOOL gKRWSBInfo1SceneValid = NO, gKRWSBInfo2SceneValid = NO;
 static uint64_t gKRWSBInfo1ScenePtr = 0, gKRWSBInfo2ScenePtr = 0;
+// True after a clean Stop / Cleanup Exploit (safe_to_close_app) until the next
+// successful kernel_session_start. Reported as kernel_stopped so the UI can
+// show "STOPPED — safe to close" when Stop was issued from MCP.
+static BOOL gKRECyanideStoppedCleanly = NO;
 
 static NSString *KRECyanideHex(uint64_t value) {
     return [NSString stringWithFormat:@"0x%016llx", value];
@@ -268,6 +273,7 @@ NSDictionary<NSString *, id> *KRECyanideMinimalKernelStart(void) {
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[M0] === kernel_session_start end: rc=%d ready=%d ===",
         rc, ready ? 1 : 0]);
+    if (rc == 0 && ready) gKRECyanideStoppedCleanly = NO;
 
     return @{
         @"rc": @(rc),
@@ -3686,6 +3692,7 @@ NSDictionary<NSString *, id> *KRECyanideMinimalStopExploit(void) {
     BOOL safeToClose = stopOK && !needsRestart;
     BOOL canReexploitKernel = ok;
     BOOL canReexploitSameProcess = ok && !duoUsedUpAfter;
+    gKRECyanideStoppedCleanly = safeToClose && !needsRestart;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[stop] kernel_session_shutdown ok=%d before(ready=%d active=%d krw_ready=%d) after(ready=%d active=%d krw_ready=%d) needs_restart=%d needs_reopen=%d duo_used_up_before=%d after=%d requires_reboot=%d reopen_suffices=%d rcc=%d krw_error=%@",
         shutdownOK ? 1 : 0, readyBefore ? 1 : 0, activeBefore ? 1 : 0,
@@ -3728,26 +3735,206 @@ NSDictionary<NSString *, id> *KRECyanideMinimalStopExploit(void) {
 NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void) {
     BOOL ready = kernel_session_ready() ? YES : NO;
     BOOL active = terminus_backend_is_active() ? YES : NO;
+    BOOL krwReady = krw_is_ready() ? YES : NO;
     uint64_t base = 0, slide = 0;
     if (ready) {
         KRWInfo info = krw_info();
         base = info.kernelBase;
         slide = info.kernelSlide;
     }
+    BOOL usedUp = TerminusDuoSessionUsedUp() ? YES : NO;
+    BOOL requiresReboot = TerminusDuoCleanupRequiresReboot() ? YES : NO;
+    BOOL reopenSuffices = TerminusDuoCleanupReopenSuffices() ? YES : NO;
+    BOOL needsRestart = terminus_backend_needs_restart() ? YES : NO;
+    BOOL needsReopen = terminus_backend_needs_reopen() ? YES : NO;
+    BOOL canReexploitKernel = !needsRestart && !requiresReboot;
+    BOOL canReexploitSameProcess = canReexploitKernel && !usedUp && !needsReopen;
     return @{
+        @"version": @"mcp-eval-1",
         @"kernel_ready": @(ready),
+        @"kernel_active": @(kernel_session_active() ? YES : NO),
         @"backend_active": @(active),
+        @"backend": @"cyanide-beta7-terminus-krw",
+        @"krw_ready": @(krwReady),
         @"ksafe_available": @(ksafe_available() ? YES : NO),
         @"kernel_base": KRECyanideHex(base),
         @"kernel_slide": KRECyanideHex(slide),
         @"profile": @(terminus_backend_profile_name() ?: "?"),
+        @"needs_restart": @(needsRestart),
+        @"needs_reopen": @(needsReopen),
+        @"kernel_stopped": @(gKRECyanideStoppedCleanly && !ready),
+        @"can_reexploit_kernel_same_process": @(canReexploitKernel),
+        @"can_reexploit_same_process": @(canReexploitSameProcess),
         @"remote_local_state": @(remote_call_has_local_state() ? YES : NO),
         @"remote_target_pid": @(remote_call_current_pid()),
+        @"remote_call_duo_active": @(remote_call_duo_session_active() ? YES : NO),
+        @"remote_call_pid": @(remote_call_current_pid()),
+        @"duo_active": @(TerminusDuoGeneralSessionActive() ? YES : NO),
+        @"duo_manager_active": @(krw_duo_general_session_active() ? YES : NO),
+        @"duo_pid": @(krw_duo_general_session_pid()),
+        @"duo_generation": @(krw_duo_general_session_generation()),
+        @"duo_loss": @((NSInteger)krw_duo_general_session_loss()),
         @"duo_session_active": @(TerminusDuoGeneralSessionActive() ? YES : NO),
-        @"duo_session_used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
-        @"cleanup_requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
+        @"duo_session_used_up": @(usedUp),
+        @"used_up": @(usedUp),
+        @"cleanup_requires_reboot": @(requiresReboot),
+        @"requires_reboot": @(requiresReboot),
+        @"reopen_suffices": @(reopenSuffices),
+        @"pump_supported": @(krw_duo_general_pump_supported() ? YES : NO),
         @"gKernelUsesMTE": @(gKernelUsesMTE ? YES : NO),
         @"device_has_mte": @(device_has_mte() ? YES : NO),
         @"log_path": KRECyanideMinimalLogPath(),
+    };
+}
+
+NSDictionary<NSString *, id> *KRECyanideMinimalDuoInitHold(int pumpMs) {
+    if (pumpMs <= 0) pumpMs = 25;
+    if (pumpMs < 5) pumpMs = 5;
+    if (pumpMs > 200) pumpMs = 200;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[mcp] duo_init_hold begin pump_ms=%d kernel_ready=%d krw_ready=%d duo_active=%d usedUp=%d requiresReboot=%d",
+        pumpMs, kernel_session_ready() ? 1 : 0, krw_is_ready() ? 1 : 0,
+        TerminusDuoGeneralSessionActive() ? 1 : 0,
+        TerminusDuoSessionUsedUp() ? 1 : 0,
+        TerminusDuoCleanupRequiresReboot() ? 1 : 0]);
+    if (!kernel_session_ready() || !krw_is_ready()) {
+        NSString *message =
+            @"kernel session is not ready; run run_exploit first";
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[mcp] duo_init_hold refused: %@", message]);
+        return @{
+            @"ok": @NO,
+            @"already_active": @NO,
+            @"path": @"none",
+            @"duo_active": @NO,
+            @"duo_pid": @0,
+            @"used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
+            @"requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
+            @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
+            @"pump_ms": @(pumpMs),
+            @"kernel_ready": @NO,
+            @"error": message,
+        };
+    }
+    if (TerminusDuoCleanupRequiresReboot()) {
+        NSString *message = TerminusDuoCleanupReopenSuffices() ?
+            @"a previous Duo session needs an app relaunch first (force-quit and reopen the app)" :
+            @"a previous Duo session requires a device reboot before retrying";
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[mcp] duo_init_hold refused: %@", message]);
+        return @{
+            @"ok": @NO,
+            @"already_active": @NO,
+            @"path": @"none",
+            @"duo_active": @(TerminusDuoGeneralSessionActive() ? YES : NO),
+            @"duo_pid": @0,
+            @"used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
+            @"requires_reboot": @YES,
+            @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
+            @"pump_ms": @(pumpMs),
+            @"kernel_ready": @YES,
+            @"error": message,
+        };
+    }
+    if (TerminusDuoGeneralSessionActive() &&
+        krw_duo_general_session_active()) {
+        remote_call_set_live_main_loop_pump(true, (unsigned)pumpMs);
+        pid_t pid = krw_duo_general_session_pid();
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[mcp] duo_init_hold: session already active; pump refreshed slice_ms=%d duo_pid=%d",
+            pumpMs, (int)pid]);
+        return @{
+            @"ok": @YES,
+            @"already_active": @YES,
+            @"path": @"already-active",
+            @"duo_active": @YES,
+            @"duo_pid": @(pid),
+            @"used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
+            @"requires_reboot": @NO,
+            @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
+            @"pump_ms": @(pumpMs),
+            @"kernel_ready": @YES,
+            @"error": @"",
+        };
+    }
+    if (TerminusDuoSessionUsedUp()) {
+        NSString *message =
+            @"Duo session already used up in this app process (usedUp=1): "
+            @"force-quit and reopen the app, run run_exploit, then duo_init_hold";
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[mcp] duo_init_hold refused: %@", message]);
+        return @{
+            @"ok": @NO,
+            @"already_active": @NO,
+            @"path": @"none",
+            @"duo_active": @NO,
+            @"duo_pid": @0,
+            @"used_up": @YES,
+            @"requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
+            @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
+            @"pump_ms": @(pumpMs),
+            @"kernel_ready": @YES,
+            @"error": message,
+        };
+    }
+    BOOL usedDuo = NO;
+    NSString *path = @"none";
+    NSString *errorText = @"";
+    BOOL started = KRECyanideStartRemoteSession(&usedDuo, &path, &errorText);
+    pid_t sessionPID = 0;
+    if (started) {
+        remote_call_set_live_main_loop_pump(true, (unsigned)pumpMs);
+        sessionPID = krw_duo_general_session_pid();
+        if (sessionPID <= 1) sessionPID = remote_call_current_pid();
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[mcp] duo_init_hold: session HELD pump ON slice_ms=%d path=%@ usedDuo=%d duo_active=%d duo_pid=%d requiresReboot=%d reopen_suffices=%d",
+            pumpMs, path, usedDuo ? 1 : 0,
+            TerminusDuoGeneralSessionActive() ? 1 : 0, (int)sessionPID,
+            TerminusDuoCleanupRequiresReboot() ? 1 : 0,
+            TerminusDuoCleanupReopenSuffices() ? 1 : 0]);
+        KRECyanideLogSessionState(@"duo_init_hold held session state");
+    } else {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[mcp] duo_init_hold FAILED path=%@ usedUp=%d requiresReboot=%d error=%@",
+            path, TerminusDuoSessionUsedUp() ? 1 : 0,
+            TerminusDuoCleanupRequiresReboot() ? 1 : 0, errorText]);
+    }
+    return @{
+        @"ok": @(started),
+        @"already_active": @NO,
+        @"path": path ?: @"none",
+        @"duo_active": @(TerminusDuoGeneralSessionActive() ? YES : NO),
+        @"duo_pid": @(started ? sessionPID : 0),
+        @"used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
+        @"requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
+        @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
+        @"pump_ms": @(pumpMs),
+        @"kernel_ready": @(kernel_session_ready() ? YES : NO),
+        @"error": started ? @"" : (errorText ?: @"duo session start failed"),
+    };
+}
+
+NSDictionary<NSString *, id> *KRECyanideMinimalRuntimeState(void) {
+    BOOL ready = kernel_session_ready() ? YES : NO;
+    BOOL duoActive = TerminusDuoGeneralSessionActive() ? YES : NO;
+    BOOL remoteDuo = remote_call_duo_session_active() ? YES : NO;
+    BOOL windowVisible = KRWHostedWindowIsVisible() ? YES : NO;
+    return @{
+        @"kernel_ready": @(ready),
+        @"kernel_active": @(kernel_session_active() ? YES : NO),
+        @"backend_active": @(terminus_backend_is_active() ? YES : NO),
+        @"krw_ready": @(krw_is_ready() ? YES : NO),
+        @"kernel_stopped": @(gKRECyanideStoppedCleanly && !ready),
+        @"duo_active": @(duoActive),
+        @"session_held": @(duoActive && remoteDuo),
+        @"duo_manager_active": @(krw_duo_general_session_active() ? YES : NO),
+        @"remote_duo_active": @(remoteDuo),
+        @"remote_local_state": @(remote_call_has_local_state() ? YES : NO),
+        @"used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
+        @"requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
+        @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
+        @"hosted_window_visible": @(windowVisible),
+        @"hosted_context_id": @(KRWHostedWindowContextId()),
+        @"hosted_ticks": @(KRWHostedWindowTickCount()),
     };
 }
