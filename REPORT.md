@@ -560,7 +560,7 @@ UI（Ready 画面の「C route: Hosted Overlay (SBS)」セクション:
 - 実機手順は README の「Device test procedure (owner, C route only)」を参照。実機結果は未検証
   （上記 12.3 の項目はオーナー実機テスト待ち）。
 
-### 12.5 1.1 build 2 の Entitlement Probe panic と 1.2 build 3 の修正
+### 12.5 1.1 build 2 の Entitlement Probe panic と 1.2 build 4 の修正
 
 - 実機報告: `hosted-overlay-latest` (f47abc4 / 1.1 build 2) で Entitlement Probe 押下後に
   kernel panic。panic は `sbflush` の `sb_empty_assert`: `cc 8 mbcnt 0 mb=mbtail=lastrecord
@@ -570,7 +570,7 @@ UI（Ready 画面の「C route: Hosted Overlay (SBS)」セクション:
 - つまり **アプリ側が何らかの理由で異常終了し、その終了経路で socket carrier の teardown が
   走らなかった**ことによる二次的な panic。probe 自体は read-only だが、旧 probe は
   self + 全プロセススナップショット + donor 6 プロセスの cs_blob 解析を一度に行っていた。
-- 1.2 build 3 の修正:
+- 1.2 build 4 の修正:
   - `KREEntitlementProbe` を **self-only** に分離（`KRESnapshotProcesses` も donor probe も
     呼ばない）。donor スキャンは `KREEntitlementProbeDonors` / UI の「Probe Donors」に分離。
   - csops → proc → p_textvp → vnode → ubc_info → cs_blob → OSEntitlements H/R → R → csops

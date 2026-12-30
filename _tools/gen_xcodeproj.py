@@ -465,7 +465,7 @@ common_target_settings = {
     "ARCHS": "arm64e",
     "CODE_SIGN_IDENTITY": "Apple Development",
     "CODE_SIGN_STYLE": "Automatic",
-    "CURRENT_PROJECT_VERSION": "3",
+    "CURRENT_PROJECT_VERSION": "4",
     "GENERATE_INFOPLIST_FILE": "NO",
     "HEADER_SEARCH_PATHS": [
         "$(SRCROOT)/app",

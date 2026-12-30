@@ -325,6 +325,9 @@ struct ContentView: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
                 .textSelection(.enabled)
+            Text("⚠️ KRW 実行中（socket carrier active）にアプリを強制終了・スワイプ終了しないでください。必ず「Stop / クリーンアップ」を押して carrier を復元してから終了してください。")
+                .font(.caption2)
+                .foregroundColor(.orange)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

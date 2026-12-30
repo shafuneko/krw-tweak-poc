@@ -29,7 +29,7 @@ for pushes to `hosted-overlay` and publishes:
 - Release tag **`hosted-overlay-latest`**: `KRWTweakPOC.ipa`, `KRWTweakPOC.ipa.sha256`,
   dylib variants + `tweak-dylibs.sha256`; also uploaded as the `KRWTweakPOC-ipa` artifact
   (30 days) on every run.
-- Unsigned IPA, bundle id `com.shafuneko.krwtweakpoc`, version `1.2 (3)`.
+- Unsigned IPA, bundle id `com.shafuneko.krwtweakpoc`, version `1.2 (4)`.
 
 Local build (macOS + Xcode) is the same as CI:
 

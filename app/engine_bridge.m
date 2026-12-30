@@ -212,8 +212,18 @@ BOOL KREStopExploit(KRELogBlock log) {
     if (!log) log = ^(NSString *line) {};
     // Restore any borrowed OSEntitlements pointer while KRW is still alive,
     // and hide/stop the hosted overlay window.
-    KREHostedOverlayShutdown();
-    KREHudResetForStop();
+    @try {
+        KREHostedOverlayShutdown();
+    } @catch (NSException *exception) {
+        log([NSString stringWithFormat:@"hosted cleanup exception: %@: %@",
+            exception.name, exception.reason ?: @"(no reason)"]);
+    }
+    @try {
+        KREHudResetForStop();
+    } @catch (NSException *exception) {
+        log([NSString stringWithFormat:@"HUD cleanup exception: %@: %@",
+            exception.name, exception.reason ?: @"(no reason)"]);
+    }
     KRESetWriteAccess(NO);
     if (!krw_is_ready()) {
         // A failed initialization can still leave cleanup pending inside KRW.
