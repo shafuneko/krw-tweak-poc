@@ -76,6 +76,8 @@ typedef NS_ENUM(NSInteger, KRECyanideOneShotStep) {
     KRECyanideOneShotStepHostedWindow,
     KRECyanideOneShotStepSpringBoardWindow,
     KRECyanideOneShotStepSpringBoardWebView,
+    KRECyanideOneShotStepSpringBoardWebViewNoHold,
+    KRECyanideOneShotStepSpringBoardHUDCleanup,
 };
 
 // SpringBoard-side state kept for the Hosted Window Test (keep-session mode):
@@ -100,6 +102,10 @@ static uint64_t gKRWSBTestWindow2 = 0;
 static uint64_t gKRWSBWebViewWindow = 0;
 static uint64_t gKRWSBWebView = 0;
 static BOOL gKRWSBWebViewShown = NO;
+static BOOL gKRWSBWebViewLightHTML = NO;
+static BOOL gKRWSBWebViewNoHold = NO;
+static double gKRWSBWebViewAutoHideSeconds = 0.0;
+static unsigned int gKRWSBHUDCleanupHiddenCount = 0;
 
 // Test A result cache copied into the one-shot result dictionary.
 static BOOL gKRWSBReg1OK = NO, gKRWSBReg2OK = NO;
@@ -214,6 +220,8 @@ static NSString *KRECyanideStepName(KRECyanideOneShotStep step) {
         case KRECyanideOneShotStepHostedWindow: return @"hosted-window-register";
         case KRECyanideOneShotStepSpringBoardWindow: return @"springboard-window-test-A";
         case KRECyanideOneShotStepSpringBoardWebView: return @"springboard-webview-test-C";
+        case KRECyanideOneShotStepSpringBoardWebViewNoHold: return @"springboard-webview-test-C2-no-hold";
+        case KRECyanideOneShotStepSpringBoardHUDCleanup: return @"springboard-hud-cleanup";
     }
     return @"unknown";
 }
@@ -1847,6 +1855,104 @@ static uint64_t KRECyanideFindSpringBoardWindowScene(uint64_t app) {
     return r_is_objc_ptr(scene) ? scene : 0;
 }
 
+static const uint64_t KRWSBHUDWindowTag = 0x4b525748ULL; // "KRWH"
+
+static void KRECyanideMarkSpringBoardHUDWindow(uint64_t win,
+                                                const char *identifier) {
+    if (!r_is_objc_ptr(win) || !identifier) return;
+    (void)r_msg2_main(win, "setTag:", KRWSBHUDWindowTag, 0, 0, 0);
+    BOOL tagOK = r_last_main_ok() ? YES : NO;
+    uint64_t ident = r_nsstr_retained(identifier);
+    BOOL identOK = NO;
+    if (ident) {
+        (void)r_msg2_main(win, "setAccessibilityIdentifier:", ident, 0, 0, 0);
+        identOK = r_last_main_ok() ? YES : NO;
+        r_release(ident);
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] sweep mark HUD window=0x%llx tag=0x%llx tag_ok=%d identifier=%s ident_ok=%d",
+        (unsigned long long)win, (unsigned long long)KRWSBHUDWindowTag,
+        tagOK ? 1 : 0, identifier, identOK ? 1 : 0]);
+}
+
+// Hides and releases nothing, but hides any SpringBoard window previously
+// marked by this harness (tag 0x4b525748 "KRWH" or accessibilityIdentifier
+// prefix "KRW"), including its subviews (e.g. WKWebView) so a no-hold Test C2
+// HUD left in SpringBoard can be dismissed by a fresh Duo session without
+// respringing. Only KRW-marked windows are touched.
+static unsigned int KRECyanideHideStaleSpringBoardHUDWindows(NSString *reason) {
+    uint64_t app = KRECyanideSpringBoardAppObject();
+    if (!r_is_objc_ptr(app)) {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] sweep(%@): SpringBoard app unavailable", reason ?: @"?"]);
+        return 0;
+    }
+    uint64_t windows = r_msg2_main(app, "windows", 0, 0, 0, 0);
+    BOOL windowsOK = r_is_objc_ptr(windows) && (r_last_main_ok() ? YES : NO);
+    if (!windowsOK) {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] sweep(%@): windows unavailable 0x%llx",
+            reason ?: @"?", (unsigned long long)windows]);
+        return 0;
+    }
+    long count = (long)(r_msg2_main(windows, "count", 0, 0, 0, 0) & 0xffffffffULL);
+    if (count > 64) count = 64;
+    unsigned int hiddenCount = 0;
+    for (long i = 0; i < count; i++) {
+        uint64_t w = r_msg2_main(windows, "objectAtIndex:", (uint64_t)i,
+                                 0, 0, 0);
+        if (!r_is_objc_ptr(w) || !(r_last_main_ok() ? YES : NO)) continue;
+        BOOL isKRW = NO;
+        BOOL tagMatched = NO;
+        if (r_responds(w, "tag")) {
+            uint64_t tag = r_msg2_main(w, "tag", 0, 0, 0, 0);
+            if ((r_last_main_ok() ? YES : NO) &&
+                (tag & 0xffffffffULL) == (KRWSBHUDWindowTag & 0xffffffffULL)) {
+                isKRW = YES;
+                tagMatched = YES;
+            }
+        }
+        NSString *ident = @"";
+        if (r_responds(w, "accessibilityIdentifier")) {
+            uint64_t istr = r_msg2_main(w, "accessibilityIdentifier",
+                                        0, 0, 0, 0);
+            if (r_is_objc_ptr(istr)) {
+                char buf[128] = {0};
+                if (r_read_nsstring(istr, buf, sizeof(buf))) {
+                    ident = [NSString stringWithUTF8String:buf] ?: @"";
+                    if ([ident hasPrefix:@"KRW"]) isKRW = YES;
+                }
+            }
+        }
+        if (!isKRW) continue;
+        hiddenCount++;
+        (void)r_msg2_main(w, "setHidden:", 1, 0, 0, 0);
+        BOOL hideOK = r_last_main_ok() ? YES : NO;
+        int hiddenSubviews = 0;
+        uint64_t subs = r_msg2_main(w, "subviews", 0, 0, 0, 0);
+        if (r_is_objc_ptr(subs)) {
+            long sc = (long)(r_msg2_main(subs, "count", 0, 0, 0, 0) & 0xffffffffULL);
+            if (sc > 32) sc = 32;
+            for (long j = 0; j < sc; j++) {
+                uint64_t sv = r_msg2_main(subs, "objectAtIndex:", (uint64_t)j,
+                                          0, 0, 0);
+                if (r_is_objc_ptr(sv)) {
+                    (void)r_msg2_main(sv, "setHidden:", 1, 0, 0, 0);
+                    hiddenSubviews++;
+                }
+            }
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] sweep(%@): HID stale HUD window=0x%llx tag_match=%d identifier=%@ hide_ok=%d hidden_subviews=%d (no release)",
+            reason ?: @"?", (unsigned long long)w, tagMatched ? 1 : 0,
+            ident.length ? ident : @"-", hideOK ? 1 : 0, hiddenSubviews]);
+    }
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] sweep(%@): scanned=%ld hidden_stale_hud_windows=%u",
+        reason ?: @"?", count, hiddenCount]);
+    return hiddenCount;
+}
+
 static uint64_t KRECyanideRemoteColorFromCIString(NSString *ciColor) {
     uint64_t color = r_msg2(r_class("UIColor"), "whiteColor", 0, 0, 0, 0);
     NSString *trimmed = [ciColor stringByTrimmingCharactersInSet:
@@ -2009,6 +2115,7 @@ static void KRECyanideRunSpringBoardWindowOp(BOOL *okOut, NSString **detailOut) 
         failReason = @"no SpringBoard UIWindowScene";
         goto finish;
     }
+    (void)KRECyanideHideStaleSpringBoardHUDWindows(@"testA-pre");
 
     passiveCls = r_class("AXUIPassiveWindow");
     uiWindowCls = r_class("UIWindow");
@@ -2040,6 +2147,7 @@ static void KRECyanideRunSpringBoardWindowOp(BOOL *okOut, NSString **detailOut) 
             (unsigned long long)win1, r_is_objc_ptr(win1) ? 1 : 0,
             r_is_objc_ptr(passiveCls) ? @"AXUIPassiveWindow" : @"UIWindow"]);
         if (r_is_objc_ptr(win1)) {
+            KRECyanideMarkSpringBoardHUDWindow(win1, "KRWTestAHUD");
             uint64_t levelNum = r_msg2(r_class("NSNumber"),
                                        "numberWithInt:", 10000010, 0, 0, 0);
             uint64_t keyLevel = r_nsstr_retained("windowLevel");
@@ -2322,6 +2430,18 @@ finish:;
     if (detailOut) *detailOut = detail;
 }
 
+static NSString *KRECyanideWebViewHTML(BOOL light, double autoHideSeconds) {
+    NSString *template = nil;
+    if (light) {
+        template = @"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{margin:0;padding:0;width:100vw;height:100vh;background:#0e1720;color:#eafff2;font-family:-apple-system,Menlo,monospace;overflow:hidden}#box{position:absolute;left:16px;top:110px;width:250px;padding:14px 16px;border-radius:16px;background:linear-gradient(135deg,#2ee08a,#0b9f63);color:#04140c;box-shadow:0 8px 24px rgba(0,0,0,.45)}#n{font-size:24px;font-weight:800;letter-spacing:1px}#sub{font-size:11px;opacity:.85;margin-top:4px}</style></head><body><div id=\"box\"><div id=\"n\">KRW LIGHT #0</div><div id=\"sub\">SpringBoard WKWebView (light: 1 s interval, no canvas) | <span id=\"t\">--:--:--</span><div id=\"h\"></div></div></div><script>var AUTO=__AUTO__,n=0,alive=true;function hide(){alive=false;clearInterval(iv);document.body.innerHTML='';document.documentElement.style.background='transparent';document.body.style.background='transparent';}function tick(){if(!alive)return;n++;document.getElementById('n').textContent='KRW LIGHT #'+n;document.getElementById('t').textContent=new Date().toLocaleTimeString();}var iv=setInterval(tick,1000);tick();if(AUTO>0){var end=Date.now()+AUTO*1000;setInterval(function(){if(!alive)return;var left=Math.max(0,Math.ceil((end-Date.now())/1000));document.getElementById('h').textContent='auto-clear in '+left+'s';},1000);setTimeout(hide,AUTO*1000);}</script></body></html>";
+    } else {
+        template = @"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{margin:0;padding:0;width:100vw;height:100vh;background:#0e1720;color:#eafff2;font-family:-apple-system,Menlo,monospace;overflow:hidden}#box{position:absolute;left:16px;top:110px;width:250px;padding:14px 16px;border-radius:16px;background:linear-gradient(135deg,#2ee08a,#0b9f63);color:#04140c;box-shadow:0 8px 24px rgba(0,0,0,.45)}#n{font-size:26px;font-weight:800;letter-spacing:1px}#sub{font-size:11px;opacity:.85;margin-top:4px}canvas{position:absolute;left:0;top:0}</style></head><body><canvas id=\"c\"></canvas><div id=\"box\"><div id=\"n\">KRW WEBVIEW #0</div><div id=\"sub\">SpringBoard WKWebView (heavy: canvas+RAF) | <span id=\"t\">--:--:--</span><div id=\"h\"></div></div></div><script>var AUTO=__AUTO__,n=0,alive=true,c=document.getElementById('c'),x=c.getContext('2d');function fit(){var r=window.devicePixelRatio||1;c.width=innerWidth*r;c.height=innerHeight*r;c.style.width=innerWidth+'px';c.style.height=innerHeight+'px';}addEventListener('resize',fit);fit();function hide(){alive=false;document.body.innerHTML='';document.documentElement.style.background='transparent';document.body.style.background='transparent';}function loop(){if(!alive)return;n++;document.getElementById('n').textContent='KRW WEBVIEW #'+n;document.getElementById('t').textContent=new Date().toLocaleTimeString();var r=window.devicePixelRatio||1;x.clearRect(0,0,c.width,c.height);x.fillStyle='rgba(46,224,138,.2)';x.beginPath();x.arc(c.width-90*r,210*r,(30+Math.sin(n/6)*10)*r,0,Math.PI*2);x.fill();requestAnimationFrame(loop);}loop();if(AUTO>0){var end=Date.now()+AUTO*1000;setInterval(function(){if(!alive)return;var left=Math.max(0,Math.ceil((end-Date.now())/1000));document.getElementById('h').textContent='auto-clear in '+left+'s';},1000);setTimeout(hide,AUTO*1000);}</script></body></html>";
+    }
+    int autoInt = autoHideSeconds > 0.0 ? (int)(autoHideSeconds + 0.5) : 0;
+    return [template stringByReplacingOccurrencesOfString:@"__AUTO__"
+        withString:[NSString stringWithFormat:@"%d", autoInt]];
+}
+
 // Test C: SpringBoard-owned AXUIPassiveWindow + WKWebView HTML fallback.
 // Same window recipe as Test A, with a WKWebView added as a subview and
 // loadHTMLString:baseURL: loading a self-contained HTML HUD (JS counter +
@@ -2346,6 +2466,7 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         failReason = @"SpringBoard app/scene/window class unavailable";
         goto finish;
     }
+    (void)KRECyanideHideStaleSpringBoardHUDWindows(@"testC-pre");
     {
         uint64_t alloc = r_msg2_main(winCls, "alloc", 0, 0, 0, 0);
         if (r_is_objc_ptr(alloc) && (r_last_main_ok() ? YES : NO)) {
@@ -2360,6 +2481,7 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
             failReason = @"SpringBoard window init failed";
             goto finish;
         }
+        KRECyanideMarkSpringBoardHUDWindow(win, "KRWWebViewHUD");
         uint64_t levelNum = r_msg2(r_class("NSNumber"),
                                    "numberWithInt:", 10000010, 0, 0, 0);
         uint64_t keyLevel = r_nsstr_retained("windowLevel");
@@ -2368,7 +2490,7 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
                               levelNum, keyLevel, 0, 0);
         }
         if (keyLevel) r_release(keyLevel);
-        uint64_t bg = KRECyanideRemoteColorFromCIString(@"0.05 0.08 0.10 0.01");
+        uint64_t bg = KRECyanideRemoteColorFromCIString(@"0.0 0.0 0.0 0.0");
         if (bg) (void)r_msg2_main(win, "setBackgroundColor:", bg, 0, 0, 0);
         KRECyanideRemoteClickThrough(win);
         gKRWSBWebViewWindow = win;
@@ -2424,10 +2546,27 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
             goto finish;
         }
         gKRWSBWebView = webView;
+        (void)r_msg2_main(webView, "setOpaque:", 0, 0, 0, 0);
+        uint64_t clearColor = r_msg2(r_class("UIColor"), "clearColor",
+                                     0, 0, 0, 0);
+        if (clearColor) {
+            (void)r_msg2_main(webView, "setBackgroundColor:", clearColor,
+                              0, 0, 0);
+        }
+        uint64_t scroll = r_msg2_main(webView, "scrollView", 0, 0, 0, 0);
+        if (r_is_objc_ptr(scroll)) {
+            if (clearColor) {
+                (void)r_msg2_main(scroll, "setBackgroundColor:", clearColor,
+                                  0, 0, 0);
+            }
+            (void)r_msg2_main(scroll, "setBounces:", 0, 0, 0, 0);
+            (void)r_msg2_main(scroll, "setScrollEnabled:", 0, 0, 0, 0);
+        }
         (void)r_msg2_main(win, "addSubview:", webView, 0, 0, 0);
         addOK = r_last_main_ok() ? YES : NO;
 
-        NSString *html = @"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{margin:0;padding:0;background:#0e1720;color:#eafff2;font-family:-apple-system,Menlo,monospace;overflow:hidden}#box{position:absolute;left:16px;top:110px;width:230px;padding:14px 16px;border-radius:16px;background:linear-gradient(135deg,#2ee08a,#0b9f63);color:#04140c;box-shadow:0 8px 24px rgba(0,0,0,.45)}#n{font-size:26px;font-weight:800;letter-spacing:1px}#sub{font-size:11px;opacity:.85;margin-top:4px}canvas{position:absolute;left:0;top:0}</style></head><body><canvas id=\"c\"></canvas><div id=\"box\"><div id=\"n\">KRW WEBVIEW #0</div><div id=\"sub\">SpringBoard WKWebView HTML fallback · <span id=\"t\">--:--:--</span></div></div><script>var n=0,c=document.getElementById('c'),x=c.getContext('2d');function fit(){var r=window.devicePixelRatio||1;c.width=innerWidth*r;c.height=innerHeight*r;c.style.width=innerWidth+'px';c.style.height=innerHeight+'px';}addEventListener('resize',fit);fit();function loop(){n++;document.getElementById('n').textContent='KRW WEBVIEW #'+n;document.getElementById('t').textContent=new Date().toLocaleTimeString();var r=window.devicePixelRatio||1;x.clearRect(0,0,c.width,c.height);x.fillStyle='rgba(46,224,138,.2)';x.beginPath();x.arc(c.width-90*r,210*r,(30+Math.sin(n/6)*10)*r,0,Math.PI*2);x.fill();requestAnimationFrame(loop);}loop();</script></body></html>";
+        NSString *html = KRECyanideWebViewHTML(gKRWSBWebViewLightHTML,
+                                               gKRWSBWebViewAutoHideSeconds);
         uint64_t htmlStr = r_nsstr_retained(html.UTF8String ?: "");
         if (htmlStr) {
             (void)r_msg2_main(webView, "loadHTMLString:baseURL:",
@@ -2442,10 +2581,13 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         winShown = showCallOK && hiddenReadOK && ((hiddenVal & 0xff) == 0);
         gKRWSBWebViewShown = winShown;
         KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[hosted] testC step5 win=0x%llx webView=0x%llx add_ok=%d load_html_ok=%d win_shown=%d isHidden=%d webview_desc=%@ win_desc=%@",
+            @"[hosted] testC step5 win=0x%llx webView=0x%llx add_ok=%d load_html_ok=%d win_shown=%d isHidden=%d light_html=%d no_hold=%d auto_hide_sec=%.0f webview_desc=%@ win_desc=%@",
             (unsigned long long)win, (unsigned long long)webView,
             addOK ? 1 : 0, loadOK ? 1 : 0, winShown ? 1 : 0,
             hiddenReadOK ? (int)(hiddenVal & 0xff) : -1,
+            gKRWSBWebViewLightHTML ? 1 : 0,
+            gKRWSBWebViewNoHold ? 1 : 0,
+            gKRWSBWebViewAutoHideSeconds,
             KRECyanideRemoteObjectDescription(webView, 200),
             KRECyanideRemoteObjectDescription(win, 200)]);
     }
@@ -2468,7 +2610,9 @@ finish:;
         gKRWSBWebViewShown = NO;
     }
     detail = [NSString stringWithFormat:
-        @"C(SpringBoard WKWebView HTML): webkit_handle=0x%llx win=0x%llx win_shown=%d webview=0x%llx webview_ok=%d add_ok=%d load_html_ok=%d%@",
+        @"C(SpringBoard WKWebView HTML): mode=%@ light_html=%d auto_hide_sec=%.0f webkit_handle=0x%llx win=0x%llx win_shown=%d webview=0x%llx webview_ok=%d add_ok=%d load_html_ok=%d%@",
+        gKRWSBWebViewNoHold ? @"no-hold" : @"held",
+        gKRWSBWebViewLightHTML ? 1 : 0, gKRWSBWebViewAutoHideSeconds,
         (unsigned long long)webkitHandle, (unsigned long long)win,
         winShown ? 1 : 0, (unsigned long long)webView,
         webViewOK ? 1 : 0, addOK ? 1 : 0, loadOK ? 1 : 0,
@@ -2476,6 +2620,20 @@ finish:;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[hosted] testC result ok=%d detail=%@", ok ? 1 : 0, detail]);
     if (okOut) *okOut = ok;
+    if (detailOut) *detailOut = detail;
+}
+
+static void KRECyanideRunSpringBoardHUDCleanupOp(BOOL *okOut,
+                                                 NSString **detailOut) {
+    KRECyanideMinimalLogLine(@"[hosted] testCleanup === SpringBoard KRW HUD window cleanup begin ===");
+    unsigned int hidden = KRECyanideHideStaleSpringBoardHUDWindows(@"cleanup-op");
+    gKRWSBHUDCleanupHiddenCount = hidden;
+    NSString *detail = [NSString stringWithFormat:
+        @"hidden_stale_hud_windows=%u (only KRW-tagged/identifier windows were hidden; subviews hidden; no release)",
+        hidden];
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] testCleanup result ok=1 detail=%@", detail]);
+    if (okOut) *okOut = YES;
     if (detailOut) *detailOut = detail;
 }
 
@@ -3060,6 +3218,14 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
                 opRan = YES;
                 KRECyanideRunSpringBoardWebViewOp(&opOK, &opDetail);
                 break;
+            case KRECyanideOneShotStepSpringBoardWebViewNoHold:
+                opRan = YES;
+                KRECyanideRunSpringBoardWebViewOp(&opOK, &opDetail);
+                break;
+            case KRECyanideOneShotStepSpringBoardHUDCleanup:
+                opRan = YES;
+                KRECyanideRunSpringBoardHUDCleanupOp(&opOK, &opDetail);
+                break;
         }
         uint64_t opEndNs = KRECyanideNowNs();
         KRECyanideMinimalLogLine([NSString stringWithFormat:
@@ -3253,6 +3419,20 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
         result[@"sb_c_webview_shown"] = @(gKRWSBWebViewShown ? YES : NO);
         result[@"sb_c_webview"] = @(gKRWSBWebView);
         result[@"sb_c_window"] = @(gKRWSBWebViewWindow);
+        result[@"sb_c_light"] = @(gKRWSBWebViewLightHTML ? YES : NO);
+        result[@"sb_c_auto_hide_sec"] = @(gKRWSBWebViewAutoHideSeconds);
+        result[@"sb_c_no_hold"] = @NO;
+    }
+    if (step == KRECyanideOneShotStepSpringBoardWebViewNoHold) {
+        result[@"sb_c_webview_shown"] = @(gKRWSBWebViewShown ? YES : NO);
+        result[@"sb_c_webview"] = @(gKRWSBWebView);
+        result[@"sb_c_window"] = @(gKRWSBWebViewWindow);
+        result[@"sb_c_light"] = @(gKRWSBWebViewLightHTML ? YES : NO);
+        result[@"sb_c_auto_hide_sec"] = @(gKRWSBWebViewAutoHideSeconds);
+        result[@"sb_c_no_hold"] = @YES;
+    }
+    if (step == KRECyanideOneShotStepSpringBoardHUDCleanup) {
+        result[@"sb_hud_cleanup_hidden"] = @(gKRWSBHUDCleanupHiddenCount);
     }
     return [result copy];
 }
@@ -3420,20 +3600,69 @@ NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWindowTest(void) {
     return result;
 }
 
-NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTest(void) {
-    KRECyanideMinimalLogLine(@"[hosted] === Test C SpringBoard WKWebView HTML fallback begin (AXUIPassiveWindow full-screen + WKWebView loadHTMLString; session held until Stop) ===");
-    NSDictionary<NSString *, id> *result =
-        KRECyanideRunOneShotWithContext(KRECyanideOneShotStepSpringBoardWebView,
-                                        nil, 0, YES);
+NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTestEx(BOOL lightHTML,
+                                                                        BOOL holdSession,
+                                                                        double autoHideSeconds) {
+    gKRWSBWebViewLightHTML = lightHTML ? YES : NO;
+    gKRWSBWebViewNoHold = holdSession ? NO : YES;
+    gKRWSBWebViewAutoHideSeconds = autoHideSeconds > 0.0 ? autoHideSeconds : 0.0;
+    gKRWSBWebViewShown = NO;
+    KRECyanideOneShotStep step = holdSession ?
+        KRECyanideOneShotStepSpringBoardWebView :
+        KRECyanideOneShotStepSpringBoardWebViewNoHold;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[hosted] === Test C SpringBoard WKWebView end: ok=%d init_ok=%d op_ok=%d session_held=%d webview_shown=%d webview=0x%llx window=0x%llx detail=%@ error=%@ ===",
+        @"[hosted] === %@ begin (AXUIPassiveWindow full-screen + WKWebView loadHTMLString; light_html=%d hold_session=%d auto_hide_sec=%.0f; %@) ===",
+        holdSession ? @"Test C" : @"Test C2",
+        lightHTML ? 1 : 0, holdSession ? 1 : 0,
+        gKRWSBWebViewAutoHideSeconds,
+        holdSession ? @"Duo session held until Stop cleans up"
+                    : @"Duo session stops immediately; window/webview intentionally left alive in SpringBoard"]);
+    NSDictionary<NSString *, id> *result =
+        KRECyanideRunOneShotWithContext(step, nil, 0, holdSession);
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] === %@ end: ok=%d init_ok=%d op_ok=%d session_held=%d stop_ok=%d against_used_up=%d webview_shown=%d webview=0x%llx window=0x%llx light_html=%d auto_hide_sec=%.0f detail=%@ error=%@ ===",
+        holdSession ? @"Test C" : @"Test C2",
         [result[@"ok"] boolValue] ? 1 : 0,
         [result[@"init_ok"] boolValue] ? 1 : 0,
         [result[@"op_ok"] boolValue] ? 1 : 0,
         [result[@"session_held"] boolValue] ? 1 : 0,
+        [result[@"stop_ok"] boolValue] ? 1 : 0,
+        [result[@"used_up"] boolValue] ? 1 : 0,
         [result[@"sb_c_webview_shown"] boolValue] ? 1 : 0,
         [result[@"sb_c_webview"] unsignedLongLongValue],
         [result[@"sb_c_window"] unsignedLongLongValue],
+        [result[@"sb_c_light"] boolValue] ? 1 : 0,
+        [result[@"sb_c_auto_hide_sec"] doubleValue],
+        result[@"op_detail"] ?: @"",
+        result[@"error"] ?: @""]);
+    if (!holdSession && [result[@"ok"] boolValue]) {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] Test C2 note: Duo session STOPPED (session_held=0 stop_ok=%d alive=%d used_up=%d); SpringBoard HUD window/webview intentionally left alive with NO held session. HTML auto-clears its content after %.0f s; relaunch app and press Cleanup Old HUD Windows (fresh Duo session) or respring/reboot to remove sooner.",
+            [result[@"stop_ok"] boolValue] ? 1 : 0,
+            [result[@"springboard_alive_after_stop"] boolValue] ? 1 : 0,
+            [result[@"used_up"] boolValue] ? 1 : 0,
+            gKRWSBWebViewAutoHideSeconds]);
+    }
+    return result;
+}
+
+NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTest(void) {
+    return KRECyanideMinimalSpringBoardWebViewTestEx(NO, YES, 0.0);
+}
+
+NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardHUDCleanup(void) {
+    KRECyanideMinimalLogLine(@"[hosted] === Cleanup Old HUD Windows begin (one Duo session: hide KRW-tagged SpringBoard HUD windows + subviews; no release; immediate stop) ===");
+    NSDictionary<NSString *, id> *result =
+        KRECyanideRunOneShotWithContext(KRECyanideOneShotStepSpringBoardHUDCleanup,
+                                        nil, 0, NO);
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[hosted] === Cleanup Old HUD Windows end: ok=%d init_ok=%d op_ok=%d hidden=%u stop_ok=%d alive=%d detail=%@ error=%@ ===",
+        [result[@"ok"] boolValue] ? 1 : 0,
+        [result[@"init_ok"] boolValue] ? 1 : 0,
+        [result[@"op_ok"] boolValue] ? 1 : 0,
+        [result[@"sb_hud_cleanup_hidden"] unsignedIntValue],
+        [result[@"stop_ok"] boolValue] ? 1 : 0,
+        [result[@"springboard_alive_after_stop"] boolValue] ? 1 : 0,
         result[@"op_detail"] ?: @"",
         result[@"error"] ?: @""]);
     return result;
