@@ -853,37 +853,16 @@ bool krw_persistence_stamps_match_current_boot(NSString *savedUUID,
     return saved > 0 && llabs(saved - current) <= 120;
 }
 
-BOOL krw_duo_general_session_active(void) { return NO; }
-void krw_duo_general_session_stop(void) {}
+// krw_duo_general_session_stop / _active / _pid / _generation / _call_name /
+// _read / _write are already defined by krw-engine's app/remotecall/
+// duo_milestone.m; only the symbols RemoteCall.m references that krw-engine
+// does not provide are stubbed below.
 KRWDuoSessionLoss krw_duo_general_session_loss(void) {
     return KRWDuoSessionLossNone;
-}
-pid_t krw_duo_general_session_pid(void) { return -1; }
-uint64_t krw_duo_general_session_generation(void) { return 0; }
-BOOL krw_duo_general_call_name(const char *name, const uint64_t *args,
-                               uint64_t *result, NSError **error) {
-    (void)name; (void)args; (void)result;
-    if (error) *error = [NSError errorWithDomain:@"CyanideCompat" code:1
-        userInfo:@{NSLocalizedDescriptionKey: @"Duo general session is not active (TaskRop path)"}];
-    return NO;
 }
 BOOL krw_duo_general_call_address(uint64_t address, const uint64_t *args,
                                   uint64_t *result, NSError **error) {
     (void)address; (void)args; (void)result;
-    if (error) *error = [NSError errorWithDomain:@"CyanideCompat" code:1
-        userInfo:@{NSLocalizedDescriptionKey: @"Duo general session is not active (TaskRop path)"}];
-    return NO;
-}
-BOOL krw_duo_general_read(uint64_t address, void *buffer, size_t size,
-                          NSError **error) {
-    (void)address; (void)buffer; (void)size;
-    if (error) *error = [NSError errorWithDomain:@"CyanideCompat" code:1
-        userInfo:@{NSLocalizedDescriptionKey: @"Duo general session is not active (TaskRop path)"}];
-    return NO;
-}
-BOOL krw_duo_general_write(uint64_t address, const void *buffer, size_t size,
-                           NSError **error) {
-    (void)address; (void)buffer; (void)size;
     if (error) *error = [NSError errorWithDomain:@"CyanideCompat" code:1
         userInfo:@{NSLocalizedDescriptionKey: @"Duo general session is not active (TaskRop path)"}];
     return NO;
