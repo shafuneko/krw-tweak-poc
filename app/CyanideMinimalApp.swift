@@ -14,10 +14,10 @@ struct CyanideMinimalApp: App {
 
 final class CyanideMinimalModel: ObservableObject {
     @Published var logs: String = ""
-    @Published var status: String = "Idle. Step 1: Run Exploit. Step 2: RemoteCall Init Test only."
+    @Published var status: String = "Idle. Step 1: Run Exploit. Then pick ONE one-shot test (Init → op → stop)."
     @Published var busy: Bool = false
     @Published var exploitReady: Bool = false
-    @Published var remoteState: Bool = false
+    @Published var sessionConsumed: Bool = false
     @Published var logPath: String = ""
 
     private var timer: Timer?
@@ -25,7 +25,7 @@ final class CyanideMinimalModel: ObservableObject {
 
     init() {
         logPath = KRECyanideMinimalLogPath()
-        KRECyanideMinimalLogLine("[app] Cyanide minimal M1 build launched (init-only RemoteCall test)")
+        KRECyanideMinimalLogLine("[app] Cyanide minimal M1.5 build launched (one-shot Init->op->Stop tests; session is never held)")
         refreshLogs()
         timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             self?.refreshLogs()
@@ -56,15 +56,15 @@ final class CyanideMinimalModel: ObservableObject {
         refreshLogs()
         workQueue.async { [weak self] in
             let result = KRECyanideMinimalKernelStart()
-            let ok = (result["ok"] as? NSNumber)?.boolValue ?? false
-            let rc = (result["rc"] as? NSNumber)?.intValue ?? -999
-            let base = result["kernel_base"] as? String ?? "?"
-            let slide = result["kernel_slide"] as? String ?? "?"
-            let profile = result["profile"] as? String ?? "?"
-            let ready = (result["kernel_ready"] as? NSNumber)?.boolValue ?? false
+            let ok = (Self.value("ok", in: result) as? NSNumber)?.boolValue ?? false
+            let rc = (Self.value("rc", in: result) as? NSNumber)?.intValue ?? -999
+            let base = Self.value("kernel_base", in: result) as? String ?? "?"
+            let slide = Self.value("kernel_slide", in: result) as? String ?? "?"
+            let profile = Self.value("profile", in: result) as? String ?? "?"
+            let ready = (Self.value("kernel_ready", in: result) as? NSNumber)?.boolValue ?? false
             let statusText: String
             if ok {
-                statusText = "Step 1 OK — READY: kernel_session_start rc=\(rc), kernel_base=\(base), slide=\(slide), profile=\(profile). Now press Step 2 (RemoteCall Init Test)."
+                statusText = "Step 1 OK — READY: kernel_session_start rc=\(rc), kernel_base=\(base), slide=\(slide), profile=\(profile). Choose ONE one-shot test below (one session per app launch)."
             } else {
                 statusText = "Step 1 FAILED: kernel_session_start rc=\(rc), kernel_ready=\(ready). See log."
             }
@@ -78,63 +78,120 @@ final class CyanideMinimalModel: ObservableObject {
         }
     }
 
-    func runRemoteInitOnly() {
+    // MARK: - One-shot tests (Init -> op -> immediate Stop)
+
+    func runInitStop() {
+        runOneShot(label: "Init → Stop (no remote call)", step: "init-stop") {
+            KRECyanideMinimalOneShotInitStop()
+        }
+    }
+
+    func runGetpid() {
+        runOneShot(label: "Init → getpid (1x) → Stop", step: "getpid") {
+            KRECyanideMinimalOneShotGetpid()
+        }
+    }
+
+    func runMemory() {
+        runOneShot(label: "Init → malloc/write/read/free → Stop", step: "memory") {
+            KRECyanideMinimalOneShotMemory()
+        }
+    }
+
+    func runAppWindows() {
+        runOneShot(label: "Init → sharedApplication/windows → Stop", step: "app-windows") {
+            KRECyanideMinimalOneShotAppWindows()
+        }
+    }
+
+    func runViewSetTag() {
+        runOneShot(label: "Init → UIView setTag:1337 → Stop", step: "uiview-settag") {
+            KRECyanideMinimalOneShotViewSetTag()
+        }
+    }
+
+    func runProcessInfo() {
+        runOneShot(label: "Init → NSProcessInfo processIdentifier → Stop", step: "nsprocessinfo") {
+            KRECyanideMinimalOneShotProcessInfo()
+        }
+    }
+
+    private func runOneShot(label: String, step: String, call: @escaping () -> Any) {
         guard !busy else { return }
         guard exploitReady else {
             status = "Run Step 1 (kernel_session_start) first."
             return
         }
+        guard !sessionConsumed else {
+            status = "Duo session already consumed in this app launch (usedUp=1). Force-quit and reopen the app, run Step 1 again, then choose the next one-shot test."
+            return
+        }
         busy = true
-        status = "Step 2: Cyanide RemoteCall session init only (Duo general session on this target; no getpid/objc)…"
-        KRECyanideMinimalLogLine("[ui] Step 2 button pressed: Cyanide RemoteCall session init only")
+        status = "\(label): opening session, running op, then stopping immediately (no hold)…"
+        KRECyanideMinimalLogLine("[ui] one-shot button pressed: step=\(step) (Init -> op -> immediate Stop; never held)")
         refreshLogs()
         workQueue.async { [weak self] in
-            let result = KRECyanideMinimalRemoteCallInitOnly()
-            let ok = (result["ok"] as? NSNumber)?.boolValue ?? false
-            let rc = (result["rc"] as? NSNumber)?.intValue ?? -999
-            let path = result["path"] as? String ?? "?"
-            let failure = result["failure"] as? NSNumber ?? 0
-            let failureText = (result["failure_description"] as? String)
-                ?? (result["error"] as? String) ?? ""
-            let targetPID = (result["target_pid"] as? NSNumber)?.intValue ?? -1
-            let duoPID = (result["duo_pid"] as? NSNumber)?.intValue ?? -1
-            let localState = (result["has_local_state"] as? NSNumber)?.boolValue ?? false
-            let statusText: String
-            if ok {
-                statusText = "Step 2 INIT PASS: path=\(path) rc=0, target_pid=\(targetPID), duo_pid=\(duoPID), local_state=\(localState). INIT ONLY — no getpid/malloc/objc was called."
+            let result = call()
+            let initOK = (Self.value("init_ok", in: result) as? NSNumber)?.boolValue ?? false
+            let opRan = (Self.value("op_ran", in: result) as? NSNumber)?.boolValue ?? false
+            let opOK = (Self.value("op_ok", in: result) as? NSNumber)?.boolValue ?? false
+            let stopOK = (Self.value("stop_ok", in: result) as? NSNumber)?.boolValue ?? false
+            let path = Self.value("path", in: result) as? String ?? "?"
+            let detail = Self.value("op_detail", in: result) as? String ?? ""
+            let errorText = Self.value("error", in: result) as? String ?? ""
+            let holdMs = (Self.value("hold_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+            let stopMs = (Self.value("stop_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+            let sessionPID = (Self.value("session_pid", in: result) as? NSNumber)?.intValue ?? -1
+            let alive = (Self.value("springboard_alive_after_stop", in: result) as? NSNumber)?.boolValue ?? false
+            let usedUp = (Self.value("used_up", in: result) as? NSNumber)?.boolValue ?? true
+            let requiresReboot = (Self.value("requires_reboot", in: result) as? NSNumber)?.boolValue ?? false
+            let reinitAttempted = (Self.value("reinit_attempted", in: result) as? NSNumber)?.boolValue ?? false
+            let reinitStarted = (Self.value("reinit_started", in: result) as? NSNumber)?.boolValue ?? false
+            let reinitError = Self.value("reinit_error", in: result) as? String ?? ""
+
+            let holdText = String(format: "%.1f", holdMs)
+            let stopText = String(format: "%.1f", stopMs)
+            var summary: String
+            if initOK && opOK && stopOK {
+                let opText = opRan ? detail : "no remote call"
+                summary = "INIT PASS — \(label): \(opText) — STOPPED (hold \(holdText) ms, no hold kept; stop \(stopText) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0))."
+            } else if !initOK {
+                summary = "INIT FAILED: \(label) (path=\(path)): \(errorText.isEmpty ? "see log" : errorText)"
+            } else if !opOK {
+                summary = "INIT PASS, OP FAILED: \(label): \(detail). STOPPED (hold \(holdText) ms, alive=\(alive ? 1 : 0))."
             } else {
-                statusText = "Step 2 INIT FAILED: path=\(path) rc=\(rc), failure=\(failure) (\(failureText)), target_pid=\(targetPID). See log."
+                summary = "INIT+OP PASS, STOP/CLEANUP ISSUE: \(label): stop_ok=0 stop=\(stopText) ms requiresReboot=\(requiresReboot ? 1 : 0)."
             }
+            if reinitAttempted && !reinitStarted {
+                summary += " Same-process re-init refused as expected by Cyanide beta-7 (\(reinitError.isEmpty ? "usedUp" : reinitError))."
+            } else if reinitAttempted && reinitStarted {
+                summary += " Unexpected same-process re-init succeeded; stopped again."
+            }
+            if usedUp {
+                summary += " Duo session consumed (1 per app launch) — force-quit & reopen the app for the next one-shot test."
+            }
+            if requiresReboot {
+                summary += " cleanup requires reboot before another attempt."
+            }
+            let finalSummary = summary
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
-                self.remoteState = ok || localState
-                self.status = statusText
+                if usedUp { self.sessionConsumed = true }
+                self.status = finalSummary
                 self.refreshLogs()
             }
         }
     }
 
-    func runDestroy() {
-        guard !busy else { return }
-        busy = true
-        status = "Calling destroy_remote_call()…"
-        workQueue.async { [weak self] in
-            let result = KRECyanideMinimalRemoteCallDestroy()
-            let ok = (result["ok"] as? NSNumber)?.boolValue ?? false
-            let rc = (result["rc"] as? NSNumber)?.intValue ?? -999
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.busy = false
-                if ok {
-                    self.remoteState = false
-                    self.status = "destroy_remote_call OK (rc=\(rc))."
-                } else {
-                    self.status = "destroy_remote_call rc=\(rc). See log."
-                }
-                self.refreshLogs()
-            }
+    private static func value(_ key: String, in result: Any) -> Any? {
+        if let dictionary = result as? [String: Any] {
+            return dictionary[key]
         }
+        if let dictionary = result as? NSDictionary {
+            return dictionary[key]
+        }
+        return nil
     }
 }
 
@@ -142,10 +199,10 @@ struct CyanideMinimalView: View {
     @ObservedObject var model: CyanideMinimalModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Cyanide beta-7 minimal — M1 RemoteCall Init Test")
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Cyanide beta-7 minimal — M1.5 one-shot RemoteCall tests")
                 .font(.headline)
-            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Step 2 only opens Cyanide's RemoteCall session for SpringBoard: on iPhone18,3/24B156 (42-bit Duo) that is Cyanide's own TerminusDuoGeneralSessionStart path; TaskRop init_remote_call(\"SpringBoard\", false) is its non-Duo fallback. Step 2 does not call getpid, malloc or objc_msgSend. Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
+            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Every Step 2 button is ONE-SHOT: open Cyanide's SpringBoard RemoteCall session (Duo general session on this 42-bit target; TaskRop init_remote_call fallback otherwise), run at most ONE operation, then call TerminusDuoGeneralSessionStop() immediately — the session is never held. Cyanide's Duo worker accepts one session per app process, so one press consumes this app launch: force-quit and reopen before the next test. Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
 
@@ -154,38 +211,35 @@ struct CyanideMinimalView: View {
             } label: {
                 Label("1. Run Exploit (Cyanide kernel_session_start)",
                       systemImage: "bolt.fill")
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .frame(maxWidth: .infinity, minHeight: 38)
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.busy)
 
-            Button {
-                model.runRemoteInitOnly()
-            } label: {
-                Label("2. RemoteCall Init Test (Cyanide path)",
-                      systemImage: "link.circle.fill")
-                    .frame(maxWidth: .infinity, minHeight: 40)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.orange)
-            .disabled(model.busy || !model.exploitReady)
-
             HStack {
-                if model.remoteState {
-                    Button(role: .destructive) {
-                        model.runDestroy()
-                    } label: {
-                        Label("Stop RemoteCall Session (cleanup)", systemImage: "xmark.circle")
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(model.busy)
-                }
                 Spacer()
                 Text(model.busy ? "Busy…" : (model.exploitReady ? "READY — KRW ready" : "Not READY"))
                     .font(.caption2.monospaced())
                     .foregroundColor(model.exploitReady ? .green : .secondary)
             }
-            .font(.caption)
+
+            if model.exploitReady {
+                Text("Step 2 — ONE-SHOT tests (each press = Init → op → immediate Stop; use ONE per app launch)")
+                    .font(.caption2.bold())
+                    .foregroundColor(.orange)
+                oneShotButton("2a. Init → Stop (no remote call)") { model.runInitStop() }
+                oneShotButton("2b. Init → getpid (1x) → Stop") { model.runGetpid() }
+                oneShotButton("2c. Init → malloc/write/read/free → Stop") { model.runMemory() }
+                oneShotButton("2d. Init → sharedApplication/windows → Stop") { model.runAppWindows() }
+                oneShotButton("2e. Init → UIView setTag:1337 → Stop") { model.runViewSetTag() }
+                oneShotButton("2f. Init → NSProcessInfo processIdentifier → Stop") { model.runProcessInfo() }
+            }
+
+            if model.sessionConsumed {
+                Text("Duo session consumed (usedUp=1). Force-quit and reopen the app, then Run Exploit again before pressing another one-shot test. Same-process re-init is refused by Cyanide beta-7 by design.")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+            }
 
             Text(model.status)
                 .font(.caption.monospaced())
@@ -214,5 +268,22 @@ struct CyanideMinimalView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
         }
+    }
+
+    private func oneShotButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "play.circle")
+                Text(title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer()
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity, minHeight: 30)
+        }
+        .buttonStyle(.bordered)
+        .tint(.orange)
+        .disabled(model.busy || !model.exploitReady || model.sessionConsumed)
     }
 }

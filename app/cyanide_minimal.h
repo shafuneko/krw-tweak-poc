@@ -2,14 +2,16 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// Minimal M0/M1 build: full vendored Cyanide beta-7 Terminus/KRW + TaskRop
+// Minimal M1/M1.5 build: full vendored Cyanide beta-7 Terminus/KRW + TaskRop
 // stack (unmodified), no krw-engine kernel runtime.
 // Step 1 runs Cyanide's kernel_session_start().
-// Step 2 runs only Cyanide's RemoteCall session init for SpringBoard:
-//   - on 42-bit Duo targets (iPhone18,3/24B156) Cyanide's own path
-//     TerminusDuoGeneralSessionStartWithLogger() (its Settings UI path);
-//   - on non-Duo targets the TaskRop fallback init_remote_call("SpringBoard", false).
-// Step 2 never calls getpid, malloc, remote_read/write or objc_msgSend.
+// Step 2 tests are ONE-SHOT: each call opens Cyanide's SpringBoard RemoteCall
+// session (Duo general session on 42-bit Duo targets, TaskRop
+// init_remote_call("SpringBoard", false) fallback), runs at most one
+// operation, and stops the session immediately. The session is never held.
+// Cyanide's Duo worker allows one session per app process (usedUp=1 after a
+// session), so one test consumes the current app launch; relaunch the app
+// before running another test.
 
 // Appends one line to Documents/krw-engine.log and Documents/krw-tweak-inject.log
 // with a timestamp, flushing and fsyncing both files immediately so the trace
@@ -26,13 +28,15 @@ FOUNDATION_EXPORT NSString *KRECyanideMinimalReadLog(NSUInteger maxBytes);
 // offsets_init, target_profile/kernelcache/KASLR, ksafe, kutils).
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalKernelStart(void);
 
-// Step 2: only RemoteCall session init for SpringBoard through Cyanide beta-7's
-// vendored path (Duo general session when supported, else TaskRop
-// init_remote_call("SpringBoard", false)). Does not run getpid or any objc_msgSend.
-FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallInitOnly(void);
-
-// Optional cleanup if init succeeded.
-FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallDestroy(void);
+// Step 2 one-shot tests: Init -> (optional single operation) -> immediate Stop.
+// Each returns a dictionary with ok/init_ok/path/step/op_ran/op_ok/op_detail/
+// stop_ok/hold_ms/used_up/requires_reboot/springboard_alive_after_stop/error.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotInitStop(void);
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotGetpid(void);
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotMemory(void);
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotAppWindows(void);
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotViewSetTag(void);
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotProcessInfo(void);
 
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void);
 

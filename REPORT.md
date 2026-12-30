@@ -1,8 +1,9 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
-> **現行構成（2026-12-30 以降の Minimal M1）は §14 を参照。**
-> §1〜§13 は以前の krw-engine ベース構成（`cyanide_compat.m` 経由）の記録であり、
-> §13 の混成構成は実機 panic を受けて廃止・`cyanide_compat.m` は削除済み。
+> **現行構成（2026-12-30 21:15 の実機ログ対応後）は §15 を参照。**
+> §14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
+> （`cyanide_compat.m` 経由）の記録であり、§13 の混成構成は実機 panic を受けて廃止・
+> `cyanide_compat.m` は削除済み。
 
 対象: iPhone 17 (iPhone18,3) / iOS 27.2.1 (24B156) / 非 JB / Terminus kernel R/W + Duo RemoteCall
 制約: **注入対象は SpringBoard のみ。ゲームプロセスには一切注入しない**（コード上も SpringBoard 固定）。
@@ -768,3 +769,132 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 2. 起動 → **1. Run Exploit (Cyanide kernel_session_start)** → `Step 1 OK — READY` を待つ。
 3. **2. RemoteCall Init Test (Cyanide path)** を 1 回押す。`Step 2 INIT PASS: path=… rc=0, target_pid=…, duo_pid=…, local_state=…` または `Step 2 INIT FAILED: …` が画面とログに出る（getpid/malloc/objc は未実行）。
 4. `Documents/krw-engine.log`（同一内容：`Documents/krw-tweak-inject.log`）を共有する。init PASS なら §14.8 の次段へ進む。
+
+---
+
+## 15. M1.5: Duo general session を hold しない one-shot 化（37de8ae 実機ログ対応）
+
+### 15.1 37de8ae の実機ログで確認できたこと
+
+- **M1（RemoteCall init）は PASS した**:
+  - 21:15:16 Step 1 `kernel_session_start()` rc=0, ready=1, profile=`iphone18,3-24B156`, KRW ready（base=`0xfffffe004d2c8000`, slide=`0x462bc000`）。
+  - 21:15:25 Step 2 → `[duo] RC DUO PAC_SELF_TEST fallback=no-ptrauth` → `RC DUO GENERAL_READY pid=37` →
+    `[M1] TerminusDuoGeneralSessionStart=1 error=none duoSessionActive=1 remoteCallDuoActive=1 localState=1 duoPID=37 generation=… remote_call_pid=37` → `started=1`。
+  - **no-ptrauth フォールバックで SpringBoard の Duo general session が実機で通った。**
+- **その後、セッションを保持したまま放置すると SpringBoard が落ちた**:
+  - `general-session:release-run-loop … remote-run-loop seconds=3` が周期的に出続けた（21:15:26, 21:15:41, 21:15:56, 21:16:08 …）。
+  - 21:17:11 に `RC DUO TARGET_GONE phase=general-session:release-run-loop target=SpringBoard pid=37 held_s=75.3` → `GENERAL_LOST` →
+    `CLEANUP dummy_quarantined=1 reboot_required=1` → SpringBoard が落ちた（respring した可能性が高い）。
+  - 21:17:23 の再 Init は `TerminusDuoGeneralSessionStart=0 error=Close Cyanide and open it again before the next run`（`usedUp=1`）で失敗。
+
+### 15.2 原因と Cyanide beta-7 本体の使い方（vendored code の確認結果）
+
+**hold の仕組み（`vendor/cyanide/Cyanide/terminus/sources/krw/duo_milestone.m`）**
+
+- general session は SpringBoard のメインスレッドを `0x401` の return trap で park し、`RCDuoGeneralSessionLoop` が
+  コマンド待ちの間もそのスレッドを保持する。
+- hold 管理の定数（~1727 行）: `RCDuoHoldBudgetSeconds = 12`, `RCDuoHoldReleaseSeconds = 3`, `RCDuoHoldReleaseTries = 3`,
+  `RCDuoHoldLimitSeconds = 45`, `RCDuoReturnWaitLimitSeconds = 75`。
+- release 可能なターゲットでは **12 秒 hold するごとに 3 秒だけ** SpringBoard の main run loop を実行し、NSOperation の probe で main queue が
+  実際に動いたかを確認する（`RCDuoGeneralReleaseHold`）。serve されなければ hold 時間はリセットされず、45 秒の hard limit で抜けるか、
+  それ以前に SpringBoard が watchdog に殺される。今回の `held_s=75.3` の `TARGET_GONE` は後者で、**「何もせずセッションを持ち続ける」用途は想定外**。
+- 長期保持用の API として `krw_duo_general_set_live_pump(BOOL enabled, unsigned sliceMs)`（`remote_call_set_live_main_loop_pump` 経由、
+  25–200 ms スライス）は存在するが、これは **live tweak**（StatBar / NSBar 等）のためのもので、Cyanide 本体も
+  `settings_terminus_live_pump_needed()` が真になる場合（live loop 実行中・ツールが run loop を必要とする時・アプリが background/inactive の時）だけ有効にする。
+  今回のように「init しただけで何もしない」場合は使うべきでない。
+
+**Cyanide 本体はどう使っているか（upstream `Cyanide/SettingsViewController.m` / `terminus_duo_selftest.m`）**
+
+- 非 live の run は `settings_ensure_springboard_remote_call_locked()` で session を開き、tweaks / QuickLoader を適用し、
+  `settings_has_persistent_springboard_remote_call_user()` が偽なら
+  `settings_destroy_springboard_remote_call_locked_internal_ex("non-live run complete", YES, YES)` → `TerminusDuoGeneralSessionStop()` で**即終了**する（~12077 行）。
+  ログにも `[OK] SpringBoard channel released — no persistent hooks.` を出す。
+- Duo の `r_*` セルフテスト（`TerminusDuoObjCTest`, ~11228–11250 行）は
+  `TerminusDuoGeneralSessionStart` → `r_class("SBIconController")` / `r_msg2` / `r_msg2_main` を数回 → `TerminusDuoGeneralSessionStop()` を**即実行**する。
+- セッションを開いたままにするのは permanent な live tweak だけで、その場合も live pump を有効にする。
+  QuickLoader / overlay-poc も「run の中で session を開き、JS を実行し、run 終了時に non-live なら閉じる」流れで動いている。
+- したがって今回の正しい形は **「1 操作ごとに Init → 操作 → 即 Stop（hold しない）」** であり、Cyanide 本体の非 live 実行と同じ。
+
+**`usedUp` の意味（`vendor/cyanide/Cyanide/kexploit/terminus_duo_selftest.m`）**
+
+- `gTerminusDuoWorkerUsed` は `TerminusDuoStartWorker()`（`RCDuoWorkerIOServer()` を 1 回だけ起動）で `YES` になり、**二度とリセットされない**。
+  worker は 1 connection を処理して終了する設計（コメント: "The worker accepts one connection and then ends, so a process gets one session."）。
+- `TerminusDuoSessionUsedUp() = !terminus_backend_is_helper_client() && gTerminusDuoWorkerUsed && !TerminusDuoGeneralSessionActive()`。
+- よって **同一アプリプロセス内では、graceful stop 後も GENERAL_LOST 後も再 Init は不可**で、
+  `Close Cyanide and open it again before the next run` が返る（21:17:23 のログと一致）。
+  解決はアプリの force-quit → 再起動（新プロセス = 新 worker）。clean stop なら `TerminusDuoCleanupRequiresReboot()=0` なので**端末再起動は不要**。
+  GENERAL_LOST 時は cleanup が `dummy_quarantined=1 reboot_required=1` を出したが、SpringBoard が再起動して旧 pid が消えていれば
+  `TerminusDuoCleanupRequiresReboot()` は旧 pid の ESRCH を検出して自動的に false になる。新ビルドは stop 後の値をログに出すので実機で確認できる。
+
+### 15.3 実装（M1.5: すべて one-shot、hold なし）
+
+`app/cyanide_minimal_bridge.m` / `app/cyanide_minimal.h` / `app/CyanideMinimalApp.swift` を変更（vendored Cyanide は無改変のまま）。
+
+- **共通ドライバ `KRECyanideRunOneShot(step)`**:
+  1. `KRECyanideStartRemoteSession()` — M1 と同じ経路で session を開く（iPhone18,3/24B156 では `TerminusDuoGeneralSessionStartWithLogger`、
+     Duo 非対応時のみ TaskRop `init_remote_call_with_first_exception_timeout("SpringBoard", false, …)`）。
+     pre-init の offsets / `gKernelUsesMTE` / session state をログ。
+  2. init PASS なら **高々 1 操作**を実行（step に応じて）。
+  3. 直後に **必ず `TerminusDuoGeneralSessionStop()`**（TaskRop fallback 時は `destroy_remote_call()`）を呼ぶ。
+     init 失敗時も Duo path なら防御的に stop を呼ぶ。`hold_ms = init 戻り → stop 呼び出し` を計測・ログ・画面表示。
+  4. stop 後の lifecycle（`duoActive`, `duoMgrActive`, `remoteCallDuo`, `localState`, `usedUp`, `requiresReboot`, `reopenSuffices`, `loss`）と
+     `springboard_alive_after_stop`（`kill(pid, 0)`）をログ。
+  5. **同一プロセス再 Init probe**: `usedUp=1` のときだけ `TerminusDuoGeneralSessionStartWithLogger` を 1 回呼び、
+     想定どおり `started=0 error=Close Cyanide and open it again before the next run` になることをログ（worker 起動・target 操作は行われない）。
+     万一成功した場合は即 stop して `stop_ok=0` にする。
+  6. **`POST_STOP_CHECK`**: stop 後に +30 秒 / +60 秒の `dispatch_after` を予約し、SpringBoard pid が生きているか
+     （`kill(pid,0)` が 0/EPERM）、session が active でないか、`usedUp` をログ。respring していなければ `alive=1`。
+- **6 つの one-shot ボタン（各 1 回の押下で Init → op → Stop を完結）**:
+  | ボタン | 操作 | 実装（Cyanide 無改変 API） |
+  | --- | --- | --- |
+  | 2a. Init → Stop | リモート操作なし | start 直後に `TerminusDuoGeneralSessionStop()` |
+  | 2b. Init → getpid → Stop | `getpid` 1 回 | `do_remote_call_stable(5, "getpid", …)`、`krw_duo_general_session_pid()` と一致確認、`remote_call_last_call_ok()` |
+  | 2c. Init → malloc/write/read/free → Stop | ターゲットメモリ R/W | `do_remote_call_stable(5,"malloc",0x40)` → `remote_write(0x5a×0x40)` → `remote_read` → `memcmp` → `do_remote_call_stable(5,"free")` |
+  | 2d. Init → sharedApplication/windows → Stop | `UIApplication` 照会 | `r_class("UIApplication")` → `r_msg2_main(sharedApplication)` → `r_msg2_main(windows)` → `r_msg2_main(count)`（`remote_objc` の main-thread 規則に従う） |
+  | 2e. Init → UIView setTag:1337 → Stop | `UIView` 生成 + `setTag:` + `tag` | `r_class("UIView")` → `r_msg2_main(alloc/init/setTag:1337)` → `r_msg2(tag)` == 1337。ビューは off-main release せず 1 個だけリーク（one-shot / respring で回収） |
+  | 2f. Init → NSProcessInfo processIdentifier → Stop | processIdentifier 照会 | `r_class("NSProcessInfo")` → `r_msg2(processInfo)` → `r_msg2(processIdentifier)` が SpringBoard pid と一致 |
+- **画面**: Step 1 の下に上記 6 ボタン。押すと `INIT PASS — <label>: <detail> — STOPPED (hold X ms, no hold kept; stop Y ms, springboard_pid=37 alive=1)` のように表示。
+  init 失敗 / op 失敗 / stop 異常を区別して表示し、`reinit probe` の想定拒否と `usedUp` も表示。
+  `usedUp=1` になった時点で 6 ボタンを無効化し、「Duo session consumed (1 per app launch) — force-quit & reopen the app」と明示（旧 hold 用ボタンは削除）。
+- **ログ**: すべて従来どおり 1 行ごとに `write(2)` + `fsync(2)`（`Documents/krw-engine.log` / `Documents/krw-tweak-inject.log`、画面ミラー）。
+  新規の主要ログ:
+  - `[M1] === ONE-SHOT begin: step=… (Init -> op -> immediate Stop; session is NEVER held) ===`
+  - `[M1] pre-init state: …` / `[M1] pre-init session state: …`
+  - `[M1] TerminusDuoGeneralSessionStart=1 …` / `[M1] init PASS step=… session_pid=37 init_ms=…; running op now (no hold wait)`
+  - `[M1] op result: step=… ran=… ok=… ms=… detail=…`
+  - `[M1] STOP requested step=… hold_ms=… (init return -> stop call; NOT held after this)`
+  - `[M1] STOP done: duoActive=0 … usedUp=1 requiresReboot=0 reopenSuffices=0 loss=0`
+  - `[M1] post-stop session state: …`
+  - `[M1] STOPPED step=… stop_ok=1 stop_ms=… hold_released=1 hold_ms=… springboard_pid=37 alive_after_stop=1 usedUp=1 requiresReboot=0`
+  - `[M1] same-process REINIT probe (expected refusal by design): … started=0 error=Close Cyanide and open it again before the next run`
+  - `[M1] POST_STOP_CHECK +30s/+60s … alive=1 …`
+  - `[M1] === ONE-SHOT RESULT: step=… init_ok=1 op_ran=… op_ok=… stop_ok=1 hold_ms=… ok=1 used_up=1 requires_reboot=0 error=none ===`
+- **注意**: `TerminusDuoGeneralSessionStop()` の内部 cleanup は `RC DUO RESTORE verified=1` / `RC DUO PASS function=general-session …` /
+  `RC DUO HANDLER … restored=1` 等を出す。これらは vendored Cyanide のログがそのまま fsync ログに入る。
+
+### 15.4 実機確認手順（オーナー向け、1 ステップずつ）
+
+1. 新ビルドの `KRWTweakPOC.ipa` をインストール → 起動 → **1. Run Exploit** → `READY`。
+2. **2a. Init → Stop (no remote call)** を 1 回押す。
+   - 画面: `INIT PASS — Init → Stop (no remote call): no remote call — STOPPED (hold … ms, no hold kept; … alive=1)`。
+   - そのまま 60〜90 秒アプリを前面で放置し、`POST_STOP_CHECK +30s` / `+60s` が `alive=1`、`TARGET_GONE` / `GENERAL_LOST` が無いこと、respring しないことを確認。
+   - `same-process REINIT probe … started=0 error=Close Cyanide and open it again before the next run` は仕様どおり（1 プロセス 1 セッション）。
+     `requiresReboot=0` を確認。
+3. **再 Init の確認（アプリ再起動）**: アプリを force-quit → 再起動 → **1. Run Exploit** → `READY` になること（`requiresReboot=0` なら端末再起動不要）。
+   ここで **2b. Init → getpid (1x) → Stop** を押す。
+   - 期待: `INIT PASS — Init → getpid (1x) → Stop: getpid=37 expected_pid=37 match=1 call_ok=1 — STOPPED (hold … ms … alive=1)`。
+   - そのまま 60 秒放置し `+30s/+60s alive=1`、respring なしを確認。
+4. 2a / 2b が PASS したら、2c → 2d → 2e → 2f を**1 テスト 1 アプリ起動**で順に確認する
+   （各回: force-quit → 再起動 → Run Exploit → READY → ボタン 1 つ → stop 後 60 秒放置 → ログ共有）。
+5. 取得した `Documents/krw-engine.log`（同一内容 `Documents/krw-tweak-inject.log`）を共有する。
+
+### 15.5 未検証項目
+
+- 新ビルド実機での **2a（Init → 即 Stop）**: clean stop のログ（`RC DUO RESTORE verified=1`、`RC DUO HANDLER … restored=1`、
+  `STOP done … duoActive=0 usedUp=1 requiresReboot=0`）、respring しないこと、`POST_STOP_CHECK +30/+60 alive=1`、
+  アプリ再起動後の再 Init 成功。
+- **2b（getpid 1 回）**: `getpid` の戻り値と SpringBoard pid 一致、hold 時間、stop 後 alive、respring 有無。
+- **2c〜2f** の各操作の成否・所要時間（特に `r_msg2_main` を使う 2d / 2e は RemoteCall 往復が多く、hold budget 12 秒に収まるか）。
+- 同一プロセス再 Init が本当に `usedUp` で拒否されること（新ビルドの自動 probe ログで確認予定）。
+- 2a の stop 後に `requiresReboot=1` が出るか（clean stop なら 0 の想定）。1 が出た場合は端末再起動が必要。
+- 次段: 2c〜2f が PASS した後の dylib 注入（`malloc`+パス書込+`dlopen`+`dlerror`）を同じ one-shot 方式で 1 操作にする。

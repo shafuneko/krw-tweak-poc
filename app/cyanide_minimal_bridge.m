@@ -1,9 +1,28 @@
 // cyanide_minimal_bridge.m
 //
-// M0/M1 minimal test harness for the fully vendored Cyanide beta-7 stack:
+// Minimal M1/M1.5 test harness for the fully vendored Cyanide beta-7 stack:
 //   1. kernel_session_start()  — Cyanide's own Terminus offsets / krw_init /
 //      target_profile / kaslr / kutils / ksafe path (krw-engine is NOT linked).
-//   2. init_remote_call("SpringBoard", false) — init only; no getpid, no objc.
+//   2. ONE-SHOT RemoteCall tests. Every test follows Cyanide's own non-live
+//      pattern: open the SpringBoard session, run at most one operation, and
+//      STOP the session immediately. The session is never left held.
+//      On iPhone18,3 / 24B156 the session is Cyanide's Duo general session
+//      (TerminusDuoGeneralSessionStartWithLogger); the TaskRop
+//      init_remote_call("SpringBoard", false) path is the non-Duo fallback.
+//
+// Why one-shot: the Duo general session parks SpringBoard's main thread. The
+// vendored Duo code has a hold budget (12 s) / release break (3 s) / hard limit
+// (45 s), and the 2026-12-30 21:15 device run that held the session idle lost
+// SpringBoard (TARGET_GONE held_s=75.3, respring) because a held session that
+// is never used does not service SpringBoard's watchdog. Cyanide itself stops
+// non-live sessions when the run completes and its Duo r_* self-test does
+// start -> calls -> TerminusDuoGeneralSessionStop() right away.
+//
+// Duo worker is one connection per app process (TerminusDuoSessionUsedUp()):
+// after a session is started and stopped, the same app process cannot start a
+// second one. Each one-shot test therefore consumes the single session of the
+// app launch; the UI tells the owner to force-quit and reopen for the next step.
+//
 // All Cyanide printf/log_user output is routed by LogTextView.h's printf macro
 // into log_write(), which writes + fsyncs both Documents logs immediately.
 
@@ -19,15 +38,34 @@
 #import "../vendor/cyanide/Cyanide/terminus/sources/krw/krw.h"
 #import "../vendor/cyanide/Cyanide/terminus/sources/krw/duo_milestone.h"
 #import "../vendor/cyanide/Cyanide/TaskRop/RemoteCall.h"
+#import "../vendor/cyanide/Cyanide/tweaks/remote_objc.h"
 
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
+#import <errno.h>
+#import <signal.h>
 #import <stdio.h>
+#import <stdlib.h>
 #import <string.h>
 #import <sys/sysctl.h>
+#import <time.h>
 #import <unistd.h>
+
+typedef NS_ENUM(NSInteger, KRECyanideOneShotStep) {
+    KRECyanideOneShotStepInitStop = 0,
+    KRECyanideOneShotStepGetpid,
+    KRECyanideOneShotStepMemory,
+    KRECyanideOneShotStepAppWindows,
+    KRECyanideOneShotStepViewSetTag,
+    KRECyanideOneShotStepProcessInfo,
+};
 
 static NSString *KRECyanideHex(uint64_t value) {
     return [NSString stringWithFormat:@"0x%016llx", value];
+}
+
+static uint64_t KRECyanideNowNs(void) {
+    return (uint64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 
 static NSString *KRECyanideSysctlString(const char *name) {
@@ -82,10 +120,49 @@ static void KRECyanideLogInitState(NSString *phase) {
     KRECyanideLogOffsets();
 }
 
+// Lifecycle state of the Duo/RemoteCall session. Logged before start, after
+// start, after stop and from the +30 s / +60 s post-stop checks so the device
+// log shows that the session was released and is not held.
+static void KRECyanideLogSessionState(NSString *phase) {
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[M1] %@: duo_active=%d duo_mgr_active=%d remote_call_duo=%d local_state=%d remote_call_pid=%d used_up=%d cleanup_requires_reboot=%d reopen_suffices=%d loss=%d",
+        phase,
+        TerminusDuoGeneralSessionActive() ? 1 : 0,
+        krw_duo_general_session_active() ? 1 : 0,
+        remote_call_duo_session_active() ? 1 : 0,
+        remote_call_has_local_state() ? 1 : 0,
+        remote_call_current_pid(),
+        TerminusDuoSessionUsedUp() ? 1 : 0,
+        TerminusDuoCleanupRequiresReboot() ? 1 : 0,
+        TerminusDuoCleanupReopenSuffices() ? 1 : 0,
+        (int)krw_duo_general_session_loss()]);
+}
+
+static BOOL KRECyanideProcessAlive(pid_t pid) {
+    if (pid <= 1) return NO;
+    errno = 0;
+    int result = kill(pid, 0);
+    if (result == 0) return YES;
+    // EPERM means the process exists but belongs to another sandbox/uid.
+    return errno == EPERM;
+}
+
+static NSString *KRECyanideStepName(KRECyanideOneShotStep step) {
+    switch (step) {
+        case KRECyanideOneShotStepInitStop: return @"init-stop";
+        case KRECyanideOneShotStepGetpid: return @"getpid";
+        case KRECyanideOneShotStepMemory: return @"malloc-write-read-free";
+        case KRECyanideOneShotStepAppWindows: return @"sharedApplication-windows";
+        case KRECyanideOneShotStepViewSetTag: return @"UIView-setTag";
+        case KRECyanideOneShotStepProcessInfo: return @"NSProcessInfo-processIdentifier";
+    }
+    return @"unknown";
+}
+
 // Cyanide defines this in its SettingsViewController (launchd persistent-helper
 // install path). The minimal M1 build never installs a helper; terminus_backend.m
 // only references it from terminus_backend_transition_to_helper(), which is not
-// used by kernel_session_start()/init_remote_call().
+// used by kernel_session_start()/Duo session start.
 bool terminus_backend_install_helper_with_handoff(bool handoff) {
     (void)handoff;
     KRECyanideMinimalLogLine(@"[compat] terminus_backend_install_helper_with_handoff: not supported in minimal M1 build");
@@ -147,12 +224,19 @@ NSDictionary<NSString *, id> *KRECyanideMinimalKernelStart(void) {
     };
 }
 
-NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallInitOnly(void) {
-    KRECyanideMinimalLogLine(@"[M1] === Cyanide RemoteCall session init only begin (NO getpid / NO objc_msgSend) ===");
+#pragma mark - RemoteCall session start / stop (Cyanide paths)
+
+// Opens the SpringBoard RemoteCall session exactly as Cyanide beta-7 does on
+// this target: Duo general session when supported, else TaskRop
+// init_remote_call("SpringBoard", false). No remote operation is performed
+// here beyond what Cyanide's own start routine does internally.
+static BOOL KRECyanideStartRemoteSession(BOOL *usedDuoOut,
+                                         NSString **pathOut,
+                                         NSString **errorOut) {
     if (!kernel_session_ready()) {
         KRECyanideMinimalLogLine(@"[M1] refused: kernel_session_ready()=0; run Step 1 (kernel_session_start) first");
-        return @{@"ok": @NO, @"rc": @(-1),
-            @"error": @"kernel_session_ready() is false", @"init_only": @YES};
+        if (errorOut) *errorOut = @"kernel_session_ready() is false";
+        return NO;
     }
     BOOL duoSupported = TerminusDuoRemoteCallSupported() ? YES : NO;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
@@ -165,13 +249,12 @@ NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallInitOnly(void) {
         krw_duo_remotecall_milestone_is_supported() ? 1 : 0,
         TerminusDuoSessionUsedUp() ? 1 : 0]);
     KRECyanideLogInitState(@"pre-init state");
+    KRECyanideLogSessionState(@"pre-init session state");
 
     if (duoSupported) {
-        // This is what Cyanide beta-7's SettingsViewController does on
-        // iPhone18,3 / 24B156 (42-bit Duo target): open Terminus's general
-        // SpringBoard session (krw_duo_general_session_start), not the TaskRop
-        // init_remote_call fallback. Init only: no remote function is called.
-        KRECyanideMinimalLogLine(@"[M1] path=terminus-duo-general-session (Cyanide beta-7 working path for this target; raw init_remote_call(TaskRop) is Cyanide's non-Duo fallback and is NOT called)");
+        if (usedDuoOut) *usedDuoOut = YES;
+        if (pathOut) *pathOut = @"terminus-duo-general-session";
+        KRECyanideMinimalLogLine(@"[M1] path=terminus-duo-general-session (Cyanide beta-7 actual 42-bit Duo path; TaskRop init_remote_call is the non-Duo fallback and is NOT called)");
         NSString *duoError = nil;
         BOOL started = TerminusDuoGeneralSessionStartWithLogger(
             ^(NSString *line) {
@@ -191,28 +274,21 @@ NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallInitOnly(void) {
             started ? 1 : 0, duoError ?: @"none", duoActive ? 1 : 0,
             rcSessionActive ? 1 : 0, localState ? 1 : 0, duoPID,
             (unsigned long long)duoGeneration, rcPID]);
-        KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[M1] === Cyanide RemoteCall session init end: path=duo-general started=%d (NO getpid/objc call was made) ===",
-            started ? 1 : 0]);
-        KRECyanideLogInitState(@"post-init state (duo-general)");
-        return @{
-            @"ok": @(started),
-            @"rc": @(started ? 0 : -1),
-            @"path": @"terminus-duo-general-session",
-            @"init_only": @YES,
-            @"error": duoError ?: @"",
-            @"duo_session_active": @(duoActive),
-            @"remote_call_duo_active": @(rcSessionActive),
-            @"has_local_state": @(localState),
-            @"target_pid": @(rcPID),
-            @"duo_pid": @(duoPID),
-            @"generation": @((unsigned long long)duoGeneration),
-            @"kernel_ready": @(kernel_session_ready() ? YES : NO),
-        };
+        if (!started) {
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[M1] Duo session start FAILED (no session was opened): usedUp=%d cleanup_requires_reboot=%d",
+                TerminusDuoSessionUsedUp() ? 1 : 0,
+                TerminusDuoCleanupRequiresReboot() ? 1 : 0]);
+            if (errorOut) *errorOut = duoError.length ? duoError :
+                @"TerminusDuoGeneralSessionStart failed";
+        }
+        return started;
     }
 
     // Non-Duo fallback: TaskRop init_remote_call, matching Cyanide's
     // SettingsViewController attempt settings (3 target threads, 5s then 12s).
+    if (usedDuoOut) *usedDuoOut = NO;
+    if (pathOut) *pathOut = @"taskrop-init_remote_call";
     KRECyanideMinimalLogLine(@"[M1] path=taskrop init_remote_call(\"SpringBoard\", false) fallback (Duo not supported on this target)");
     remote_call_set_next_init_target_threads("SpringBoard", 3);
     int rc = -1;
@@ -240,49 +316,379 @@ NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallInitOnly(void) {
         rc, (unsigned long long)failure, failureText,
         remote_call_last_init_failure_pid(), hasState ? 1 : 0,
         remotePID, (unsigned long long)generation, lastOK ? 1 : 0]);
-    KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[M1] === Cyanide RemoteCall session init end: path=taskrop rc=%d (NO getpid/objc call was made) ===",
-        rc]);
-    KRECyanideLogInitState(@"post-init state (taskrop)");
-    NSMutableDictionary *result = [@{
-        @"ok": @(rc == 0),
-        @"rc": @(rc),
-        @"path": @"taskrop-init_remote_call",
-        @"init_only": @YES,
-        @"failure": @((unsigned long long)failure),
-        @"failure_description": failureText,
-        @"failure_pid": @(remote_call_last_init_failure_pid()),
-        @"has_local_state": @(hasState),
-        @"target_pid": @(remotePID),
-        @"generation": @((unsigned long long)generation),
-        @"last_call_ok": @(lastOK),
-        @"kernel_ready": @(kernel_session_ready() ? YES : NO),
-    } mutableCopy];
-    return [result copy];
+    if (rc != 0) {
+        if (errorOut) *errorOut = failureText.length ? failureText :
+            [NSString stringWithFormat:@"init_remote_call rc=%d", rc];
+        return NO;
+    }
+    return YES;
 }
 
-NSDictionary<NSString *, id> *KRECyanideMinimalRemoteCallDestroy(void) {
-    KRECyanideMinimalLogLine(@"[M1] RemoteCall session stop/destroy begin");
-    int rc = 0;
-    if (TerminusDuoGeneralSessionActive() ||
-        krw_duo_general_session_active()) {
-        KRECyanideMinimalLogLine(@"[M1] stopping Terminus Duo general session");
-        TerminusDuoGeneralSessionStop();
-        KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[M1] after TerminusDuoGeneralSessionStop: duoActive=%d remoteCallDuoActive=%d localState=%d",
-            krw_duo_general_session_active() ? 1 : 0,
-            remote_call_duo_session_active() ? 1 : 0,
-            remote_call_has_local_state() ? 1 : 0]);
-        return @{@"ok": @(!krw_duo_general_session_active()),
-            @"rc": @(rc), @"path": @"terminus-duo-general-session",
-            @"local_state": @(remote_call_has_local_state() ? YES : NO)};
-    }
-    rc = destroy_remote_call();
+// Stops the Duo general session immediately. TerminusDuoGeneralSessionStop()
+// brings the session thread back to RCRunDuoRemoteCall cleanup, which restores
+// SpringBoard's thread state / exception handler and machine flags. Returns YES
+// when the session is fully inactive and no reboot latch was set.
+static BOOL KRECyanideStopDuoSession(int *rcOut) {
+    KRECyanideMinimalLogLine(@"[M1] STOP begin: TerminusDuoGeneralSessionStop()");
+    TerminusDuoGeneralSessionStop();
+    BOOL inactive = !TerminusDuoGeneralSessionActive() &&
+                    !krw_duo_general_session_active() &&
+                    !remote_call_duo_session_active() &&
+                    !remote_call_has_local_state();
+    BOOL requiresReboot = TerminusDuoCleanupRequiresReboot() ? YES : NO;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[M1] destroy_remote_call rc=%d local_state=%d", rc,
-        remote_call_has_local_state() ? 1 : 0]);
-    return @{@"ok": @(rc == 0), @"rc": @(rc), @"path": @"taskrop",
-        @"local_state": @(remote_call_has_local_state() ? YES : NO)};
+        @"[M1] STOP done: duoActive=%d duoMgrActive=%d remoteCallDuo=%d localState=%d usedUp=%d requiresReboot=%d reopenSuffices=%d loss=%d",
+        TerminusDuoGeneralSessionActive() ? 1 : 0,
+        krw_duo_general_session_active() ? 1 : 0,
+        remote_call_duo_session_active() ? 1 : 0,
+        remote_call_has_local_state() ? 1 : 0,
+        TerminusDuoSessionUsedUp() ? 1 : 0,
+        requiresReboot ? 1 : 0,
+        TerminusDuoCleanupReopenSuffices() ? 1 : 0,
+        (int)krw_duo_general_session_loss()]);
+    if (rcOut) *rcOut = (inactive && !requiresReboot) ? 0 : -1;
+    return inactive && !requiresReboot;
+}
+
+static BOOL KRECyanideStopTaskRopSession(int *rcOut) {
+    KRECyanideMinimalLogLine(@"[M1] STOP begin: destroy_remote_call()");
+    int rc = destroy_remote_call();
+    BOOL inactive = !remote_call_has_local_state();
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[M1] STOP done: destroy_remote_call rc=%d localState=%d remote_call_pid=%d",
+        rc, remote_call_has_local_state() ? 1 : 0,
+        remote_call_current_pid()]);
+    if (rcOut) *rcOut = rc;
+    return rc == 0 && inactive;
+}
+
+#pragma mark - One-shot operations (run inside the short-lived session)
+
+static void KRECyanideRunGetpidOp(BOOL *okOut, NSString **detailOut) {
+    pid_t expected = krw_duo_general_session_pid();
+    if (expected <= 1) expected = remote_call_current_pid();
+    uint64_t remotePid = do_remote_call_stable(5, "getpid",
+                                               0, 0, 0, 0, 0, 0, 0, 0);
+    BOOL callOK = remote_call_last_call_ok() ? YES : NO;
+    BOOL match = callOK && remotePid != 0 && (pid_t)remotePid == expected;
+    if (okOut) *okOut = match;
+    if (detailOut) *detailOut = [NSString stringWithFormat:
+        @"getpid=%llu expected_pid=%d match=%d call_ok=%d",
+        (unsigned long long)remotePid, (int)expected,
+        match ? 1 : 0, callOK ? 1 : 0];
+}
+
+static void KRECyanideRunMemoryOp(BOOL *okOut, NSString **detailOut) {
+    uint64_t buffer = do_remote_call_stable(5, "malloc",
+                                            0x40, 0, 0, 0, 0, 0, 0, 0);
+    BOOL mallocOK = (buffer != 0) && remote_call_last_call_ok();
+    BOOL writeOK = NO, readOK = NO, match = NO, freeOK = NO;
+    uint64_t freeRet = 0;
+    if (buffer) {
+        uint8_t pattern[0x40];
+        uint8_t readback[0x40];
+        memset(pattern, 0x5a, sizeof(pattern));
+        memset(readback, 0xcc, sizeof(readback));
+        writeOK = remote_write(buffer, pattern, sizeof(pattern)) ? YES : NO;
+        readOK = remote_read(buffer, readback, sizeof(readback)) ? YES : NO;
+        match = (readOK && memcmp(pattern, readback, sizeof(pattern)) == 0) ? YES : NO;
+        freeRet = do_remote_call_stable(5, "free", buffer,
+                                        0, 0, 0, 0, 0, 0, 0);
+        freeOK = remote_call_last_call_ok() ? YES : NO;
+    }
+    BOOL ok = mallocOK && writeOK && readOK && match && freeOK;
+    if (okOut) *okOut = ok;
+    if (detailOut) *detailOut = [NSString stringWithFormat:
+        @"malloc=0x%llx malloc_ok=%d write_ok=%d read_ok=%d pattern_match=%d free_ok=%d free_ret=0x%llx",
+        (unsigned long long)buffer, mallocOK ? 1 : 0,
+        writeOK ? 1 : 0, readOK ? 1 : 0, match ? 1 : 0,
+        freeOK ? 1 : 0, (unsigned long long)freeRet];
+}
+
+static void KRECyanideRunAppWindowsOp(BOOL *okOut, NSString **detailOut) {
+    // Follow Cyanide's own tweak pattern: UIApplication queries on SpringBoard's
+    // main thread (r_msg2_main), using the unmodified remote_objc bridge.
+    uint64_t cls = r_class("UIApplication");
+    BOOL clsOK = cls != 0;
+    uint64_t app = cls ? r_msg2_main(cls, "sharedApplication", 0, 0, 0, 0) : 0;
+    BOOL appOK = (app != 0) && r_last_main_ok();
+    uint64_t windows = app ? r_msg2_main(app, "windows", 0, 0, 0, 0) : 0;
+    BOOL windowsOK = (windows != 0) && r_last_main_ok();
+    uint64_t count = 0;
+    BOOL countOK = NO;
+    if (windows) {
+        // remote_objc notes -windows / -subviews must be read on main; keep the
+        // follow-up count on main as well.
+        count = r_msg2_main(windows, "count", 0, 0, 0, 0);
+        countOK = r_last_main_ok() ? YES : NO;
+    }
+    BOOL ok = clsOK && appOK && windowsOK && countOK && count > 0;
+    if (okOut) *okOut = ok;
+    if (detailOut) *detailOut = [NSString stringWithFormat:
+        @"UIApplication=0x%llx sharedApplication=0x%llx windows=0x%llx window_count=%llu ok=%d/%d/%d/%d",
+        (unsigned long long)cls, (unsigned long long)app,
+        (unsigned long long)windows, (unsigned long long)count,
+        clsOK ? 1 : 0, appOK ? 1 : 0, windowsOK ? 1 : 0, countOK ? 1 : 0];
+}
+
+static void KRECyanideRunViewSetTagOp(BOOL *okOut, NSString **detailOut) {
+    uint64_t cls = r_class("UIView");
+    uint64_t view = 0;
+    BOOL allocOK = NO, initOK = NO, setOK = NO, tagOK = NO;
+    uint64_t tag = 0;
+    if (cls) {
+        uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+        allocOK = (alloc != 0) && r_last_main_ok();
+        if (alloc) {
+            view = r_msg2_main(alloc, "init", 0, 0, 0, 0);
+            initOK = (view != 0) && r_last_main_ok();
+        }
+    }
+    if (view) {
+        r_msg2_main(view, "setTag:", 1337, 0, 0, 0);
+        setOK = r_last_main_ok() ? YES : NO;
+        tag = r_msg2(view, "tag", 0, 0, 0, 0);
+        tagOK = r_last_call_ok() && (tag & 0xffffffffULL) == 1337;
+    }
+    // Deliberately do not release the throwaway view off-main: the app is
+    // one-shot and the single leaked UIView is reclaimed on SpringBoard respring.
+    BOOL ok = (cls != 0) && allocOK && initOK && setOK && tagOK;
+    if (okOut) *okOut = ok;
+    if (detailOut) *detailOut = [NSString stringWithFormat:
+        @"UIView=0x%llx view=0x%llx alloc_ok=%d init_ok=%d setTag_ok=%d tag=%llu tag_ok=%d",
+        (unsigned long long)cls, (unsigned long long)view,
+        allocOK ? 1 : 0, initOK ? 1 : 0, setOK ? 1 : 0,
+        (unsigned long long)tag, tagOK ? 1 : 0];
+}
+
+static void KRECyanideRunProcessInfoOp(BOOL *okOut, NSString **detailOut) {
+    pid_t expected = krw_duo_general_session_pid();
+    if (expected <= 1) expected = remote_call_current_pid();
+    uint64_t cls = r_class("NSProcessInfo");
+    uint64_t info = cls ? r_msg2(cls, "processInfo", 0, 0, 0, 0) : 0;
+    BOOL infoOK = (info != 0) && r_last_call_ok();
+    uint64_t pid = info ? r_msg2(info, "processIdentifier", 0, 0, 0, 0) : 0;
+    BOOL pidCallOK = r_last_call_ok() ? YES : NO;
+    BOOL match = infoOK && pidCallOK && (pid & 0xffffffffULL) == (uint64_t)expected;
+    BOOL ok = (cls != 0) && infoOK && pidCallOK && match;
+    if (okOut) *okOut = ok;
+    if (detailOut) *detailOut = [NSString stringWithFormat:
+        @"NSProcessInfo=0x%llx processInfo=0x%llx processIdentifier=%llu expected_pid=%d call_ok=%d match=%d",
+        (unsigned long long)cls, (unsigned long long)info,
+        (unsigned long long)pid, (int)expected,
+        pidCallOK ? 1 : 0, match ? 1 : 0];
+}
+
+#pragma mark - Post-stop watchdog checks (+30 s / +60 s)
+
+// Schedules two read-only checks after the session has been stopped. They only
+// probe the SpringBoard pid with kill(pid, 0) and read the Duo lifecycle
+// globals, proving whether the target survived after the session was released.
+static void KRECyanideSchedulePostStopCheck(pid_t springboardPID, NSString *stepName) {
+    if (springboardPID <= 1) return;
+    NSString *label = [stepName copy];
+    for (int i = 0; i < 2; ++i) {
+        const int delaySeconds = (i == 0) ? 30 : 60;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)delaySeconds * NSEC_PER_SEC),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            BOOL alive = KRECyanideProcessAlive(springboardPID);
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[M1] POST_STOP_CHECK +%ds step=%@ springboard_pid=%d alive=%d duo_active=%d remote_call_duo=%d local_state=%d used_up=%d (session is not held; alive=1 means no respring detected)",
+                delaySeconds, label, (int)springboardPID, alive ? 1 : 0,
+                TerminusDuoGeneralSessionActive() ? 1 : 0,
+                remote_call_duo_session_active() ? 1 : 0,
+                remote_call_has_local_state() ? 1 : 0,
+                TerminusDuoSessionUsedUp() ? 1 : 0]);
+        });
+    }
+}
+
+#pragma mark - One-shot test driver
+
+static NSDictionary<NSString *, id> *KRECyanideRunOneShot(KRECyanideOneShotStep step) {
+    NSString *stepName = KRECyanideStepName(step);
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[M1] === ONE-SHOT begin: step=%@ (Init -> op -> immediate Stop; session is NEVER held) ===",
+        stepName]);
+
+    BOOL usedDuo = NO;
+    NSString *path = @"none";
+    NSString *errorText = @"";
+    BOOL opRan = NO;
+    BOOL opOK = NO;
+    NSString *opDetail = @"skipped (init failed)";
+    pid_t sessionPID = 0;
+
+    uint64_t initStartNs = KRECyanideNowNs();
+    BOOL initOK = KRECyanideStartRemoteSession(&usedDuo, &path, &errorText);
+    uint64_t initEndNs = KRECyanideNowNs();
+    double initMs = (double)(initEndNs - initStartNs) / 1e6;
+
+    if (initOK) {
+        sessionPID = usedDuo ? krw_duo_general_session_pid() : remote_call_current_pid();
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[M1] init PASS step=%@ path=%@ session_pid=%d init_ms=%.1f; running op now (no hold wait)",
+            stepName, path, (int)sessionPID, initMs]);
+
+        uint64_t opStartNs = KRECyanideNowNs();
+        switch (step) {
+            case KRECyanideOneShotStepInitStop:
+                // No remote operation at all: start -> stop immediately.
+                opRan = NO;
+                opOK = YES;
+                opDetail = @"no remote call (init only)";
+                break;
+            case KRECyanideOneShotStepGetpid:
+                opRan = YES;
+                KRECyanideRunGetpidOp(&opOK, &opDetail);
+                break;
+            case KRECyanideOneShotStepMemory:
+                opRan = YES;
+                KRECyanideRunMemoryOp(&opOK, &opDetail);
+                break;
+            case KRECyanideOneShotStepAppWindows:
+                opRan = YES;
+                KRECyanideRunAppWindowsOp(&opOK, &opDetail);
+                break;
+            case KRECyanideOneShotStepViewSetTag:
+                opRan = YES;
+                KRECyanideRunViewSetTagOp(&opOK, &opDetail);
+                break;
+            case KRECyanideOneShotStepProcessInfo:
+                opRan = YES;
+                KRECyanideRunProcessInfoOp(&opOK, &opDetail);
+                break;
+        }
+        uint64_t opEndNs = KRECyanideNowNs();
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[M1] op result: step=%@ ran=%d ok=%d ms=%.1f detail=%@",
+            stepName, opRan ? 1 : 0, opOK ? 1 : 0,
+            (double)(opEndNs - opStartNs) / 1e6, opDetail ?: @""]);
+    } else {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[M1] init FAILED step=%@ path=%@ ms=%.1f error=%@ (no operation was run)",
+            stepName, path, initMs, errorText.length ? errorText : @"unknown"]);
+    }
+
+    // Stop immediately after the single operation (or after a failed start on
+    // the Duo path, where stop is a safe no-op when nothing was opened).
+    uint64_t stopStartNs = KRECyanideNowNs();
+    double holdMs = initOK ? (double)(stopStartNs - initEndNs) / 1e6 : 0.0;
+    int stopRC = 0;
+    BOOL stopOK = YES;
+    if (initOK) {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[M1] STOP requested step=%@ hold_ms=%.1f (init return -> stop call; NOT held after this)",
+            stepName, holdMs]);
+        if (usedDuo) {
+            stopOK = KRECyanideStopDuoSession(&stopRC);
+        } else {
+            stopOK = KRECyanideStopTaskRopSession(&stopRC);
+        }
+        KRECyanideLogSessionState(@"post-stop session state");
+    } else if (usedDuo) {
+        // A failed Duo start may have partially attached; stop/cleanup is safe.
+        KRECyanideMinimalLogLine(@"[M1] init failed on Duo path; calling TerminusDuoGeneralSessionStop() defensively");
+        stopOK = KRECyanideStopDuoSession(&stopRC);
+    }
+    uint64_t stopEndNs = KRECyanideNowNs();
+    double stopMs = (double)(stopEndNs - stopStartNs) / 1e6;
+
+    BOOL springboardAlive = KRECyanideProcessAlive(sessionPID);
+    if (initOK) {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[M1] STOPPED step=%@ stop_ok=%d stop_ms=%.1f hold_released=1 hold_ms=%.1f springboard_pid=%d alive_after_stop=%d usedUp=%d requiresReboot=%d",
+            stepName, stopOK ? 1 : 0, stopMs, holdMs,
+            (int)sessionPID, springboardAlive ? 1 : 0,
+            TerminusDuoSessionUsedUp() ? 1 : 0,
+            TerminusDuoCleanupRequiresReboot() ? 1 : 0]);
+    }
+
+    // Same-process re-init probe: Cyanide's Duo worker accepts one connection
+    // per app process. After a session is consumed, usedUp=1 and the next
+    // same-process start must refuse locally (no worker start, target untouched).
+    BOOL reinitAttempted = NO;
+    BOOL reinitStarted = NO;
+    NSString *reinitError = @"";
+    if (initOK && usedDuo && TerminusDuoSessionUsedUp()) {
+        reinitAttempted = YES;
+        NSString *reErr = nil;
+        reinitStarted = TerminusDuoGeneralSessionStartWithLogger(
+            ^(NSString *line) { (void)line; }, &reErr);
+        reinitError = reErr ?: @"";
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[M1] same-process REINIT probe (expected refusal by design): attempted=1 started=%d error=%@ usedUp=%d requiresReboot=%d",
+            reinitStarted ? 1 : 0,
+            reinitError.length ? reinitError : @"none",
+            TerminusDuoSessionUsedUp() ? 1 : 0,
+            TerminusDuoCleanupRequiresReboot() ? 1 : 0]);
+        if (reinitStarted) {
+            KRECyanideMinimalLogLine(@"[M1] WARNING: unexpected same-process re-init success; stopping it immediately");
+            TerminusDuoGeneralSessionStop();
+            stopOK = NO;
+        }
+    }
+
+    if (initOK && usedDuo && sessionPID > 1) {
+        KRECyanideSchedulePostStopCheck(sessionPID, stepName);
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[M1] POST_STOP_CHECK scheduled +30s/+60s for springboard_pid=%d (step=%@)",
+            (int)sessionPID, stepName]);
+    }
+
+    BOOL ok = initOK && opOK && stopOK;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[M1] === ONE-SHOT RESULT: step=%@ init_ok=%d op_ran=%d op_ok=%d stop_ok=%d hold_ms=%.1f ok=%d used_up=%d requires_reboot=%d error=%@ ===",
+        stepName, initOK ? 1 : 0, opRan ? 1 : 0, opOK ? 1 : 0,
+        stopOK ? 1 : 0, holdMs, ok ? 1 : 0,
+        TerminusDuoSessionUsedUp() ? 1 : 0,
+        TerminusDuoCleanupRequiresReboot() ? 1 : 0,
+        (initOK && opOK && stopOK) ? @"none" : (errorText.length ? errorText : (opOK ? @"stop/cleanup" : @"op failed"))]);
+
+    return @{
+        @"ok": @(ok),
+        @"init_ok": @(initOK),
+        @"path": path ?: @"none",
+        @"step": stepName,
+        @"op_ran": @(opRan),
+        @"op_ok": @(opOK),
+        @"op_detail": opDetail ?: @"",
+        @"stop_ok": @(stopOK),
+        @"stop_rc": @(stopRC),
+        @"hold_ms": @(holdMs),
+        @"init_ms": @(initMs),
+        @"stop_ms": @(stopMs),
+        @"session_pid": @(sessionPID),
+        @"springboard_alive_after_stop": @(springboardAlive),
+        @"used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
+        @"requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
+        @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
+        @"reinit_attempted": @(reinitAttempted),
+        @"reinit_started": @(reinitStarted),
+        @"reinit_error": reinitError ?: @"",
+        @"error": errorText ?: @"",
+        @"kernel_ready": @(kernel_session_ready() ? YES : NO),
+    };
+}
+
+NSDictionary<NSString *, id> *KRECyanideMinimalOneShotInitStop(void) {
+    return KRECyanideRunOneShot(KRECyanideOneShotStepInitStop);
+}
+NSDictionary<NSString *, id> *KRECyanideMinimalOneShotGetpid(void) {
+    return KRECyanideRunOneShot(KRECyanideOneShotStepGetpid);
+}
+NSDictionary<NSString *, id> *KRECyanideMinimalOneShotMemory(void) {
+    return KRECyanideRunOneShot(KRECyanideOneShotStepMemory);
+}
+NSDictionary<NSString *, id> *KRECyanideMinimalOneShotAppWindows(void) {
+    return KRECyanideRunOneShot(KRECyanideOneShotStepAppWindows);
+}
+NSDictionary<NSString *, id> *KRECyanideMinimalOneShotViewSetTag(void) {
+    return KRECyanideRunOneShot(KRECyanideOneShotStepViewSetTag);
+}
+NSDictionary<NSString *, id> *KRECyanideMinimalOneShotProcessInfo(void) {
+    return KRECyanideRunOneShot(KRECyanideOneShotStepProcessInfo);
 }
 
 NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void) {
@@ -303,6 +709,9 @@ NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void) {
         @"profile": @(terminus_backend_profile_name() ?: "?"),
         @"remote_local_state": @(remote_call_has_local_state() ? YES : NO),
         @"remote_target_pid": @(remote_call_current_pid()),
+        @"duo_session_active": @(TerminusDuoGeneralSessionActive() ? YES : NO),
+        @"duo_session_used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
+        @"cleanup_requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
         @"gKernelUsesMTE": @(gKernelUsesMTE ? YES : NO),
         @"device_has_mte": @(device_has_mte() ? YES : NO),
         @"log_path": KRECyanideMinimalLogPath(),
