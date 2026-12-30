@@ -1,7 +1,7 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
-> **現行構成（2026-12-30 の M1.5c / M2 Inject Tweak 実装後）は §17 を参照。**
-> §16 は live pump 対応、§15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
+> **現行構成（2026-12-30 の Hosted Window Test 追加後）は §18 を参照。**
+> §17 は M1.5c（2c〜2f 一括）と M2 Inject Tweak、§16 は live pump 対応、§15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
 > （`cyanide_compat.m` 経由）の記録であり、§13 の混成構成は実機 panic を受けて廃止・
 > `cyanide_compat.m` は削除済み。
 
@@ -1075,3 +1075,113 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - `sandbox_or_permission_denied` の場合: 配置ディレクトリ（`/private/var/tmp` の 1777、`/private/var/mobile/Media`、`/private/var/mobile/Library/Caches`）とコンテナ権限を確認し、Cyanide の `terminus_sbx_grant_path` / 候補ディレクトリ追加で対応。
 - `dyld_load_failure` の場合: アーキテクチャ（arm64e）・install_name・ビルド SDK・依存フレームワークを確認。
 - `dlopen` 成功後は QuickLoader 相当の overlay-poc.js v11 相当（既存 old `cyanide_bridge.m` のネイティブ移植コードは未コンパイルで残っている）や、`Krwtweak` の UI を目的の HUD/注入対象へ拡張する。
+
+---
+
+## 18. Hosted Window Test: 自アプリ UIWindow を SpringBoard 内から SBSAccessibilityWindowHostingController でホスト（Cyanide-wholesale / Duo RemoteCall）
+
+### 18.1 目的と経路
+
+- 背景: Cyanide beta-7 の Duo general session + remote_objc で SpringBoard 内の `objc_msgSend` は通る（M1/M2 ビルド、live pump 25ms で軽い）。一方 dylib の `dlopen` は AMFI に拒否され（`mapping process is a platform binary, but mapped file is not`）、entitlement 借用（cs_blob/OSEntitlements パッチ）は PoC の probe で panic 中（別ワーカーが修正中）。
+- 近道: **自アプリ側で `UIWindow` を描画して `_contextId` を取り、SpringBoard の中から `SBSAccessibilityWindowHostingController -registerWindowWithContextID:atLevel:` を呼ぶ**。呼び出し元が SpringBoard（platform 権限あり）になるので、自アプリに `com.apple.springboard.accessibility-window-hosting` entitlement がなくても通る可能性がある。窓の描画は自アプリプロセス側（60fps、RemoteCall 不要、WKWebView/HTML へ拡張可能）。今回の最小検証 UI はラベル + 1 秒カウンタ + 背景 keep-alive オーディオ。
+- 参照実装: TrollSpeed（Lessica）`sources/HUDMainApplicationDelegate.mm`（`SBSAccessibilityWindowHostingController` を alloc/init、`unsigned int _contextId = [window _contextId]`、`double windowLevel = 10000010.0`、NSInvocation で `registerWindowWithContextID:atLevel:`）、`sources/HUDMainWindow.mm`（`+_isSystemWindow YES`、`-_isWindowServerHostingManaged NO`、`-_ignoresHitTest`、`-_isSecure`/`-_shouldCreateContextAsSecure`）、`headers/UIWindow+Private.h`（`- (unsigned int)_contextId;`）、`headers/SBSAccessibilityWindowHostingController.h`。
+- 動作原理の裏付け（iOS 18.2 のリバース済み実装 `EthanArbuckle/iPhone17-1_18.2_22C152_Restore` より。iOS 27.2.1 実機では未確認）:
+  - `SBSAccessibilityWindowHostingController` は `SpringBoardServices.framework` のクライアント側ラッパ。`init` で serial dispatch queue を作り、`registerWindowWithContextID:atLevel:` は `dispatch_sync` で BSServiceConnection を（初回に）作成・activate し、`remoteTarget` へ one-way の `registerWindowWithContextID:atLevel:` を送る。
+  - サーバは SpringBoard 内の `SBAccessibilityWindowHostingControllerServer`。`[[FBServiceClientAuthenticator alloc] initWithEntitlement:@"com.apple.springboard.accessibility-window-hosting"]` で audit token を認証するが、`FBServiceClientAuthenticator` の実装は **クライアント pid == 自プロセス pid の場合 entitlement 検査をスキップ**する（`v17 == getpid()` → 成功）。SpringBoard 内から呼ぶ本経路では SpringBoard 自身がクライアントになるため、この same-process 例外で認証を通過する見込み。iOS 17 の SpringBoard の entitlements dump には当該キーが見当たらないため、この例外が効いていることが前提。
+  - サーバは `_beginHostingWindowWithContextID:atLevel:` で `FBSceneManager createSceneWithDefinition:` により scene を作成し、`FBSSceneContext initWithCAContextID:level:` を `attachSceneContext:` する（level は引数の double、負なら 0 に丸める）。`[FBSceneManager mainConfiguration]` の display bounds を frame に使うため、こちらの UIWindow は**フルスクリーン**（クリア背景 + 左上に 140×140 緑パネル）にしてある。
+  - クライアント側 controller は SpringBoard 内に **あえて leak（+1 のまま保持）**する。controller が dealloc されると BSServiceConnection が invalidate され、サーバが `_handleDisconnectForServiceConnection:` でその接続の全ホスト context を `_endHostingWindowWithContextID:` してしまうため。保持した controller の `unregisterWindowWithContextID:` で明示解除できる（keep-session モードの Stop で使用）。
+  - 登録は one-way なので、`invoke` が成功してもサーバ側で認証拒否・scene 作成失敗が起きた場合は自アプリのログにはエラーとして現れない。パネルが出ない場合は `[hosted] op result ok=1` でも SpringBoard 側で拒否された可能性がある（§18.4）。
+- 混成禁止の維持: krw-engine 側の RemoteCall / KRW / layout 実装は不使用。vendored Cyanide beta-7 の `remote_objc`（無改変）と既存の `TerminusDuoGeneralSessionStartWithLogger` + `remote_call_set_live_main_loop_pump(true, 25)` のみを使う。旧 08e136c の TaskRop 経路も不使用（既存の非 Duo ターゲット向け TaskRop fallback はそのまま）。
+
+### 18.2 実装
+
+**1) ローカル窓: `app/krw_hosted_window.{h,m}`（新規、app target に追加）**
+
+- `KRWHostedTestWindow : UIWindow` — TrollSpeed と同じプライベート上書き:
+  - `+ (BOOL)_isSystemWindow { return YES; }`
+  - `- (BOOL)_isWindowServerHostingManaged { return NO; }` — 自アプリの WindowServer scene ではなく、外部（SpringBoard）でホストできる独自 CAContext を得るため。
+  - `- (BOOL)_ignoresHitTest { return YES; }` — タッチ透過（フルスクリーン窓でも Stop ボタンやゲーム操作を奪わない）。
+  - `_isSecure` / `_shouldCreateContextAsSecure` は**上書きしない**。TrollSpeed は両方 YES で `com.apple.QuartzCore.secure-mode` を持っているが、本アプリには entitlement がないので通常の non-secure context にする。
+- `KRWHostedWindowShow()`（main thread 必須）:
+  1. `UIApplication.sharedApplication.connectedScenes` から foreground active の `UIWindowScene` を選択（全 scene の class/activation をログ）。無ければ失敗をログして 0 を返す。
+  2. 既存の key window を記憶。`[[KRWHostedTestWindow alloc] initWithWindowScene:scene]`、`frame = scene.coordinateSpace.bounds`（空なら `UIScreen.mainScreen.bounds`）、`windowLevel = 10000010.0`、`backgroundColor = clearColor`、`opaque = NO`。
+  3. `UIViewController` を root にし（clear、`userInteractionEnabled = NO`）、左上 `(12, 96)` に 140×140 の明るい緑パネル（`RGB(0.28, 0.95, 0.36)`、cornerRadius 14）を追加。`UILabel "KRW HOSTED #0"`（monospacedDigit bold 17、1 行、縮小可）と小さい status ラベル（monospaced 10、最大 4 行）。
+  4. `hidden = NO` → `makeKeyAndVisible`。`respondsToSelector:@selector(_contextId)` を確認し、IMP を `unsigned int (*)(id, SEL)` にキャストして `-[UIWindow _contextId]` を取得（0 なら 2 回目を試し、さらに 0.25 秒後に retry をログ）。`[hosted] local step3 … _contextId=0x…` を記録。
+  5. 1 秒 `NSTimer`（`repeats:YES`、`NSRunLoopCommonModes`）で `gTickCount++`、ラベルを `KRW HOSTED #N` に更新し、毎秒 `[hosted] tick #N app_state=…(active/inactive/background) window_hidden=… ctx=0x… bg_time_remaining=…` を fsync ログへ出す（＝ビジュアルの #N が止まってもプロセスの main run loop が生きているかをログで切り分けられる）。
+  6. `KRWHostedWindowSummary()`（visible/hidden/ctx/ticks/level/app_state）をアプリ UI とログに表示。`KRWHostedWindowSetStatus()` でパネル内 status を更新（登録結果・ticks）。
+- `KRWHostedWindowHide()`（Stop）: timer invalidate、`hidden = YES`、status 更新、記憶した前の key window を `makeKeyWindow` で復元。`[hosted] local hide: …` / `local hide done: hidden=1 timer=off tick_count=… (window object kept alive; CAContext not destroyed)` をログ。CAContext を破棄しないので「SpringBoard 側 unregister なしでもローカル非表示だけで消えるか」を確認できる。
+
+**2) SpringBoard 側登録: `app/cyanide_minimal_bridge.{h,m}`**
+
+- 新規 C API:
+  - `KRECyanideMinimalHostedWindowRegister(unsigned int contextId, BOOL keepSessionAlive)`
+  - `KRECyanideMinimalHostedWindowStopSession(void)`
+  - enum `KRECyanideOneShotStepHostedWindow`（step 名 `hosted-window-register`）、共通ドライバ `KRECyanideRunOneShotWithContext(step, injectVariants, hostedContextId, hostedKeepSession)` に引数追加。既存の 2a〜2h / M2 は `(0, NO)` を渡すだけで挙動不変。
+- `KRECyanideRunHostedRegisterOp()`（すべて `[hosted]` ログ）:
+  1. **class lookup** `KRECyanideHostedLookupClass("SBSAccessibilityWindowHostingController")`:
+     `r_class` → 0 なら `r_alloc_str` + `r_dlsym_call(R_TIMEOUT, "objc_getClass", …)` → 0 なら `r_alloc_str("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices")` + `r_dlsym_call(10, "dlopen", …, 2 /*RTLD_NOW*/)` の後ふたたび `objc_getClass`。各試行の戻り値と `call_ok` をログ。
+  2. `alloc = r_msg2(ctrlCls, "alloc")`、`ctrl = r_msg2(alloc, "init")`（alloc/init の各 `call_ok` をログ）。controller は解放せず保持。
+  3. `r_responds(ctrl, "registerWindowWithContextID:atLevel:")` と `r_responds(ctrl, "unregisterWindowWithContextID:")` を確認・ログ。
+  4. `sel = r_sel("registerWindowWithContextID:atLevel:")`。
+  5. `sig = r_msg2(ctrl, "methodSignatureForSelector:", sel)`。0/失敗なら `NSMethodSignature` クラスに `signatureWithObjCTypes:"v@:Id"` をフォールバック（`sig_source` をログ）。`numberOfArguments`（期待 4）と `methodReturnLength`（期待 0）をログ。signature は retain し、retain に成功した場合のみ最後に release。
+  6. `invCls = r_class("NSInvocation")`、`inv = r_msg2(invCls, "invocationWithMethodSignature:", sig)`（retain、`inv_retain` をログ）。
+  7. SpringBoard 内メモリ: `r_dlsym_call(R_TIMEOUT, "calloc", 1, 16, …)` を 2 回呼び `ctx_buf` / `level_buf` を確保。`ctxBits = (uint64_t)contextId`（リトルエンディアンで下位 32bit が unsigned int 引数、8 バイト zero-extended）、`levelBits = bit pattern of double 10000010.0 = 0x416312d140000000`。`remote_write` で各 8 バイトを書き、`remote_read` で readback が一致するか確認（`ctx_match=1 level_match=1`）。
+  8. `setTarget:`（ctrl）、`setSelector:`（sel）、`setArgument:atIndex:`（`ctx_buf`, 2）と（`level_buf`, 3）を `r_msg2` で設定し、各 `r_last_call_ok()` を記録。double は FP レジスタ渡しのため `r_msg2` の x 引数では渡せず、TrollSpeed と同じく NSInvocation + setArgument ポインタ方式にしている。
+  9. **invoke**: `r_msg2_main(inv, "invoke")` で SpringBoard main thread 上で `-[NSInvocation invoke]` を実行し、`r_last_main_ok()` / `r_last_main_sent()` をログ。`main_ok=0` なら `r_msg2(inv, "invoke")` を off-main フォールバックとして 1 回試す（`invoke_main_sent` もログし、二重実行の可能性を記録）。invoke 後に arg buffer を再読出し。
+  10. cleanup: `r_dlsym_call("free", bufCtx/bufLevel)`、retain 済みの invocation / signature を release（buffer → inv → sig の順）。controller は保持したまま。最後に `[hosted] op result ok=… detail=…` を出す。
+- **既定（keepSessionAlive=NO）**: 登録 op の後、既存ドライバどおり `remote_call_set_live_main_loop_pump(false, 25)` → `TerminusDuoGeneralSessionStop()` → `KRECyanideLogSessionState` → 同一プロセス再 Init probe（想定拒否） → `POST_STOP_CHECK +30s/+60s`。hold 時間・stop 時間・alive・usedUp・requiresReboot をログ。
+- **keep-session（keepSessionAlive=YES かつ op 成功）**: 停止せず live pump ON 25ms のまま session を維持（`[hosted] KEEP SESSION …`, `[hosted] SESSION HELD … usedUp=0(pending stop)`）。`ok` は init/op 成功で 1、`session_held=YES`、`stop_ok=YES`（未停止）。再 Init probe と POST_STOP_CHECK は Stop 時まで遅延。op 失敗時は通常どおり即 stop。
+- **Stop（`KRECyanideMinimalHostedWindowStopSession()`）**: アクティブな Duo session が無ければ no-op を返す。あれば、保存済み `gKRWHostedCtrl` / `gKRWHostedContextId` / `gKRWHostedCtrlPID` を確認し、現在の remote pid と一致しかつ `unregisterWindowWithContextID:` に応答する場合だけ `r_msg2(ctrl, "unregisterWindowWithContextID:", contextId)` を呼ぶ（`call_ok` をログ）。その後に pump OFF → `TerminusDuoGeneralSessionStop()` → 状態ログ → 再 Init probe → `POST_STOP_CHECK`（step 名 `hosted-window-keep-stop`）。保存 state をクリア。注意: session が inactive なら controller ポインタは使わずスキップ（SpringBoard が respring した場合の dangling 回避）。
+- 結果 dict には既存キー（ok / init_ok / path / op_ran / op_ok / op_detail / stop_ok / hold_ms / init_ms / stop_ms / session_pid / alive / used_up / requires_reboot / reinit_* / error / live_pump）に加えて、`session_held`, `hosted_context_id`, `hosted_cls_found`, `hosted_ctrl`, `hosted_ctrl_cls`, `hosted_register_ok`, `hosted_invoke_ok`, `hosted_invoke_main_ok`, `hosted_invoke_main_sent`, `hosted_invoke_offmain_ok`, `hosted_invoke_mode`, `hosted_sig_from_fallback`, `hosted_nargs`, `hosted_retlen`, `hosted_unregister_supported` を追加。StopSession は `session_was_active`, `unregister_attempted`, `unregister_ok`, `stop_ok`, `stop_ms`, `springboard_pid`, `springboard_alive_after_stop`, `used_up`, `requires_reboot`, `reinit_*` を返す。
+
+**3) アプリ UI / keep-alive: `app/CyanideMinimalApp.swift`**
+
+- 新しいセクションを READY 直下に配置: **Hosted Window Test** ボタン（緑）、**Stop** ボタン（赤）、**Keep Duo session alive after register (pump ON 25 ms; Stop unregisters + stops)** トグル（既定 OFF）、`ctx=0x… held=… audio=… | KRWHostedWindowSummary()` の状態行。既存の one-shot ボタン群（2a–2h, M2）は `DisclosureGroup`（既定閉）に折りたたみ、機能・ロジックは不変（`hostedSessionHeld` 中は押せないガードを追加）。
+- `runHostedWindowTest()`: ガード（busy / exploitReady / sessionConsumed / hostedSessionHeld / hostedWindowVisible）→ `startAudioKeepAlive()` → main thread で `KRWHostedWindowShow()` → contextId が 0 なら中断（session を開かない）→ `KRWHostedWindowSetStatus("ctx 0x…\nregistering…")` → workQueue で `KRECyanideMinimalHostedWindowRegister(ctx, keep)` → main で結果を status / パネル / model に反映（`hostedSessionHeld`, `sessionConsumed`）。画面 status は成功・失敗・keep-session・stop 失敗を区別し、invoke モード・ctrl ポインタ・unregister 対応・alive・再 Init 拒否・session 消費を表示。
+- `stopHostedWindow()`: main thread で `KRWHostedWindowHide()` → ローカル非表示・timer 停止・ticks をログ。keep-session だった場合は workQueue で `KRECyanideMinimalHostedWindowStopSession()` を呼び、`STOP OK … unregister attempted=… ok=… pump OFF + stop … ms alive=…` を表示。one-shot モードだった場合は「local hide only; SpringBoard-side unregister は session 消費済みで未実行」と表示。
+- **silent audio keep-alive**: `AVAudioSession` を `.playback` / `.default` / `.mixWithOthers` で active にし、無音 1 秒 WAV（44.1kHz mono 16bit、既存 `EngineModel.swift` と同一の生成コード）を `AVAudioPlayer`（`numberOfLoops = -1`, `volume = 0.0`）で再生。`info.plist` の `UIBackgroundModes audio` は既存。開始結果・失敗理由を `[keepalive]` でログ。Stop 後も audio は止めず、force-quit までプロセスを維持する（Stop 後に背景でホスト窓が消えるかを観察できるようにするため）。
+- **scenePhase ログ**: `.onChange(of: scenePhase)` → `[hosted] scene_phase=active/inactive/background app_state=… bg_time_remaining=… audio_keepalive=… audio_playing=… session_held=… window=…` を fsync ログへ。`.active` / `.background` で `player.play()` を再開（止まっていた場合）。
+
+**4) ログとビルド**
+
+- すべての新規ログは `KRECyanideMinimalLogLine` 経由（`open(O_APPEND)` + `write(2)` + `fsync(2)` を `Documents/krw-engine.log` と `Documents/krw-tweak-inject.log` に即時実行し、stderr と画面ログビューにもミラー）。1 秒 tick も同様に fsync される。
+- `_tools/gen_xcodeproj.py` に `krw_hosted_window.h/.m` を追加して `KRWEngine.xcodeproj/project.pbxproj` を再生成（`validate_project.py` で未定義 ID・欠落ファイルなしを確認）。
+- CI（`.github/workflows/build.yml`）: pushes to `shafuneko/bobtail` でもビルドし、テスト用 Release タグ **`hosted-cyanide-latest`**（assets: `KRWTweakPOC.ipa`, `.sha256`, `tweak-dylibs.sha256`, 4 dylib variants）を更新する。main への push は従来どおり `main-latest`。workflow_dispatch で `runner=macos-15-intel` フォールバックも既存どおり。
+- vendored Cyanide（`vendor/cyanide/Cyanide/**`）は今回も無改変。旧 krw-engine ファイル（`app/EngineModel.swift` 等）は未コンパイルのまま。
+
+### 18.3 実機確認手順（オーナー向け）
+
+1. Release **`hosted-cyanide-latest`**（または main 統合後の `main-latest`）から `KRWTweakPOC.ipa` を取得して署名・インストール。
+2. 起動 → **1. Run Exploit** → `READY — KRW ready`。
+3. **Keep トグル OFF** のまま **Hosted Window Test** を押す。
+   - 画面 status 期待値: `HOSTED REGISTERED (ctx=0x…, invoke=main, ctrl=0x…, unregister_supported=1) — Duo session stopped immediately (pump OFF; hold … ms, stop … ms, springboard_pid=… alive=1). Look for the green KRW HOSTED #N panel; … Duo session consumed (1 per app launch) …`
+   - ログ期待値（抜粋）: `[keepalive] enabled: UIBackgroundModes audio …` → `[ui] Hosted Window Test pressed: keep_session=0 …` → `[hosted] local step1 main_thread=1 app_state=0(active) connected_scenes=1 …` → `step2 scene=UIWindowScene activation=2 bounds=@(0,0 …) previous_key_window=…` → `local step3 window=KRWHostedTestWindow frame=… window_level=10000010.0 hidden=0 key=1 responds_contextId=1 _contextId=0x… panel=@(12,96 140x140) panel_color=bright_green` → `step4 timer=on interval=1.0s(common_modes) …` → `[ui] Hosted Window Test local window: contextId=0x…` → `[M1] … TerminusDuoGeneralSessionStart=1 … live_main_loop_pump=on slice_ms=25` → `[hosted] class lookup r_class("SBSAccessibilityWindowHostingController")=0x… call_ok=1` → `op step2 ctrl_cls=0x… alloc=0x… call_ok=1` → `step3 ctrl=0x… init_ok=1` → `step4 responds registerWindowWithContextID:atLevel:=1 unregisterWindowWithContextID:=1` → `step5 selector=0x… ok=1` → `step6 methodSignatureForSelector -> 0x… call_ok=1` → `step6c sig=0x… sig_source=methodSignatureForSelector retain=0x… retain_ok=1` → `step6d sig numberOfArguments=4 call_ok=1 methodReturnLength=0 call_ok=1 (expect 4 / 0 for v@:Id)` → `step7 NSInvocation=0x… call_ok=1` → `step7b invocationWithMethodSignature -> 0x… call_ok=1` → `step7c inv=0x… retain_ok=1` → `step8 calloc ctx_buf=0x… call_ok=1` / `calloc level_buf=0x… call_ok=1` → `step8b arg buffers ctx_bits=0x00000000XXXXXXXX level_bits=0x416312d140000000 write_ctx=1 write_level=1 read_ctx=1 … ctx_match=1 … level_match=1` → `step9 NSInvocation setup ctrl=0x… setTarget_ok=1 setSelector_ok=1 setArgument_ctx_index2_ok=1 setArgument_level_index3_ok=1` → `step10 invoke via r_msg2_main(inv, "invoke") main_ok=1 main_sent=1` → `step11 after invoke arg buffers …` → `op cleanup free(ctx_buf=0x…) call_ok=1` → `free(level_buf=0x…) call_ok=1` → `release(inv=0x…) call_ok=1` → `release(sig=0x…) call_ok=1` → `[hosted] op result ok=1 detail=ctx=0x… cls_found=1 ctrl_cls=0x… ctrl=0x… sig_source=methodSignatureForSelector nargs=4 retlen=0 invoke_mode=main invoke_ok=1 invoke_main_ok=1 invoke_main_sent=1 invoke_offmain_tried=0 invoke_offmain_ok=0 unregister_supported=1 registered=1` → `live_main_loop_pump=off requested` → `STOP done … usedUp=1 requiresReboot=0` → `[hosted] === Hosted Window Test end: ok=1 …` → `POST_STOP_CHECK +30s/+60s … alive=1`。その間に `[hosted] tick #1 app_state=0(active) window_hidden=0 ctx=0x…` が毎秒出る。
+   - 画面確認: 左上に 140×140 の明るい緑パネル、`KRW HOSTED #N` の #N が毎秒増える、status 行に `ctx 0x… / REG OK (main) / session stopped / ticks …`。パネルが出れば SpringBoard が自アプリの CAContext をホストできている。
+4. **Home に戻る / 他アプリ（ゲーム等）を前面にする**。パネルが他アプリの上に残るか、#N が毎秒増え続けるかを確認。ログでは `[hosted] scene_phase=background app_state=2 … audio_playing=1 window=…` と `[hosted] tick #N app_state=2(background) window_hidden=0 ctx=0x… bg_time_remaining=…` が続くかを確認（tick ログは続くのに #N が止まるなら、プロセスは生きているが CoreAnimation の描画が止まったケース）。
+5. アプリに戻り **Stop** を押す。ログ: `[ui] Stop Hosted Window pressed: window_visible=1 session_held=0 …` → `[hosted] local hide: ctx=0x… tick_count=… was_hidden=0 app_state=0(active)` → `[hosted] local hide: previous key window restored` → `local hide done: hidden=1 timer=off tick_count=… (window object kept alive; CAContext not destroyed)`。画面からホスト窓が消えるか確認。one-shot モードでは SpringBoard 側 unregister は未実行（session 消費済みのため）。消えない場合は下記 keep-session モードで確認。
+6. **Keep-session モード**（任意・Stop の unregister 検証）: force-quit → 再起動 → Run Exploit → READY → トグル ON → **Hosted Window Test**。
+   - ログ: `[ui] Hosted Window Test pressed: keep_session=1` → … → `[hosted] op result ok=1 … registered=1` → `[hosted] KEEP SESSION: step=hosted-window-register keep_session=1 op_ok=1 -> pump stays ON slice_ms=25 and Duo session stays ACTIVE (not stopped yet) …` → `[hosted] SESSION HELD … springboard_pid=… alive=1 usedUp=0(pending stop) requiresReboot=0 active=1`。画面 status は `SESSION HELD` を表示。
+   - Home / 他アプリでパネル・#N・端末の軽さを確認（live pump ON 中の負荷確認）。**force-quit せず、必ずアプリに戻って Stop を押す**。
+   - Stop ログ: `[ui] Stop Hosted Window pressed: window_visible=1 session_held=1 …` → `[hosted] local hide …` → `[hosted] stop session: unregisterWindowWithContextID(0x…) ctrl=0x… call_ok=1`（応答しない場合は `does not respond` ログ） → `live_main_loop_pump=off requested` → `STOP done … usedUp=1 requiresReboot=0` → `post-stop session state …` → `[hosted] stop session done: unregister_attempted=1 unregister_ok=1 stop_ok=1 … alive_after_stop=1 usedUp=1 requiresReboot=0` → 同一プロセス再 Init 拒否 → `[hosted] POST_STOP_CHECK scheduled +30s/+60s …`。画面 status は `STOP OK — local window hidden … unregister attempted=1 ok=1, pump OFF + stop … ms, springboard_pid=… alive=1 …`。
+7. live pump ON 中（keep-session）と Stop 後の端末の軽さ、重さ・フリーズ・respring の有無、`TARGET_GONE` の有無を記録。再テストは force-quit → 再起動（1 アプリ起動 1 Duo session）。
+8. `Documents/krw-engine.log`（同一内容の `Documents/krw-tweak-inject.log`）を共有。パネルが出ないのに `op result ok=1 … invoke_main_ok=1` の場合は、one-way 呼び出しのためサーバ側拒否の可能性があり、ログだけでは原因が分からないので SpringBoard の syslog（`AccessibilityWindowHosting` ログ）も取得できると切り分けが早い。
+
+### 18.4 未検証項目
+
+- **iOS 27.2.1 / iPhone18,3 / ZContainer での `_contextId`**: `KRWHostedTestWindow`（`_isWindowServerHostingManaged=NO`）で `-[UIWindow _contextId]` が non-zero を返すか、`makeKeyAndVisible` 後に即取得できるか（0 の場合は `step3b retry` を確認）。`_isSystemWindow` / `_isWindowServerHostingManaged` / `_ignoresHitTest` の上書きが iOS 27 でも有効か。
+- **class lookup**: SpringBoard 内に `SBSAccessibilityWindowHostingController` がロード済みで `r_class` が返すか。0 の場合の `r_dlsym_call("objc_getClass")`、`dlopen(SpringBoardServices)` フォールバックも未検証。
+- **認証**: same-process exemption で `FBServiceClientAuthenticator` の entitlement 検査を通過するか。iOS 18.2 の実装からの推測であり、iOS 27.2.1 の実機では未確認。SpringBoard 側で拒否された場合、`registerWindowWithContextID:atLevel:` は one-way のためアプリ側ログは `invoke` 成功（`ok=1`）のままパネルが出ない、という症状になる見込み。その場合は SpringBoard の syslog（`SBLogAccessibilityWindowHosting`）または `SBAccessibilityWindowHostingControllerServer` の認証結果を確認する必要がある。
+- **描画**: `_contextId` が実際にサーバの `FBScene`（`FBSSceneContext initWithCAContextID:level:`）に描画されるか、位置・スケール（フルスクリーン context + 左上 (12,96) の 140×140 パネル）が期待どおりか、レベル 10000010.0 が他アプリ（ゲーム等）より上に来るか。iOS 27 でサーバ実装が変わっていないかも未確認。
+- **session stop の影響**: 登録直後に pump OFF → `TerminusDuoGeneralSessionStop()` してもホストが維持されるか（controller 保持と BSServiceConnection 継続で維持される想定）、keep-session との差、Stop の `unregisterWindowWithContextID:` が効くか、ローカル `hidden=YES` のみで SpringBoard 側ホスト表示が消えるか（CAContext は破棄していない）。
+- **背景時の描画更新**: Home / 他アプリ前面時に silent audio keep-alive でプロセスが生きても、自アプリの CAContext（CoreAnimation）の描画更新が続くか。`[hosted] tick` ログは main run loop の継続を示すが、画面の #N が増えるかは別問題。止まる場合の対策候補（次段）: background 中の CA transaction / `CATransaction` フラッシュ、`_accessibilityInit` 系の非公開初期化、`com.apple.private.kernel.jetsam` 等の entitlement、`com.apple.QuartzCore.displayable-context` / `com.apple.backboard.client` の有無、UIView の `setNeedsDisplay` を background で回す方法、WKWebView 描画の挙動。
+- **タッチ / 操作**: `_ignoresHitTest=YES` でホスト窓がタッチを奪わないか（アプリ UI の Stop ボタン、ゲーム操作）。SpringBoard 側の hosting scene が別途タッチを吸う可能性も含めて未確認。
+- **keep-session の安定性**: live pump ON 25ms で session を保持した状態での端末の軽さ、長時間保持時の挙動、Stop 後の `+30s/+60s alive=1`、不要な respring がないか。**keep-session のまま force-quit した場合**に Duo worker 終了 → `GENERAL_LOST` / cleanup がどう働くかは未検証（リスクがあるため手順では Stop 必須としている）。
+- **アプリ側 entitlements との関係**: 本経路は自アプリに `com.apple.springboard.accessibility-window-hosting` や QuartzCore 系 entitlement を要求しない想定（`_isSecure` 等は上書きしない）。もし CAContext 作成自体が entitlement を要求する場合、`step3 _contextId=0` または `step3b` の結果から判明する。
+- **セキュリティ / 制約の遵守**: 対象は自アプリの CAContext と SpringBoard のみ。ゲームプロセスへの注入・呼び出しは行わない。dylib dlopen 経路・entitlement 借用経路は使わず、krw-engine の RemoteCall 実装も使わない（混成禁止維持）。
+
+### 18.5 次段（実機結果に応じた手順）
+
+- パネルが出て #N が増える（前景）: 背景（Home / 他アプリ）でも残るか・増えるかを確認。背景で止まる場合は 18.4 の描画更新対策を検討し、最終的に WKWebView / HTML の HUD へ拡張する。
+- パネルが出ないが `op result ok=1` の場合: (a) `_contextId` が real な CAContext か（`local step3` の値、`CAContext` 系の追加診断）、(b) SpringBoard 側の受理（syslog の `AccessibilityWindowHosting` ログ、サーバの `createSceneWithDefinition` / `attachSceneContext` 失敗）、(c) level/frame の扱いを切り分ける。必要なら `SBSAccessibilityWindowHostingController` の `registerWindowWithContextID:atLevel:` 呼び出しを main ではなく controller の connection queue 直呼びにしてみる等のバリエーションを追加する。
+- クラス不在 / invoke 失敗: フォールバックログ（`class lookup fallback …`、`sig_source`、`invoke_main_sent`）を確認し、必要なら `SBSAccessibilityWindowHostingSpecification` 周辺の別 API や SpringBoard 内の既存 hosting controller インスタンスの利用を検討する。
+- Stop の unregister が効かない: keep-session モードで Stop を押したときの `call_ok` と、ローカル hidden のみでの消失有無を比較。必要なら `invalidate` 呼び出しや controller release の追加（ただし release はサーバ側 disconnect → 全解除になる）。

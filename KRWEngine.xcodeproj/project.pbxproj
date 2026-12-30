@@ -7,70 +7,71 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		B00000000000000000000008 /* cyanide_minimal_log.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000002 /* cyanide_minimal_log.m */; };
-		B00000000000000000000009 /* cyanide_minimal_bridge.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000003 /* cyanide_minimal_bridge.m */; };
-		B0000000000000000000000A /* CyanideMinimalApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000005 /* CyanideMinimalApp.swift */; };
-		B0000000000000000000000B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000007 /* Assets.xcassets */; };
-		B0000000000000000000000D /* Exception.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000000C /* Exception.m */; };
-		B0000000000000000000000F /* MigFilterBypassThread.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000000E /* MigFilterBypassThread.m */; };
-		B00000000000000000000011 /* PAC.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000010 /* PAC.m */; };
-		B00000000000000000000013 /* RemoteCall.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000012 /* RemoteCall.m */; };
-		B00000000000000000000015 /* Thread.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000014 /* Thread.m */; };
-		B00000000000000000000017 /* VM.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000016 /* VM.m */; };
-		B00000000000000000000019 /* kernel_session.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000018 /* kernel_session.m */; };
-		B0000000000000000000001B /* krw.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001A /* krw.m */; };
-		B0000000000000000000001D /* ksafe.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001C /* ksafe.m */; };
-		B0000000000000000000001F /* kutils.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001E /* kutils.m */; };
-		B00000000000000000000021 /* offsets.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000020 /* offsets.m */; };
-		B00000000000000000000023 /* persistence.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000022 /* persistence.m */; };
-		B00000000000000000000025 /* terminus_a13_legacy.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000024 /* terminus_a13_legacy.m */; };
-		B00000000000000000000027 /* terminus_backend.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000026 /* terminus_backend.m */; };
-		B00000000000000000000029 /* terminus_duo_selftest.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000028 /* terminus_duo_selftest.m */; };
-		B0000000000000000000002B /* terminus_prober.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000002A /* terminus_prober.m */; };
-		B0000000000000000000002D /* terminus_sbx.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000002C /* terminus_sbx.m */; };
-		B0000000000000000000002F /* vnode.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000002E /* vnode.m */; };
-		B00000000000000000000031 /* kaslr_slide.c in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000030 /* kaslr_slide.c */; };
-		B00000000000000000000033 /* kernel_layout.c in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000032 /* kernel_layout.c */; };
-		B00000000000000000000035 /* leak.c in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000034 /* leak.c */; };
-		B00000000000000000000037 /* duo_milestone.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000036 /* duo_milestone.m */; };
-		B00000000000000000000039 /* duo_worker_io.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000038 /* duo_worker_io.m */; };
-		B0000000000000000000003B /* hwx_layout.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000003A /* hwx_layout.m */; };
-		B0000000000000000000003D /* krw.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000003C /* krw.m */; };
-		B0000000000000000000003F /* krw_ane_read.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000003E /* krw_ane_read.m */; };
-		B00000000000000000000041 /* krw_ane_write.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000040 /* krw_ane_write.m */; };
-		B00000000000000000000043 /* krw_api.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000042 /* krw_api.m */; };
-		B00000000000000000000045 /* krw_bulk.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000044 /* krw_bulk.m */; };
-		B00000000000000000000047 /* krw_private.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000046 /* krw_private.m */; };
-		B00000000000000000000049 /* krw_socket.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000048 /* krw_socket.m */; };
-		B0000000000000000000004B /* krw_util.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000004A /* krw_util.m */; };
-		B0000000000000000000004D /* rc_layout.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000004C /* rc_layout.m */; };
-		B0000000000000000000004F /* target.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000004E /* target.m */; };
-		B00000000000000000000051 /* target_profile.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000050 /* target_profile.m */; };
-		B00000000000000000000053 /* transport.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000052 /* transport.m */; };
-		B00000000000000000000055 /* appledb.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000054 /* appledb.m */; };
-		B00000000000000000000057 /* grabkernel.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000056 /* grabkernel.m */; };
-		B00000000000000000000059 /* utils.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000058 /* utils.m */; };
-		B0000000000000000000005B /* partial.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000005A /* partial.m */; };
-		B0000000000000000000005D /* remote_objc.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000005C /* remote_objc.m */; };
-		B0000000000000000000005F /* read_h12_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000005E /* read_h12_template.hwx */; };
-		B00000000000000000000061 /* read_h13_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000060 /* read_h13_template.hwx */; };
-		B00000000000000000000063 /* read_s6_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000062 /* read_s6_template.hwx */; };
-		B00000000000000000000065 /* read_s9_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000064 /* read_s9_template.hwx */; };
-		B00000000000000000000067 /* read_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000066 /* read_template.hwx */; };
-		B00000000000000000000069 /* write_exact6_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000068 /* write_exact6_template.hwx */; };
-		B0000000000000000000006B /* write_max_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000006A /* write_max_template.hwx */; };
-		B0000000000000000000006D /* zero_h12_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000006C /* zero_h12_template.hwx */; };
-		B0000000000000000000006F /* zero_h18_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000006E /* zero_h18_template.hwx */; };
-		B00000000000000000000071 /* zero_s6_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000070 /* zero_s6_template.hwx */; };
-		B00000000000000000000073 /* zero_s9_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000072 /* zero_s9_template.hwx */; };
-		B00000000000000000000075 /* zero_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000074 /* zero_template.hwx */; };
-		B0000000000000000000007D /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F00000000000000000000076 /* UIKit.framework */; };
-		B0000000000000000000007E /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F00000000000000000000077 /* IOKit.framework */; };
-		B0000000000000000000007F /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F00000000000000000000078 /* JavaScriptCore.framework */; };
-		B00000000000000000000080 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F00000000000000000000079 /* WebKit.framework */; };
-		B00000000000000000000081 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007A /* AVFoundation.framework */; };
-		B00000000000000000000082 /* CoreImage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007B /* CoreImage.framework */; };
-		B00000000000000000000083 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007C /* UniformTypeIdentifiers.framework */; };
+		B0000000000000000000000A /* cyanide_minimal_log.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000002 /* cyanide_minimal_log.m */; };
+		B0000000000000000000000B /* cyanide_minimal_bridge.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000003 /* cyanide_minimal_bridge.m */; };
+		B0000000000000000000000C /* krw_hosted_window.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000006 /* krw_hosted_window.m */; };
+		B0000000000000000000000D /* CyanideMinimalApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000007 /* CyanideMinimalApp.swift */; };
+		B0000000000000000000000E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000009 /* Assets.xcassets */; };
+		B00000000000000000000010 /* Exception.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000000F /* Exception.m */; };
+		B00000000000000000000012 /* MigFilterBypassThread.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000011 /* MigFilterBypassThread.m */; };
+		B00000000000000000000014 /* PAC.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000013 /* PAC.m */; };
+		B00000000000000000000016 /* RemoteCall.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000015 /* RemoteCall.m */; };
+		B00000000000000000000018 /* Thread.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000017 /* Thread.m */; };
+		B0000000000000000000001A /* VM.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000019 /* VM.m */; };
+		B0000000000000000000001C /* kernel_session.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001B /* kernel_session.m */; };
+		B0000000000000000000001E /* krw.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001D /* krw.m */; };
+		B00000000000000000000020 /* ksafe.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001F /* ksafe.m */; };
+		B00000000000000000000022 /* kutils.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000021 /* kutils.m */; };
+		B00000000000000000000024 /* offsets.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000023 /* offsets.m */; };
+		B00000000000000000000026 /* persistence.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000025 /* persistence.m */; };
+		B00000000000000000000028 /* terminus_a13_legacy.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000027 /* terminus_a13_legacy.m */; };
+		B0000000000000000000002A /* terminus_backend.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000029 /* terminus_backend.m */; };
+		B0000000000000000000002C /* terminus_duo_selftest.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000002B /* terminus_duo_selftest.m */; };
+		B0000000000000000000002E /* terminus_prober.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000002D /* terminus_prober.m */; };
+		B00000000000000000000030 /* terminus_sbx.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000002F /* terminus_sbx.m */; };
+		B00000000000000000000032 /* vnode.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000031 /* vnode.m */; };
+		B00000000000000000000034 /* kaslr_slide.c in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000033 /* kaslr_slide.c */; };
+		B00000000000000000000036 /* kernel_layout.c in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000035 /* kernel_layout.c */; };
+		B00000000000000000000038 /* leak.c in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000037 /* leak.c */; };
+		B0000000000000000000003A /* duo_milestone.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000039 /* duo_milestone.m */; };
+		B0000000000000000000003C /* duo_worker_io.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000003B /* duo_worker_io.m */; };
+		B0000000000000000000003E /* hwx_layout.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000003D /* hwx_layout.m */; };
+		B00000000000000000000040 /* krw.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000003F /* krw.m */; };
+		B00000000000000000000042 /* krw_ane_read.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000041 /* krw_ane_read.m */; };
+		B00000000000000000000044 /* krw_ane_write.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000043 /* krw_ane_write.m */; };
+		B00000000000000000000046 /* krw_api.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000045 /* krw_api.m */; };
+		B00000000000000000000048 /* krw_bulk.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000047 /* krw_bulk.m */; };
+		B0000000000000000000004A /* krw_private.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000049 /* krw_private.m */; };
+		B0000000000000000000004C /* krw_socket.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000004B /* krw_socket.m */; };
+		B0000000000000000000004E /* krw_util.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000004D /* krw_util.m */; };
+		B00000000000000000000050 /* rc_layout.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000004F /* rc_layout.m */; };
+		B00000000000000000000052 /* target.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000051 /* target.m */; };
+		B00000000000000000000054 /* target_profile.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000053 /* target_profile.m */; };
+		B00000000000000000000056 /* transport.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000055 /* transport.m */; };
+		B00000000000000000000058 /* appledb.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000057 /* appledb.m */; };
+		B0000000000000000000005A /* grabkernel.m in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000059 /* grabkernel.m */; };
+		B0000000000000000000005C /* utils.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000005B /* utils.m */; };
+		B0000000000000000000005E /* partial.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000005D /* partial.m */; };
+		B00000000000000000000060 /* remote_objc.m in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000005F /* remote_objc.m */; };
+		B00000000000000000000062 /* read_h12_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000061 /* read_h12_template.hwx */; };
+		B00000000000000000000064 /* read_h13_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000063 /* read_h13_template.hwx */; };
+		B00000000000000000000066 /* read_s6_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000065 /* read_s6_template.hwx */; };
+		B00000000000000000000068 /* read_s9_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000067 /* read_s9_template.hwx */; };
+		B0000000000000000000006A /* read_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000069 /* read_template.hwx */; };
+		B0000000000000000000006C /* write_exact6_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000006B /* write_exact6_template.hwx */; };
+		B0000000000000000000006E /* write_max_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000006D /* write_max_template.hwx */; };
+		B00000000000000000000070 /* zero_h12_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000006F /* zero_h12_template.hwx */; };
+		B00000000000000000000072 /* zero_h18_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000071 /* zero_h18_template.hwx */; };
+		B00000000000000000000074 /* zero_s6_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000073 /* zero_s6_template.hwx */; };
+		B00000000000000000000076 /* zero_s9_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000075 /* zero_s9_template.hwx */; };
+		B00000000000000000000078 /* zero_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000077 /* zero_template.hwx */; };
+		B00000000000000000000080 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F00000000000000000000079 /* UIKit.framework */; };
+		B00000000000000000000081 /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007A /* IOKit.framework */; };
+		B00000000000000000000082 /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007B /* JavaScriptCore.framework */; };
+		B00000000000000000000083 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007C /* WebKit.framework */; };
+		B00000000000000000000084 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007D /* AVFoundation.framework */; };
+		B00000000000000000000085 /* CoreImage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007E /* CoreImage.framework */; };
+		B00000000000000000000086 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0000000000000000000007F /* UniformTypeIdentifiers.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -78,217 +79,221 @@
 		F00000000000000000000002 /* cyanide_minimal_log.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "cyanide_minimal_log.m"; sourceTree = "<group>"; };
 		F00000000000000000000003 /* cyanide_minimal_bridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "cyanide_minimal_bridge.m"; sourceTree = "<group>"; };
 		F00000000000000000000004 /* cyanide_minimal_bridging.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "cyanide_minimal_bridging.h"; sourceTree = "<group>"; };
-		F00000000000000000000005 /* CyanideMinimalApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CyanideMinimalApp.swift"; sourceTree = "<group>"; };
-		F00000000000000000000006 /* info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "info.plist"; sourceTree = "<group>"; };
-		F00000000000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
-		F0000000000000000000000C /* TaskRop/Exception.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "Exception.m"; path = "TaskRop/Exception.m"; sourceTree = "<group>"; };
-		F0000000000000000000000E /* TaskRop/MigFilterBypassThread.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "MigFilterBypassThread.m"; path = "TaskRop/MigFilterBypassThread.m"; sourceTree = "<group>"; };
-		F00000000000000000000010 /* TaskRop/PAC.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "PAC.m"; path = "TaskRop/PAC.m"; sourceTree = "<group>"; };
-		F00000000000000000000012 /* TaskRop/RemoteCall.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "RemoteCall.m"; path = "TaskRop/RemoteCall.m"; sourceTree = "<group>"; };
-		F00000000000000000000014 /* TaskRop/Thread.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "Thread.m"; path = "TaskRop/Thread.m"; sourceTree = "<group>"; };
-		F00000000000000000000016 /* TaskRop/VM.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "VM.m"; path = "TaskRop/VM.m"; sourceTree = "<group>"; };
-		F00000000000000000000018 /* kexploit/kernel_session.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "kernel_session.m"; path = "kexploit/kernel_session.m"; sourceTree = "<group>"; };
-		F0000000000000000000001A /* kexploit/krw.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw.m"; path = "kexploit/krw.m"; sourceTree = "<group>"; };
-		F0000000000000000000001C /* kexploit/ksafe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "ksafe.m"; path = "kexploit/ksafe.m"; sourceTree = "<group>"; };
-		F0000000000000000000001E /* kexploit/kutils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "kutils.m"; path = "kexploit/kutils.m"; sourceTree = "<group>"; };
-		F00000000000000000000020 /* kexploit/offsets.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "offsets.m"; path = "kexploit/offsets.m"; sourceTree = "<group>"; };
-		F00000000000000000000022 /* kexploit/persistence.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "persistence.m"; path = "kexploit/persistence.m"; sourceTree = "<group>"; };
-		F00000000000000000000024 /* kexploit/terminus_a13_legacy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_a13_legacy.m"; path = "kexploit/terminus_a13_legacy.m"; sourceTree = "<group>"; };
-		F00000000000000000000026 /* kexploit/terminus_backend.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_backend.m"; path = "kexploit/terminus_backend.m"; sourceTree = "<group>"; };
-		F00000000000000000000028 /* kexploit/terminus_duo_selftest.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_duo_selftest.m"; path = "kexploit/terminus_duo_selftest.m"; sourceTree = "<group>"; };
-		F0000000000000000000002A /* kexploit/terminus_prober.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_prober.m"; path = "kexploit/terminus_prober.m"; sourceTree = "<group>"; };
-		F0000000000000000000002C /* kexploit/terminus_sbx.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_sbx.m"; path = "kexploit/terminus_sbx.m"; sourceTree = "<group>"; };
-		F0000000000000000000002E /* kexploit/vnode.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "vnode.m"; path = "kexploit/vnode.m"; sourceTree = "<group>"; };
-		F00000000000000000000030 /* terminus/sources/kaslr/kaslr_slide.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = "kaslr_slide.c"; path = "terminus/sources/kaslr/kaslr_slide.c"; sourceTree = "<group>"; };
-		F00000000000000000000032 /* terminus/sources/kaslr/kernel_layout.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = "kernel_layout.c"; path = "terminus/sources/kaslr/kernel_layout.c"; sourceTree = "<group>"; };
-		F00000000000000000000034 /* terminus/sources/kaslr/leak.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = "leak.c"; path = "terminus/sources/kaslr/leak.c"; sourceTree = "<group>"; };
-		F00000000000000000000036 /* terminus/sources/krw/duo_milestone.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "duo_milestone.m"; path = "terminus/sources/krw/duo_milestone.m"; sourceTree = "<group>"; };
-		F00000000000000000000038 /* terminus/sources/krw/duo_worker_io.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "duo_worker_io.m"; path = "terminus/sources/krw/duo_worker_io.m"; sourceTree = "<group>"; };
-		F0000000000000000000003A /* terminus/sources/krw/hwx_layout.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "hwx_layout.m"; path = "terminus/sources/krw/hwx_layout.m"; sourceTree = "<group>"; };
-		F0000000000000000000003C /* terminus/sources/krw/krw.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw.m"; path = "terminus/sources/krw/krw.m"; sourceTree = "<group>"; };
-		F0000000000000000000003E /* terminus/sources/krw/krw_ane_read.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_ane_read.m"; path = "terminus/sources/krw/krw_ane_read.m"; sourceTree = "<group>"; };
-		F00000000000000000000040 /* terminus/sources/krw/krw_ane_write.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_ane_write.m"; path = "terminus/sources/krw/krw_ane_write.m"; sourceTree = "<group>"; };
-		F00000000000000000000042 /* terminus/sources/krw/krw_api.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_api.m"; path = "terminus/sources/krw/krw_api.m"; sourceTree = "<group>"; };
-		F00000000000000000000044 /* terminus/sources/krw/krw_bulk.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_bulk.m"; path = "terminus/sources/krw/krw_bulk.m"; sourceTree = "<group>"; };
-		F00000000000000000000046 /* terminus/sources/krw/krw_private.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_private.m"; path = "terminus/sources/krw/krw_private.m"; sourceTree = "<group>"; };
-		F00000000000000000000048 /* terminus/sources/krw/krw_socket.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_socket.m"; path = "terminus/sources/krw/krw_socket.m"; sourceTree = "<group>"; };
-		F0000000000000000000004A /* terminus/sources/krw/krw_util.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_util.m"; path = "terminus/sources/krw/krw_util.m"; sourceTree = "<group>"; };
-		F0000000000000000000004C /* terminus/sources/krw/rc_layout.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "rc_layout.m"; path = "terminus/sources/krw/rc_layout.m"; sourceTree = "<group>"; };
-		F0000000000000000000004E /* terminus/sources/krw/target.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "target.m"; path = "terminus/sources/krw/target.m"; sourceTree = "<group>"; };
-		F00000000000000000000050 /* terminus/sources/krw/target_profile.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "target_profile.m"; path = "terminus/sources/krw/target_profile.m"; sourceTree = "<group>"; };
-		F00000000000000000000052 /* terminus/sources/krw/transport.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "transport.m"; path = "terminus/sources/krw/transport.m"; sourceTree = "<group>"; };
-		F00000000000000000000054 /* terminus/third_party/libgrabkernel2/src/appledb.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "appledb.m"; path = "terminus/third_party/libgrabkernel2/src/appledb.m"; sourceTree = "<group>"; };
-		F00000000000000000000056 /* terminus/third_party/libgrabkernel2/src/grabkernel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "grabkernel.m"; path = "terminus/third_party/libgrabkernel2/src/grabkernel.m"; sourceTree = "<group>"; };
-		F00000000000000000000058 /* terminus/third_party/libgrabkernel2/src/utils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "utils.m"; path = "terminus/third_party/libgrabkernel2/src/utils.m"; sourceTree = "<group>"; };
-		F0000000000000000000005A /* terminus/third_party/partial/src/partial.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "partial.m"; path = "terminus/third_party/partial/src/partial.m"; sourceTree = "<group>"; };
-		F0000000000000000000005C /* tweaks/remote_objc.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "remote_objc.m"; path = "tweaks/remote_objc.m"; sourceTree = "<group>"; };
-		F0000000000000000000005E /* read_h12_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_h12_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000060 /* read_h13_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_h13_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000062 /* read_s6_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_s6_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000064 /* read_s9_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_s9_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000066 /* read_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000068 /* write_exact6_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "write_exact6_template.hwx"; sourceTree = "<group>"; };
-		F0000000000000000000006A /* write_max_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "write_max_template.hwx"; sourceTree = "<group>"; };
-		F0000000000000000000006C /* zero_h12_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_h12_template.hwx"; sourceTree = "<group>"; };
-		F0000000000000000000006E /* zero_h18_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_h18_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000070 /* zero_s6_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_s6_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000072 /* zero_s9_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_s9_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000074 /* zero_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_template.hwx"; sourceTree = "<group>"; };
-		F00000000000000000000076 /* System/Library/Frameworks/UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "UIKit.framework"; path = "System/Library/Frameworks/UIKit.framework"; sourceTree = "SDKROOT"; };
-		F00000000000000000000077 /* System/Library/Frameworks/IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "IOKit.framework"; path = "System/Library/Frameworks/IOKit.framework"; sourceTree = "SDKROOT"; };
-		F00000000000000000000078 /* System/Library/Frameworks/JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "JavaScriptCore.framework"; path = "System/Library/Frameworks/JavaScriptCore.framework"; sourceTree = "SDKROOT"; };
-		F00000000000000000000079 /* System/Library/Frameworks/WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "WebKit.framework"; path = "System/Library/Frameworks/WebKit.framework"; sourceTree = "SDKROOT"; };
-		F0000000000000000000007A /* System/Library/Frameworks/AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "AVFoundation.framework"; path = "System/Library/Frameworks/AVFoundation.framework"; sourceTree = "SDKROOT"; };
-		F0000000000000000000007B /* System/Library/Frameworks/CoreImage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "CoreImage.framework"; path = "System/Library/Frameworks/CoreImage.framework"; sourceTree = "SDKROOT"; };
-		F0000000000000000000007C /* System/Library/Frameworks/UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "UniformTypeIdentifiers.framework"; path = "System/Library/Frameworks/UniformTypeIdentifiers.framework"; sourceTree = "SDKROOT"; };
-		F00000000000000000000084 /* KRWEngine.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "KRWEngine.app"; sourceTree = "BUILT_PRODUCTS_DIR"; };
+		F00000000000000000000005 /* krw_hosted_window.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "krw_hosted_window.h"; sourceTree = "<group>"; };
+		F00000000000000000000006 /* krw_hosted_window.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "krw_hosted_window.m"; sourceTree = "<group>"; };
+		F00000000000000000000007 /* CyanideMinimalApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CyanideMinimalApp.swift"; sourceTree = "<group>"; };
+		F00000000000000000000008 /* info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "info.plist"; sourceTree = "<group>"; };
+		F00000000000000000000009 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
+		F0000000000000000000000F /* TaskRop/Exception.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "Exception.m"; path = "TaskRop/Exception.m"; sourceTree = "<group>"; };
+		F00000000000000000000011 /* TaskRop/MigFilterBypassThread.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "MigFilterBypassThread.m"; path = "TaskRop/MigFilterBypassThread.m"; sourceTree = "<group>"; };
+		F00000000000000000000013 /* TaskRop/PAC.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "PAC.m"; path = "TaskRop/PAC.m"; sourceTree = "<group>"; };
+		F00000000000000000000015 /* TaskRop/RemoteCall.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "RemoteCall.m"; path = "TaskRop/RemoteCall.m"; sourceTree = "<group>"; };
+		F00000000000000000000017 /* TaskRop/Thread.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "Thread.m"; path = "TaskRop/Thread.m"; sourceTree = "<group>"; };
+		F00000000000000000000019 /* TaskRop/VM.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "VM.m"; path = "TaskRop/VM.m"; sourceTree = "<group>"; };
+		F0000000000000000000001B /* kexploit/kernel_session.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "kernel_session.m"; path = "kexploit/kernel_session.m"; sourceTree = "<group>"; };
+		F0000000000000000000001D /* kexploit/krw.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw.m"; path = "kexploit/krw.m"; sourceTree = "<group>"; };
+		F0000000000000000000001F /* kexploit/ksafe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "ksafe.m"; path = "kexploit/ksafe.m"; sourceTree = "<group>"; };
+		F00000000000000000000021 /* kexploit/kutils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "kutils.m"; path = "kexploit/kutils.m"; sourceTree = "<group>"; };
+		F00000000000000000000023 /* kexploit/offsets.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "offsets.m"; path = "kexploit/offsets.m"; sourceTree = "<group>"; };
+		F00000000000000000000025 /* kexploit/persistence.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "persistence.m"; path = "kexploit/persistence.m"; sourceTree = "<group>"; };
+		F00000000000000000000027 /* kexploit/terminus_a13_legacy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_a13_legacy.m"; path = "kexploit/terminus_a13_legacy.m"; sourceTree = "<group>"; };
+		F00000000000000000000029 /* kexploit/terminus_backend.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_backend.m"; path = "kexploit/terminus_backend.m"; sourceTree = "<group>"; };
+		F0000000000000000000002B /* kexploit/terminus_duo_selftest.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_duo_selftest.m"; path = "kexploit/terminus_duo_selftest.m"; sourceTree = "<group>"; };
+		F0000000000000000000002D /* kexploit/terminus_prober.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_prober.m"; path = "kexploit/terminus_prober.m"; sourceTree = "<group>"; };
+		F0000000000000000000002F /* kexploit/terminus_sbx.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "terminus_sbx.m"; path = "kexploit/terminus_sbx.m"; sourceTree = "<group>"; };
+		F00000000000000000000031 /* kexploit/vnode.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "vnode.m"; path = "kexploit/vnode.m"; sourceTree = "<group>"; };
+		F00000000000000000000033 /* terminus/sources/kaslr/kaslr_slide.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = "kaslr_slide.c"; path = "terminus/sources/kaslr/kaslr_slide.c"; sourceTree = "<group>"; };
+		F00000000000000000000035 /* terminus/sources/kaslr/kernel_layout.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = "kernel_layout.c"; path = "terminus/sources/kaslr/kernel_layout.c"; sourceTree = "<group>"; };
+		F00000000000000000000037 /* terminus/sources/kaslr/leak.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = "leak.c"; path = "terminus/sources/kaslr/leak.c"; sourceTree = "<group>"; };
+		F00000000000000000000039 /* terminus/sources/krw/duo_milestone.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "duo_milestone.m"; path = "terminus/sources/krw/duo_milestone.m"; sourceTree = "<group>"; };
+		F0000000000000000000003B /* terminus/sources/krw/duo_worker_io.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "duo_worker_io.m"; path = "terminus/sources/krw/duo_worker_io.m"; sourceTree = "<group>"; };
+		F0000000000000000000003D /* terminus/sources/krw/hwx_layout.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "hwx_layout.m"; path = "terminus/sources/krw/hwx_layout.m"; sourceTree = "<group>"; };
+		F0000000000000000000003F /* terminus/sources/krw/krw.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw.m"; path = "terminus/sources/krw/krw.m"; sourceTree = "<group>"; };
+		F00000000000000000000041 /* terminus/sources/krw/krw_ane_read.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_ane_read.m"; path = "terminus/sources/krw/krw_ane_read.m"; sourceTree = "<group>"; };
+		F00000000000000000000043 /* terminus/sources/krw/krw_ane_write.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_ane_write.m"; path = "terminus/sources/krw/krw_ane_write.m"; sourceTree = "<group>"; };
+		F00000000000000000000045 /* terminus/sources/krw/krw_api.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_api.m"; path = "terminus/sources/krw/krw_api.m"; sourceTree = "<group>"; };
+		F00000000000000000000047 /* terminus/sources/krw/krw_bulk.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_bulk.m"; path = "terminus/sources/krw/krw_bulk.m"; sourceTree = "<group>"; };
+		F00000000000000000000049 /* terminus/sources/krw/krw_private.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_private.m"; path = "terminus/sources/krw/krw_private.m"; sourceTree = "<group>"; };
+		F0000000000000000000004B /* terminus/sources/krw/krw_socket.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_socket.m"; path = "terminus/sources/krw/krw_socket.m"; sourceTree = "<group>"; };
+		F0000000000000000000004D /* terminus/sources/krw/krw_util.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "krw_util.m"; path = "terminus/sources/krw/krw_util.m"; sourceTree = "<group>"; };
+		F0000000000000000000004F /* terminus/sources/krw/rc_layout.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "rc_layout.m"; path = "terminus/sources/krw/rc_layout.m"; sourceTree = "<group>"; };
+		F00000000000000000000051 /* terminus/sources/krw/target.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "target.m"; path = "terminus/sources/krw/target.m"; sourceTree = "<group>"; };
+		F00000000000000000000053 /* terminus/sources/krw/target_profile.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "target_profile.m"; path = "terminus/sources/krw/target_profile.m"; sourceTree = "<group>"; };
+		F00000000000000000000055 /* terminus/sources/krw/transport.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "transport.m"; path = "terminus/sources/krw/transport.m"; sourceTree = "<group>"; };
+		F00000000000000000000057 /* terminus/third_party/libgrabkernel2/src/appledb.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "appledb.m"; path = "terminus/third_party/libgrabkernel2/src/appledb.m"; sourceTree = "<group>"; };
+		F00000000000000000000059 /* terminus/third_party/libgrabkernel2/src/grabkernel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "grabkernel.m"; path = "terminus/third_party/libgrabkernel2/src/grabkernel.m"; sourceTree = "<group>"; };
+		F0000000000000000000005B /* terminus/third_party/libgrabkernel2/src/utils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "utils.m"; path = "terminus/third_party/libgrabkernel2/src/utils.m"; sourceTree = "<group>"; };
+		F0000000000000000000005D /* terminus/third_party/partial/src/partial.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "partial.m"; path = "terminus/third_party/partial/src/partial.m"; sourceTree = "<group>"; };
+		F0000000000000000000005F /* tweaks/remote_objc.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "remote_objc.m"; path = "tweaks/remote_objc.m"; sourceTree = "<group>"; };
+		F00000000000000000000061 /* read_h12_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_h12_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000063 /* read_h13_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_h13_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000065 /* read_s6_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_s6_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000067 /* read_s9_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_s9_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000069 /* read_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "read_template.hwx"; sourceTree = "<group>"; };
+		F0000000000000000000006B /* write_exact6_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "write_exact6_template.hwx"; sourceTree = "<group>"; };
+		F0000000000000000000006D /* write_max_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "write_max_template.hwx"; sourceTree = "<group>"; };
+		F0000000000000000000006F /* zero_h12_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_h12_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000071 /* zero_h18_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_h18_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000073 /* zero_s6_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_s6_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000075 /* zero_s9_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_s9_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000077 /* zero_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "zero_template.hwx"; sourceTree = "<group>"; };
+		F00000000000000000000079 /* System/Library/Frameworks/UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "UIKit.framework"; path = "System/Library/Frameworks/UIKit.framework"; sourceTree = "SDKROOT"; };
+		F0000000000000000000007A /* System/Library/Frameworks/IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "IOKit.framework"; path = "System/Library/Frameworks/IOKit.framework"; sourceTree = "SDKROOT"; };
+		F0000000000000000000007B /* System/Library/Frameworks/JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "JavaScriptCore.framework"; path = "System/Library/Frameworks/JavaScriptCore.framework"; sourceTree = "SDKROOT"; };
+		F0000000000000000000007C /* System/Library/Frameworks/WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "WebKit.framework"; path = "System/Library/Frameworks/WebKit.framework"; sourceTree = "SDKROOT"; };
+		F0000000000000000000007D /* System/Library/Frameworks/AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "AVFoundation.framework"; path = "System/Library/Frameworks/AVFoundation.framework"; sourceTree = "SDKROOT"; };
+		F0000000000000000000007E /* System/Library/Frameworks/CoreImage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "CoreImage.framework"; path = "System/Library/Frameworks/CoreImage.framework"; sourceTree = "SDKROOT"; };
+		F0000000000000000000007F /* System/Library/Frameworks/UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "UniformTypeIdentifiers.framework"; path = "System/Library/Frameworks/UniformTypeIdentifiers.framework"; sourceTree = "SDKROOT"; };
+		F00000000000000000000087 /* KRWEngine.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "KRWEngine.app"; sourceTree = "BUILT_PRODUCTS_DIR"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		P0000000000000000000008C /* Frameworks */ = {
+		P0000000000000000000008F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B0000000000000000000007D /* UIKit.framework in Frameworks */,
-				B0000000000000000000007E /* IOKit.framework in Frameworks */,
-				B0000000000000000000007F /* JavaScriptCore.framework in Frameworks */,
-				B00000000000000000000080 /* WebKit.framework in Frameworks */,
-				B00000000000000000000081 /* AVFoundation.framework in Frameworks */,
-				B00000000000000000000082 /* CoreImage.framework in Frameworks */,
-				B00000000000000000000083 /* UniformTypeIdentifiers.framework in Frameworks */,
+				B00000000000000000000080 /* UIKit.framework in Frameworks */,
+				B00000000000000000000081 /* IOKit.framework in Frameworks */,
+				B00000000000000000000082 /* JavaScriptCore.framework in Frameworks */,
+				B00000000000000000000083 /* WebKit.framework in Frameworks */,
+				B00000000000000000000084 /* AVFoundation.framework in Frameworks */,
+				B00000000000000000000085 /* CoreImage.framework in Frameworks */,
+				B00000000000000000000086 /* UniformTypeIdentifiers.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		G00000000000000000000085 /* vendor-cyanide */ = {
+		G00000000000000000000088 /* vendor-cyanide */ = {
 			isa = PBXGroup;
 			children = (
-				F0000000000000000000000C /* Exception.m */,
-				F0000000000000000000000E /* MigFilterBypassThread.m */,
-				F00000000000000000000010 /* PAC.m */,
-				F00000000000000000000012 /* RemoteCall.m */,
-				F00000000000000000000014 /* Thread.m */,
-				F00000000000000000000016 /* VM.m */,
-				F00000000000000000000018 /* kernel_session.m */,
-				F0000000000000000000001A /* krw.m */,
-				F0000000000000000000001C /* ksafe.m */,
-				F0000000000000000000001E /* kutils.m */,
-				F00000000000000000000020 /* offsets.m */,
-				F00000000000000000000022 /* persistence.m */,
-				F00000000000000000000024 /* terminus_a13_legacy.m */,
-				F00000000000000000000026 /* terminus_backend.m */,
-				F00000000000000000000028 /* terminus_duo_selftest.m */,
-				F0000000000000000000002A /* terminus_prober.m */,
-				F0000000000000000000002C /* terminus_sbx.m */,
-				F0000000000000000000002E /* vnode.m */,
-				F00000000000000000000030 /* kaslr_slide.c */,
-				F00000000000000000000032 /* kernel_layout.c */,
-				F00000000000000000000034 /* leak.c */,
-				F00000000000000000000036 /* duo_milestone.m */,
-				F00000000000000000000038 /* duo_worker_io.m */,
-				F0000000000000000000003A /* hwx_layout.m */,
-				F0000000000000000000003C /* krw.m */,
-				F0000000000000000000003E /* krw_ane_read.m */,
-				F00000000000000000000040 /* krw_ane_write.m */,
-				F00000000000000000000042 /* krw_api.m */,
-				F00000000000000000000044 /* krw_bulk.m */,
-				F00000000000000000000046 /* krw_private.m */,
-				F00000000000000000000048 /* krw_socket.m */,
-				F0000000000000000000004A /* krw_util.m */,
-				F0000000000000000000004C /* rc_layout.m */,
-				F0000000000000000000004E /* target.m */,
-				F00000000000000000000050 /* target_profile.m */,
-				F00000000000000000000052 /* transport.m */,
-				F00000000000000000000054 /* appledb.m */,
-				F00000000000000000000056 /* grabkernel.m */,
-				F00000000000000000000058 /* utils.m */,
-				F0000000000000000000005A /* partial.m */,
-				F0000000000000000000005C /* remote_objc.m */,
+				F0000000000000000000000F /* Exception.m */,
+				F00000000000000000000011 /* MigFilterBypassThread.m */,
+				F00000000000000000000013 /* PAC.m */,
+				F00000000000000000000015 /* RemoteCall.m */,
+				F00000000000000000000017 /* Thread.m */,
+				F00000000000000000000019 /* VM.m */,
+				F0000000000000000000001B /* kernel_session.m */,
+				F0000000000000000000001D /* krw.m */,
+				F0000000000000000000001F /* ksafe.m */,
+				F00000000000000000000021 /* kutils.m */,
+				F00000000000000000000023 /* offsets.m */,
+				F00000000000000000000025 /* persistence.m */,
+				F00000000000000000000027 /* terminus_a13_legacy.m */,
+				F00000000000000000000029 /* terminus_backend.m */,
+				F0000000000000000000002B /* terminus_duo_selftest.m */,
+				F0000000000000000000002D /* terminus_prober.m */,
+				F0000000000000000000002F /* terminus_sbx.m */,
+				F00000000000000000000031 /* vnode.m */,
+				F00000000000000000000033 /* kaslr_slide.c */,
+				F00000000000000000000035 /* kernel_layout.c */,
+				F00000000000000000000037 /* leak.c */,
+				F00000000000000000000039 /* duo_milestone.m */,
+				F0000000000000000000003B /* duo_worker_io.m */,
+				F0000000000000000000003D /* hwx_layout.m */,
+				F0000000000000000000003F /* krw.m */,
+				F00000000000000000000041 /* krw_ane_read.m */,
+				F00000000000000000000043 /* krw_ane_write.m */,
+				F00000000000000000000045 /* krw_api.m */,
+				F00000000000000000000047 /* krw_bulk.m */,
+				F00000000000000000000049 /* krw_private.m */,
+				F0000000000000000000004B /* krw_socket.m */,
+				F0000000000000000000004D /* krw_util.m */,
+				F0000000000000000000004F /* rc_layout.m */,
+				F00000000000000000000051 /* target.m */,
+				F00000000000000000000053 /* target_profile.m */,
+				F00000000000000000000055 /* transport.m */,
+				F00000000000000000000057 /* appledb.m */,
+				F00000000000000000000059 /* grabkernel.m */,
+				F0000000000000000000005B /* utils.m */,
+				F0000000000000000000005D /* partial.m */,
+				F0000000000000000000005F /* remote_objc.m */,
 			);
 			name = "vendor-cyanide";
 			path = "vendor/cyanide/Cyanide";
 			sourceTree = "<group>";
 		};
-		G00000000000000000000086 /* app */ = {
+		G00000000000000000000089 /* app */ = {
 			isa = PBXGroup;
 			children = (
 				F00000000000000000000001 /* cyanide_minimal.h */,
 				F00000000000000000000002 /* cyanide_minimal_log.m */,
 				F00000000000000000000003 /* cyanide_minimal_bridge.m */,
 				F00000000000000000000004 /* cyanide_minimal_bridging.h */,
-				F00000000000000000000005 /* CyanideMinimalApp.swift */,
-				F00000000000000000000006 /* info.plist */,
-				F00000000000000000000007 /* Assets.xcassets */,
+				F00000000000000000000005 /* krw_hosted_window.h */,
+				F00000000000000000000006 /* krw_hosted_window.m */,
+				F00000000000000000000007 /* CyanideMinimalApp.swift */,
+				F00000000000000000000008 /* info.plist */,
+				F00000000000000000000009 /* Assets.xcassets */,
 			);
 			name = "app";
 			path = "app";
 			sourceTree = "<group>";
 		};
-		G00000000000000000000087 /* resources */ = {
+		G0000000000000000000008A /* resources */ = {
 			isa = PBXGroup;
 			children = (
-				F0000000000000000000005E /* read_h12_template.hwx */,
-				F00000000000000000000060 /* read_h13_template.hwx */,
-				F00000000000000000000062 /* read_s6_template.hwx */,
-				F00000000000000000000064 /* read_s9_template.hwx */,
-				F00000000000000000000066 /* read_template.hwx */,
-				F00000000000000000000068 /* write_exact6_template.hwx */,
-				F0000000000000000000006A /* write_max_template.hwx */,
-				F0000000000000000000006C /* zero_h12_template.hwx */,
-				F0000000000000000000006E /* zero_h18_template.hwx */,
-				F00000000000000000000070 /* zero_s6_template.hwx */,
-				F00000000000000000000072 /* zero_s9_template.hwx */,
-				F00000000000000000000074 /* zero_template.hwx */,
+				F00000000000000000000061 /* read_h12_template.hwx */,
+				F00000000000000000000063 /* read_h13_template.hwx */,
+				F00000000000000000000065 /* read_s6_template.hwx */,
+				F00000000000000000000067 /* read_s9_template.hwx */,
+				F00000000000000000000069 /* read_template.hwx */,
+				F0000000000000000000006B /* write_exact6_template.hwx */,
+				F0000000000000000000006D /* write_max_template.hwx */,
+				F0000000000000000000006F /* zero_h12_template.hwx */,
+				F00000000000000000000071 /* zero_h18_template.hwx */,
+				F00000000000000000000073 /* zero_s6_template.hwx */,
+				F00000000000000000000075 /* zero_s9_template.hwx */,
+				F00000000000000000000077 /* zero_template.hwx */,
 			);
 			name = "resources";
 			path = "resources";
 			sourceTree = "<group>";
 		};
-		G00000000000000000000088 /* Frameworks */ = {
+		G0000000000000000000008B /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				F00000000000000000000076 /* UIKit.framework */,
-				F00000000000000000000077 /* IOKit.framework */,
-				F00000000000000000000078 /* JavaScriptCore.framework */,
-				F00000000000000000000079 /* WebKit.framework */,
-				F0000000000000000000007A /* AVFoundation.framework */,
-				F0000000000000000000007B /* CoreImage.framework */,
-				F0000000000000000000007C /* UniformTypeIdentifiers.framework */,
+				F00000000000000000000079 /* UIKit.framework */,
+				F0000000000000000000007A /* IOKit.framework */,
+				F0000000000000000000007B /* JavaScriptCore.framework */,
+				F0000000000000000000007C /* WebKit.framework */,
+				F0000000000000000000007D /* AVFoundation.framework */,
+				F0000000000000000000007E /* CoreImage.framework */,
+				F0000000000000000000007F /* UniformTypeIdentifiers.framework */,
 			);
 			name = "Frameworks";
 			sourceTree = "<group>";
 		};
-		G00000000000000000000089 /* Products */ = {
+		G0000000000000000000008C /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				F00000000000000000000084 /* KRWEngine.app */,
+				F00000000000000000000087 /* KRWEngine.app */,
 			);
 			name = "Products";
 			sourceTree = "<group>";
 		};
-		G0000000000000000000008A = {
+		G0000000000000000000008D = {
 			isa = PBXGroup;
 			children = (
-				G00000000000000000000086 /* app */,
-				G00000000000000000000087 /* resources */,
-				G00000000000000000000085 /* vendor-cyanide */,
-				G00000000000000000000088 /* Frameworks */,
-				G00000000000000000000089 /* Products */,
+				G00000000000000000000089 /* app */,
+				G0000000000000000000008A /* resources */,
+				G00000000000000000000088 /* vendor-cyanide */,
+				G0000000000000000000008B /* Frameworks */,
+				G0000000000000000000008C /* Products */,
 			);
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		T0000000000000000000008E /* KRWEngine */ = {
+		T00000000000000000000091 /* KRWEngine */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = L00000000000000000000091 /* Build configuration list for PBXNativeTarget "KRWEngine" */;
+			buildConfigurationList = L00000000000000000000094 /* Build configuration list for PBXNativeTarget "KRWEngine" */;
 			buildPhases = (
-				P0000000000000000000008B /* Sources */,
-				P0000000000000000000008C /* Frameworks */,
-				P0000000000000000000008D /* Resources */,
+				P0000000000000000000008E /* Sources */,
+				P0000000000000000000008F /* Frameworks */,
+				P00000000000000000000090 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -296,24 +301,24 @@
 			);
 			name = KRWEngine;
 			productName = KRWEngine;
-			productReference = F00000000000000000000084 /* KRWEngine.app */;
+			productReference = F00000000000000000000087 /* KRWEngine.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		T0000000000000000000008F /* Project object */ = {
+		T00000000000000000000092 /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
-					T0000000000000000000008E = {
+					T00000000000000000000091 = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
 			};
-			buildConfigurationList = L00000000000000000000090 /* Build configuration list for PBXProject "KRWEngine" */;
+			buildConfigurationList = L00000000000000000000093 /* Build configuration list for PBXProject "KRWEngine" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -321,95 +326,96 @@
 				en,
 				Base,
 			);
-			mainGroup = G0000000000000000000008A;
-			productRefGroup = G00000000000000000000089 /* Products */;
+			mainGroup = G0000000000000000000008D;
+			productRefGroup = G0000000000000000000008C /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				T0000000000000000000008E /* KRWEngine */,
+				T00000000000000000000091 /* KRWEngine */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		P0000000000000000000008D /* Resources */ = {
+		P00000000000000000000090 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B0000000000000000000000B /* Assets.xcassets in Resources */,
-				B0000000000000000000005F /* read_h12_template.hwx in Resources */,
-				B00000000000000000000061 /* read_h13_template.hwx in Resources */,
-				B00000000000000000000063 /* read_s6_template.hwx in Resources */,
-				B00000000000000000000065 /* read_s9_template.hwx in Resources */,
-				B00000000000000000000067 /* read_template.hwx in Resources */,
-				B00000000000000000000069 /* write_exact6_template.hwx in Resources */,
-				B0000000000000000000006B /* write_max_template.hwx in Resources */,
-				B0000000000000000000006D /* zero_h12_template.hwx in Resources */,
-				B0000000000000000000006F /* zero_h18_template.hwx in Resources */,
-				B00000000000000000000071 /* zero_s6_template.hwx in Resources */,
-				B00000000000000000000073 /* zero_s9_template.hwx in Resources */,
-				B00000000000000000000075 /* zero_template.hwx in Resources */,
+				B0000000000000000000000E /* Assets.xcassets in Resources */,
+				B00000000000000000000062 /* read_h12_template.hwx in Resources */,
+				B00000000000000000000064 /* read_h13_template.hwx in Resources */,
+				B00000000000000000000066 /* read_s6_template.hwx in Resources */,
+				B00000000000000000000068 /* read_s9_template.hwx in Resources */,
+				B0000000000000000000006A /* read_template.hwx in Resources */,
+				B0000000000000000000006C /* write_exact6_template.hwx in Resources */,
+				B0000000000000000000006E /* write_max_template.hwx in Resources */,
+				B00000000000000000000070 /* zero_h12_template.hwx in Resources */,
+				B00000000000000000000072 /* zero_h18_template.hwx in Resources */,
+				B00000000000000000000074 /* zero_s6_template.hwx in Resources */,
+				B00000000000000000000076 /* zero_s9_template.hwx in Resources */,
+				B00000000000000000000078 /* zero_template.hwx in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		P0000000000000000000008B /* Sources */ = {
+		P0000000000000000000008E /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B00000000000000000000008 /* cyanide_minimal_log.m in Sources */,
-				B00000000000000000000009 /* cyanide_minimal_bridge.m in Sources */,
-				B0000000000000000000000A /* CyanideMinimalApp.swift in Sources */,
-				B0000000000000000000000D /* Exception.m in Sources */,
-				B0000000000000000000000F /* MigFilterBypassThread.m in Sources */,
-				B00000000000000000000011 /* PAC.m in Sources */,
-				B00000000000000000000013 /* RemoteCall.m in Sources */,
-				B00000000000000000000015 /* Thread.m in Sources */,
-				B00000000000000000000017 /* VM.m in Sources */,
-				B00000000000000000000019 /* kernel_session.m in Sources */,
-				B0000000000000000000001B /* krw.m in Sources */,
-				B0000000000000000000001D /* ksafe.m in Sources */,
-				B0000000000000000000001F /* kutils.m in Sources */,
-				B00000000000000000000021 /* offsets.m in Sources */,
-				B00000000000000000000023 /* persistence.m in Sources */,
-				B00000000000000000000025 /* terminus_a13_legacy.m in Sources */,
-				B00000000000000000000027 /* terminus_backend.m in Sources */,
-				B00000000000000000000029 /* terminus_duo_selftest.m in Sources */,
-				B0000000000000000000002B /* terminus_prober.m in Sources */,
-				B0000000000000000000002D /* terminus_sbx.m in Sources */,
-				B0000000000000000000002F /* vnode.m in Sources */,
-				B00000000000000000000031 /* kaslr_slide.c in Sources */,
-				B00000000000000000000033 /* kernel_layout.c in Sources */,
-				B00000000000000000000035 /* leak.c in Sources */,
-				B00000000000000000000037 /* duo_milestone.m in Sources */,
-				B00000000000000000000039 /* duo_worker_io.m in Sources */,
-				B0000000000000000000003B /* hwx_layout.m in Sources */,
-				B0000000000000000000003D /* krw.m in Sources */,
-				B0000000000000000000003F /* krw_ane_read.m in Sources */,
-				B00000000000000000000041 /* krw_ane_write.m in Sources */,
-				B00000000000000000000043 /* krw_api.m in Sources */,
-				B00000000000000000000045 /* krw_bulk.m in Sources */,
-				B00000000000000000000047 /* krw_private.m in Sources */,
-				B00000000000000000000049 /* krw_socket.m in Sources */,
-				B0000000000000000000004B /* krw_util.m in Sources */,
-				B0000000000000000000004D /* rc_layout.m in Sources */,
-				B0000000000000000000004F /* target.m in Sources */,
-				B00000000000000000000051 /* target_profile.m in Sources */,
-				B00000000000000000000053 /* transport.m in Sources */,
-				B00000000000000000000055 /* appledb.m in Sources */,
-				B00000000000000000000057 /* grabkernel.m in Sources */,
-				B00000000000000000000059 /* utils.m in Sources */,
-				B0000000000000000000005B /* partial.m in Sources */,
-				B0000000000000000000005D /* remote_objc.m in Sources */,
+				B0000000000000000000000A /* cyanide_minimal_log.m in Sources */,
+				B0000000000000000000000B /* cyanide_minimal_bridge.m in Sources */,
+				B0000000000000000000000C /* krw_hosted_window.m in Sources */,
+				B0000000000000000000000D /* CyanideMinimalApp.swift in Sources */,
+				B00000000000000000000010 /* Exception.m in Sources */,
+				B00000000000000000000012 /* MigFilterBypassThread.m in Sources */,
+				B00000000000000000000014 /* PAC.m in Sources */,
+				B00000000000000000000016 /* RemoteCall.m in Sources */,
+				B00000000000000000000018 /* Thread.m in Sources */,
+				B0000000000000000000001A /* VM.m in Sources */,
+				B0000000000000000000001C /* kernel_session.m in Sources */,
+				B0000000000000000000001E /* krw.m in Sources */,
+				B00000000000000000000020 /* ksafe.m in Sources */,
+				B00000000000000000000022 /* kutils.m in Sources */,
+				B00000000000000000000024 /* offsets.m in Sources */,
+				B00000000000000000000026 /* persistence.m in Sources */,
+				B00000000000000000000028 /* terminus_a13_legacy.m in Sources */,
+				B0000000000000000000002A /* terminus_backend.m in Sources */,
+				B0000000000000000000002C /* terminus_duo_selftest.m in Sources */,
+				B0000000000000000000002E /* terminus_prober.m in Sources */,
+				B00000000000000000000030 /* terminus_sbx.m in Sources */,
+				B00000000000000000000032 /* vnode.m in Sources */,
+				B00000000000000000000034 /* kaslr_slide.c in Sources */,
+				B00000000000000000000036 /* kernel_layout.c in Sources */,
+				B00000000000000000000038 /* leak.c in Sources */,
+				B0000000000000000000003A /* duo_milestone.m in Sources */,
+				B0000000000000000000003C /* duo_worker_io.m in Sources */,
+				B0000000000000000000003E /* hwx_layout.m in Sources */,
+				B00000000000000000000040 /* krw.m in Sources */,
+				B00000000000000000000042 /* krw_ane_read.m in Sources */,
+				B00000000000000000000044 /* krw_ane_write.m in Sources */,
+				B00000000000000000000046 /* krw_api.m in Sources */,
+				B00000000000000000000048 /* krw_bulk.m in Sources */,
+				B0000000000000000000004A /* krw_private.m in Sources */,
+				B0000000000000000000004C /* krw_socket.m in Sources */,
+				B0000000000000000000004E /* krw_util.m in Sources */,
+				B00000000000000000000050 /* rc_layout.m in Sources */,
+				B00000000000000000000052 /* target.m in Sources */,
+				B00000000000000000000054 /* target_profile.m in Sources */,
+				B00000000000000000000056 /* transport.m in Sources */,
+				B00000000000000000000058 /* appledb.m in Sources */,
+				B0000000000000000000005A /* grabkernel.m in Sources */,
+				B0000000000000000000005C /* utils.m in Sources */,
+				B0000000000000000000005E /* partial.m in Sources */,
+				B00000000000000000000060 /* remote_objc.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
-		C00000000000000000000092 /* Debug */ = {
+		C00000000000000000000095 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = "NO";
@@ -426,7 +432,7 @@
 			};
 			name = Debug;
 		};
-		C00000000000000000000093 /* Release */ = {
+		C00000000000000000000096 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = "NO";
@@ -441,7 +447,7 @@
 			};
 			name = Release;
 		};
-		C00000000000000000000094 /* Debug */ = {
+		C00000000000000000000097 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = "arm64e";
@@ -479,7 +485,7 @@
 			};
 			name = Debug;
 		};
-		C00000000000000000000095 /* Release */ = {
+		C00000000000000000000098 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = "arm64e";
@@ -520,25 +526,25 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		L00000000000000000000090 /* Build configuration list for PBXProject "KRWEngine" */ = {
+		L00000000000000000000093 /* Build configuration list for PBXProject "KRWEngine" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				C00000000000000000000092 /* Debug */,
-				C00000000000000000000093 /* Release */,
+				C00000000000000000000095 /* Debug */,
+				C00000000000000000000096 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		L00000000000000000000091 /* Build configuration list for PBXNativeTarget "KRWEngine" */ = {
+		L00000000000000000000094 /* Build configuration list for PBXNativeTarget "KRWEngine" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				C00000000000000000000094 /* Debug */,
-				C00000000000000000000095 /* Release */,
+				C00000000000000000000097 /* Debug */,
+				C00000000000000000000098 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
 	};
-	rootObject = T0000000000000000000008F /* Project object */;
+	rootObject = T00000000000000000000092 /* Project object */;
 }

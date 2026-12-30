@@ -33,6 +33,8 @@ app_files = [
     ("cyanide_minimal_log.m", "cyanide_minimal_log.m", "sourcecode.c.objc"),
     ("cyanide_minimal_bridge.m", "cyanide_minimal_bridge.m", "sourcecode.c.objc"),
     ("cyanide_minimal_bridging.h", "cyanide_minimal_bridging.h", "sourcecode.c.h"),
+    ("krw_hosted_window.h", "krw_hosted_window.h", "sourcecode.c.h"),
+    ("krw_hosted_window.m", "krw_hosted_window.m", "sourcecode.c.objc"),
     ("CyanideMinimalApp.swift", "CyanideMinimalApp.swift", "sourcecode.swift"),
     ("info.plist", "info.plist", "text.plist.xml"),
     ("Assets.xcassets", "Assets.xcassets", "folder.assetcatalog"),
@@ -42,6 +44,7 @@ for key, path, ftype in app_files:
 
 app_source_keys = [
     "cyanide_minimal_log.m", "cyanide_minimal_bridge.m",
+    "krw_hosted_window.m",
     "CyanideMinimalApp.swift",
 ]
 for key in app_source_keys:

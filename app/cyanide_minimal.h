@@ -53,6 +53,27 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalOneShotBatch2c2
 // entitled -> unsigned, collecting full dlerror text, then pump OFF and stop.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalInjectTweakAllVariants(void);
 
+// Hosted Window Test: opens one Duo general session (pump ON 25 ms), calls
+// SBSAccessibilityWindowHostingController
+//   registerWindowWithContextID:<contextId> atLevel:10000010.0
+// from inside SpringBoard using NSInvocation (unsigned int + double argument
+// buffers written into SpringBoard memory), and logs every step. The local
+// UIWindow + _contextId come from krw_hosted_window.h.
+// keepSessionAlive == NO: pump OFF and TerminusDuoGeneralSessionStop()
+//   immediately after the call (default one-shot).
+// keepSessionAlive == YES: if the invocation completes, keep the Duo session
+//   and live pump ON until KRECyanideMinimalHostedWindowStopSession() (Stop
+//   button: optional unregisterWindowWithContextID: + pump OFF + stop).
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowRegister(unsigned int contextId, BOOL keepSessionAlive);
+
+// Stops the Duo session kept alive by KRECyanideMinimalHostedWindowRegister
+// (keepSessionAlive=YES): attempts unregisterWindowWithContextID: on the
+// stored SpringBoard controller, turns the pump OFF, calls
+// TerminusDuoGeneralSessionStop(), probes same-process re-init and schedules
+// the +30 s/+60 s SpringBoard liveness checks. Safe no-op when no session is
+// active.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowStopSession(void);
+
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void);
 
 NS_ASSUME_NONNULL_END

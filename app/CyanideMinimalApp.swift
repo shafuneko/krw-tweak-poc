@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
 @main
 struct CyanideMinimalApp: App {
@@ -19,13 +20,21 @@ final class CyanideMinimalModel: ObservableObject {
     @Published var exploitReady: Bool = false
     @Published var sessionConsumed: Bool = false
     @Published var logPath: String = ""
+    // Hosted Window Test state
+    @Published var hostedKeepSession: Bool = false
+    @Published var hostedWindowVisible: Bool = false
+    @Published var hostedSessionHeld: Bool = false
+    @Published var hostedContextId: UInt32 = 0
+    @Published var keepAliveActive: Bool = false
+    @Published var keepAliveStatus: String = "off (starts with Hosted Window Test)"
 
     private var timer: Timer?
+    private var audioPlayer: AVAudioPlayer?
     private let workQueue = DispatchQueue(label: "cyanide.minimal.work", qos: .userInitiated)
 
     init() {
         logPath = KRECyanideMinimalLogPath()
-        KRECyanideMinimalLogLine("[app] Cyanide minimal M1.5 build launched (one-shot Init->op->Stop tests; session is never held)")
+        KRECyanideMinimalLogLine("[app] Cyanide minimal M1.5 build launched (one-shot Init->op->Stop tests + Hosted Window Test)")
         refreshLogs()
         timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             self?.refreshLogs()
@@ -134,10 +143,289 @@ final class CyanideMinimalModel: ObservableObject {
         }
     }
 
+    // MARK: - Hosted Window Test (local UIWindow + SpringBoard SBSAccessibilityWindowHostingController)
+
+    func runHostedWindowTest() {
+        guard !busy else { return }
+        guard exploitReady else {
+            status = "Run Step 1 (kernel_session_start) first."
+            return
+        }
+        guard !sessionConsumed else {
+            status = "Duo session already consumed in this app launch (usedUp=1). Force-quit and reopen the app, run Step 1 again, then press Hosted Window Test."
+            return
+        }
+        guard !hostedSessionHeld else {
+            status = "The Duo session is currently held by the Hosted Window Test (keep-session mode). Press Stop Hosted Window first."
+            return
+        }
+        guard !hostedWindowVisible else {
+            status = "Hosted window already exists. Press Stop Hosted Window first (or force-quit & reopen for a fresh Duo session)."
+            return
+        }
+        busy = true
+        let keep = hostedKeepSession
+        status = "Hosted Window Test: creating local UIWindow + reading _contextId on the main thread…"
+        KRECyanideMinimalLogLine("[ui] Hosted Window Test pressed: keep_session=\(keep ? 1 : 0) (local window -> _contextId -> Duo init -> register from SpringBoard)")
+        refreshLogs()
+
+        // UIKit work must be on the main thread; button actions already are.
+        startAudioKeepAlive()
+        let ctx = KRWHostedWindowShow()
+        let ctxText = String(format: "0x%08x", ctx)
+        KRECyanideMinimalLogLine("[ui] Hosted Window Test local window: contextId=\(ctxText) audio_keepalive=\(keepAliveActive ? 1 : 0) summary=\(KRWHostedWindowSummary())")
+        refreshLogs()
+        if ctx == 0 {
+            busy = false
+            hostedWindowVisible = KRWHostedWindowIsVisible()
+            status = "HOSTED FAILED: local UIWindow/_contextId creation failed (contextId=0). audio=\(keepAliveStatus). See [hosted] local log lines."
+            KRECyanideMinimalLogLine("[ui] Hosted Window Test aborted: local _contextId=0; Duo session was NOT opened")
+            return
+        }
+        hostedContextId = ctx
+        hostedWindowVisible = true
+        KRWHostedWindowSetStatus("ctx \(ctxText)\nregistering…")
+        status = "Hosted Window Test: contextId=\(ctxText); opening Duo session (pump ON 25 ms) and registering from SpringBoard…"
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRECyanideMinimalHostedWindowRegister(ctx, keep)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.finishHostedRegister(result: result, ctx: ctx, keepRequested: keep)
+            }
+        }
+    }
+
+    private func finishHostedRegister(result: Any, ctx: UInt32, keepRequested: Bool) {
+        let initOK = (Self.value("init_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let opOK = (Self.value("op_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let stopOK = (Self.value("stop_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let sessionHeld = (Self.value("session_held", in: result) as? NSNumber)?.boolValue ?? false
+        let path = Self.value("path", in: result) as? String ?? "?"
+        let detail = Self.value("op_detail", in: result) as? String ?? ""
+        let errorText = Self.value("error", in: result) as? String ?? ""
+        let holdMs = (Self.value("hold_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+        let stopMs = (Self.value("stop_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+        let sessionPID = (Self.value("session_pid", in: result) as? NSNumber)?.intValue ?? -1
+        let alive = (Self.value("springboard_alive_after_stop", in: result) as? NSNumber)?.boolValue ?? false
+        let usedUp = (Self.value("used_up", in: result) as? NSNumber)?.boolValue ?? true
+        let requiresReboot = (Self.value("requires_reboot", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitAttempted = (Self.value("reinit_attempted", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitStarted = (Self.value("reinit_started", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitError = Self.value("reinit_error", in: result) as? String ?? ""
+        let invokeMode = Self.value("hosted_invoke_mode", in: result) as? String ?? "?"
+        let unregisterSupported = (Self.value("hosted_unregister_supported", in: result) as? NSNumber)?.boolValue ?? false
+        let ctrl = (Self.value("hosted_ctrl", in: result) as? NSNumber)?.uint64Value ?? 0
+
+        let ctxText = String(format: "0x%08x", ctx)
+        let holdText = String(format: "%.1f", holdMs)
+        let stopText = String(format: "%.1f", stopMs)
+        self.hostedWindowVisible = KRWHostedWindowIsVisible()
+        self.hostedSessionHeld = sessionHeld
+        if usedUp { self.sessionConsumed = true }
+
+        if opOK {
+            let modeLine = sessionHeld ? "session HELD (pump ON)" : "session stopped"
+            KRWHostedWindowSetStatus("ctx \(ctxText)\nREG OK (\(invokeMode))\n\(modeLine)")
+        } else if initOK {
+            KRWHostedWindowSetStatus("ctx \(ctxText)\nREG FAILED\nsee log")
+        } else {
+            KRWHostedWindowSetStatus("ctx \(ctxText)\nINIT FAILED\nsee log")
+        }
+
+        var summary: String
+        if !initOK {
+            summary = "HOSTED INIT FAILED (ctx=\(ctxText), path=\(path)): \(errorText.isEmpty ? "see log" : errorText). Local window: \(KRWHostedWindowSummary())."
+        } else if !opOK {
+            summary = "INIT PASS, HOSTED REGISTER FAILED (ctx=\(ctxText)): \(detail). Session STOPPED (hold \(holdText) ms, alive=\(alive ? 1 : 0)). See [hosted] log lines."
+        } else if sessionHeld {
+            summary = "HOSTED REGISTERED (ctx=\(ctxText), invoke=\(invokeMode), ctrl=0x\(String(ctrl, radix: 16)), unregister_supported=\(unregisterSupported ? 1 : 0)) — SESSION HELD: pump stays ON 25 ms and the Duo session is kept ACTIVE (keep_requested=\(keepRequested ? 1 : 0)). Look for the green KRW HOSTED #N panel over this app / Home / other apps; press Stop Hosted Window to unregister + pump OFF + stop."
+        } else if stopOK {
+            summary = "HOSTED REGISTERED (ctx=\(ctxText), invoke=\(invokeMode), ctrl=0x\(String(ctrl, radix: 16)), unregister_supported=\(unregisterSupported ? 1 : 0)) — Duo session stopped immediately (pump OFF; hold \(holdText) ms, stop \(stopText) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0)). Look for the green KRW HOSTED #N panel; press Home/other app to test background rendering; press Stop Hosted Window to hide it locally."
+        } else {
+            summary = "HOSTED REGISTERED but STOP/CLEANUP ISSUE (ctx=\(ctxText)): stop_ok=0 stop=\(stopText) ms requiresReboot=\(requiresReboot ? 1 : 0) alive=\(alive ? 1 : 0)."
+        }
+        if reinitAttempted && !reinitStarted {
+            summary += " Same-process re-init refused as expected (\(reinitError.isEmpty ? "usedUp" : reinitError))."
+        } else if reinitAttempted && reinitStarted {
+            summary += " Unexpected same-process re-init succeeded; stopped again."
+        }
+        if usedUp {
+            summary += " Duo session consumed (1 per app launch) — force-quit & reopen for the next test."
+        }
+        if requiresReboot {
+            summary += " cleanup requires reboot before another attempt."
+        }
+        status = summary
+        KRECyanideMinimalLogLine("[ui] Hosted Window Test result: \(summary)")
+        refreshLogs()
+    }
+
+    func stopHostedWindow() {
+        guard !busy else { return }
+        let wasVisible = hostedWindowVisible || KRWHostedWindowIsVisible()
+        let wasHeld = hostedSessionHeld
+        let ctxText = String(format: "0x%08x", hostedContextId)
+        KRECyanideMinimalLogLine("[ui] Stop Hosted Window pressed: window_visible=\(wasVisible ? 1 : 0) session_held=\(wasHeld ? 1 : 0) ctx=\(ctxText) ticks=\(KRWHostedWindowTickCount())")
+        KRWHostedWindowHide()
+        hostedWindowVisible = KRWHostedWindowIsVisible()
+        if wasHeld {
+            busy = true
+            status = "Stop Hosted Window: local window hidden; unregistering + stopping the held Duo session (pump OFF → TerminusDuoGeneralSessionStop)…"
+            refreshLogs()
+            workQueue.async { [weak self] in
+                let result = KRECyanideMinimalHostedWindowStopSession()
+                let stopOK = (Self.value("stop_ok", in: result) as? NSNumber)?.boolValue ?? false
+                let wasActive = (Self.value("session_was_active", in: result) as? NSNumber)?.boolValue ?? false
+                let unregAttempted = (Self.value("unregister_attempted", in: result) as? NSNumber)?.boolValue ?? false
+                let unregOK = (Self.value("unregister_ok", in: result) as? NSNumber)?.boolValue ?? false
+                let stopMs = (Self.value("stop_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+                let pid = (Self.value("springboard_pid", in: result) as? NSNumber)?.intValue ?? -1
+                let alive = (Self.value("springboard_alive_after_stop", in: result) as? NSNumber)?.boolValue ?? false
+                let requiresReboot = (Self.value("requires_reboot", in: result) as? NSNumber)?.boolValue ?? false
+                let reinitAttempted = (Self.value("reinit_attempted", in: result) as? NSNumber)?.boolValue ?? false
+                let reinitStarted = (Self.value("reinit_started", in: result) as? NSNumber)?.boolValue ?? false
+                let reinitError = Self.value("reinit_error", in: result) as? String ?? ""
+                let errorText = Self.value("error", in: result) as? String ?? ""
+                let ticks = KRWHostedWindowTickCount()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.busy = false
+                    self.hostedSessionHeld = false
+                    if wasActive { self.sessionConsumed = true }
+                    var summary: String
+                    if stopOK {
+                        summary = "STOP OK — local window hidden (hidden=YES, timer off, ticks=\(ticks)). Held Duo session: was_active=\(wasActive ? 1 : 0), unregister attempted=\(unregAttempted ? 1 : 0) ok=\(unregOK ? 1 : 0), pump OFF + stop \(String(format: "%.1f", stopMs)) ms, springboard_pid=\(pid) alive=\(alive ? 1 : 0)."
+                    } else {
+                        summary = "STOP ISSUE — local window hidden; held Duo session stop_ok=0 stop=\(String(format: "%.1f", stopMs)) ms requiresReboot=\(requiresReboot ? 1 : 0) error=\(errorText.isEmpty ? "see log" : errorText)."
+                    }
+                    if reinitAttempted && !reinitStarted {
+                        summary += " Same-process re-init refused as expected (\(reinitError.isEmpty ? "usedUp" : reinitError))."
+                    } else if reinitAttempted && reinitStarted {
+                        summary += " Unexpected same-process re-init succeeded; stopped again."
+                    }
+                    if wasActive {
+                        summary += " Duo session consumed — force-quit & reopen to rerun."
+                    }
+                    if requiresReboot {
+                        summary += " cleanup requires reboot."
+                    }
+                    self.status = summary
+                    KRECyanideMinimalLogLine("[ui] Stop Hosted Window done: \(summary)")
+                    self.refreshLogs()
+                }
+            }
+        } else {
+            hostedSessionHeld = false
+            status = "STOP — local window hidden (hidden=YES, tick timer off, ticks=\(KRWHostedWindowTickCount())). No Duo session was held, so SpringBoard-side unregister was not attempted (the one-shot session already stopped). Force-quit & reopen the app to rerun."
+            KRECyanideMinimalLogLine("[ui] Stop Hosted Window done (local hide only; no held Duo session): ctx=\(ctxText) ticks=\(KRWHostedWindowTickCount()) summary=\(KRWHostedWindowSummary())")
+            refreshLogs()
+        }
+    }
+
+    // MARK: - Background keep-alive (silent audio, UIBackgroundModes audio)
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        let phaseName: String
+        switch phase {
+        case .active: phaseName = "active"
+        case .inactive: phaseName = "inactive"
+        case .background: phaseName = "background"
+        @unknown default: phaseName = "unknown"
+        }
+        let app = UIApplication.shared
+        let remaining = app.backgroundTimeRemaining
+        let remainingText = remaining.isFinite && remaining < 1e9
+            ? String(format: "%.1f", remaining) : "inf"
+        let playing = (audioPlayer?.isPlaying ?? false) ? 1 : 0
+        KRECyanideMinimalLogLine("[hosted] scene_phase=\(phaseName) app_state=\(app.applicationState.rawValue) bg_time_remaining=\(remainingText) audio_keepalive=\(keepAliveActive ? 1 : 0) audio_playing=\(playing) session_held=\(hostedSessionHeld ? 1 : 0) window=\(KRWHostedWindowSummary())")
+        if (phase == .active || phase == .background), keepAliveActive,
+           let player = audioPlayer, !player.isPlaying {
+            let resumed = player.play()
+            KRECyanideMinimalLogLine("[keepalive] \(phaseName): resumed audio play=\(resumed ? 1 : 0)")
+        }
+        refreshLogs()
+    }
+
+    private func startAudioKeepAlive() {
+        if keepAliveActive, let player = audioPlayer, player.isPlaying {
+            KRECyanideMinimalLogLine("[keepalive] already active (audio_playing=1)")
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let data = CyanideMinimalModel.silentWAVData(sampleRate: 44_100, seconds: 1)
+            let player = try AVAudioPlayer(data: data)
+            player.numberOfLoops = -1
+            player.volume = 0.0
+            player.prepareToPlay()
+            if !player.play() {
+                throw NSError(domain: "KRWEngine", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "AVAudioPlayer.play() failed",
+                ])
+            }
+            audioPlayer = player
+            keepAliveActive = true
+            keepAliveStatus = "ON (silent background audio active)"
+            let sessionState = AVAudioSession.sharedInstance()
+            KRECyanideMinimalLogLine("[keepalive] enabled: UIBackgroundModes audio, category=\(sessionState.category.rawValue) options=mixWithOthers sampleRate=\(sessionState.sampleRate) otherAudio=\(sessionState.isOtherAudioPlaying ? 1 : 0) playing=\(player.isPlaying ? 1 : 0)")
+        } catch {
+            audioPlayer?.stop()
+            audioPlayer = nil
+            keepAliveActive = false
+            keepAliveStatus = "FAILED: \(error.localizedDescription)"
+            KRECyanideMinimalLogLine("[keepalive] enable failed: \(error.localizedDescription)")
+        }
+        refreshLogs()
+    }
+
+    private static func silentWAVData(sampleRate: UInt32, seconds: UInt32) -> Data {
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign = channels * (bitsPerSample / 8)
+        let dataSize = byteRate * seconds
+        var data = Data()
+        func appendString(_ value: String) {
+            data.append(contentsOf: Array(value.utf8))
+        }
+        func appendLE16(_ value: UInt16) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+        }
+        func appendLE32(_ value: UInt32) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+        }
+        data.reserveCapacity(Int(44 + dataSize))
+        appendString("RIFF")
+        appendLE32(36 + dataSize)
+        appendString("WAVE")
+        appendString("fmt ")
+        appendLE32(16)
+        appendLE16(1)
+        appendLE16(channels)
+        appendLE32(sampleRate)
+        appendLE32(byteRate)
+        appendLE16(blockAlign)
+        appendLE16(bitsPerSample)
+        appendString("data")
+        appendLE32(dataSize)
+        data.append(Data(count: Int(dataSize)))
+        return data
+    }
+
     private func runOneShot(label: String, step: String, call: @escaping () -> Any) {
         guard !busy else { return }
         guard exploitReady else {
             status = "Run Step 1 (kernel_session_start) first."
+            return
+        }
+        guard !hostedSessionHeld else {
+            status = "The Duo session is currently held by the Hosted Window Test (keep-session mode). Press Stop Hosted Window first."
             return
         }
         guard !sessionConsumed else {
@@ -217,12 +505,14 @@ final class CyanideMinimalModel: ObservableObject {
 
 struct CyanideMinimalView: View {
     @ObservedObject var model: CyanideMinimalModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showLegacyTests = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Cyanide beta-7 minimal — M1.5 one-shot RemoteCall tests")
+            Text("Cyanide beta-7 minimal — Hosted Window Test (SpringBoard window hosting)")
                 .font(.headline)
-            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Every Step 2 button is ONE-SHOT: open Cyanide's SpringBoard RemoteCall session (Duo general session on this 42-bit target; TaskRop init_remote_call fallback otherwise), immediately enable remote_call_set_live_main_loop_pump(true,25) like Cyanide's SettingsViewController so SpringBoard's main run loop keeps running in 25 ms slices, run at most ONE operation, then turn the pump off and call TerminusDuoGeneralSessionStop() immediately. Cyanide's Duo worker accepts one session per app process, so one press consumes this app launch: force-quit and reopen before the next test. Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
+            Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Hosted Window Test creates a local UIWindow (bright green 140×140 \"KRW HOSTED #N\" panel + 1 s timer, silent-audio background keep-alive) and registers its _contextId from SpringBoard via one Duo session (live pump 25 ms) with SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:10000010.0; Stop hides it locally (and in keep-session mode unregisters + stops the held session). Legacy one-shot tests are below (one session per app launch). Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
 
@@ -244,34 +534,82 @@ struct CyanideMinimalView: View {
             }
 
             if model.exploitReady {
-                Text("Step 2 — ONE-SHOT tests (each press = Init → op → immediate Stop; use ONE per app launch)")
-                    .font(.caption2.bold())
-                    .foregroundColor(.orange)
-                oneShotButton("2a. Init → Stop (no remote call)") { model.runInitStop() }
-                oneShotButton("2b. Init → getpid (1x) → Stop") { model.runGetpid() }
-                oneShotButton("2c. Init → malloc/write/read/free → Stop") { model.runMemory() }
-                oneShotButton("2d. Init → sharedApplication/windows → Stop") { model.runAppWindows() }
-                oneShotButton("2e. Init → UIView setTag:1337 → Stop") { model.runViewSetTag() }
-                oneShotButton("2f. Init → NSProcessInfo processIdentifier → Stop") { model.runProcessInfo() }
-                Text("Optional responsiveness check (use after 2a/2b PASS): 2g holds the session 20 s with the live pump ON, then stops immediately.")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                oneShotButton("2g. Init → live pump hold 20s → Stop") { model.runHoldPump() }
-                oneShotButton("2h. Run 2c–2f in ONE session → Stop") { model.runBatch2c2f() }
-                Text("M2 — Inject Tweak: places all 4 bundled Krwtweak-*.dylib variants via Cyanide terminus_sbx_escape before opening the session, then tries dlopen(path, RTLD_NOW) in order adhoc → codesign-adhoc → entitled → unsigned with full dlerror logging, and stops immediately. On success look for the 56×56 KRW-TWEAK window (1 s counter) over Home/apps.")
-                    .font(.caption2.bold())
-                    .foregroundColor(.orange)
-                oneShotButton("M2. Inject Tweak (4 variants, one session)") { model.runInjectTweakAllVariants() }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("HOSTED WINDOW TEST — local UIWindow (green KRW HOSTED #N panel, 1 s timer) registered in SpringBoard (one Duo session, level 10000010.0)")
+                        .font(.caption2.bold())
+                        .foregroundColor(.green)
+                    Toggle(isOn: $model.hostedKeepSession) {
+                        Text("Keep Duo session alive after register (pump ON 25 ms; Stop unregisters + stops)")
+                            .font(.caption2)
+                            .lineLimit(2)
+                    }
+                    .toggleStyle(SwitchToggleStyle(tint: .green))
+                    .disabled(model.busy || model.sessionConsumed || model.hostedSessionHeld || model.hostedWindowVisible)
+                    HStack(spacing: 8) {
+                        Button {
+                            model.runHostedWindowTest()
+                        } label: {
+                            Label("Hosted Window Test", systemImage: "rectangle.on.rectangle")
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld || model.hostedWindowVisible)
+                        Button {
+                            model.stopHostedWindow()
+                        } label: {
+                            Label("Stop", systemImage: "stop.fill")
+                                .font(.caption.bold())
+                                .frame(minWidth: 64, minHeight: 36)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .disabled(model.busy || !(model.hostedWindowVisible || model.hostedSessionHeld))
+                    }
+                    Text("ctx=\(String(format: "0x%08x", model.hostedContextId)) held=\(model.hostedSessionHeld ? 1 : 0) audio=\(model.keepAliveStatus) | \(KRWHostedWindowSummary())")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                }
+
+                DisclosureGroup(isExpanded: $showLegacyTests) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("One-shot tests (each press = Init → op → immediate Stop; use ONE per app launch)")
+                            .font(.caption2.bold())
+                            .foregroundColor(.orange)
+                        oneShotButton("2a. Init → Stop (no remote call)") { model.runInitStop() }
+                        oneShotButton("2b. Init → getpid (1x) → Stop") { model.runGetpid() }
+                        oneShotButton("2c. Init → malloc/write/read/free → Stop") { model.runMemory() }
+                        oneShotButton("2d. Init → sharedApplication/windows → Stop") { model.runAppWindows() }
+                        oneShotButton("2e. Init → UIView setTag:1337 → Stop") { model.runViewSetTag() }
+                        oneShotButton("2f. Init → NSProcessInfo processIdentifier → Stop") { model.runProcessInfo() }
+                        Text("Optional responsiveness check (use after 2a/2b PASS): 2g holds the session 20 s with the live pump ON, then stops immediately.")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        oneShotButton("2g. Init → live pump hold 20s → Stop") { model.runHoldPump() }
+                        oneShotButton("2h. Run 2c–2f in ONE session → Stop") { model.runBatch2c2f() }
+                        Text("M2 — Inject Tweak: places all 4 bundled Krwtweak-*.dylib variants via Cyanide terminus_sbx_escape before opening the session, then tries dlopen(path, RTLD_NOW) in order adhoc → codesign-adhoc → entitled → unsigned with full dlerror logging, and stops immediately. On success look for the 56×56 KRW-TWEAK window (1 s counter) over Home/apps.")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                        oneShotButton("M2. Inject Tweak (4 variants, one session)") { model.runInjectTweakAllVariants() }
+                    }
+                } label: {
+                    Text("Legacy one-shot tests (2a–2h, M2) — tap to expand")
+                        .font(.caption2.bold())
+                        .foregroundColor(.orange)
+                }
             }
 
             if model.sessionConsumed {
-                Text("Duo session consumed (usedUp=1). Force-quit and reopen the app, then Run Exploit again before pressing another one-shot test. Same-process re-init is refused by Cyanide beta-7 by design.")
+                Text("Duo session consumed (usedUp=1). Force-quit and reopen the app, then Run Exploit again before pressing another hosted/one-shot test. Same-process re-init is refused by Cyanide beta-7 by design.")
                     .font(.caption2)
                     .foregroundColor(.orange)
             }
 
             Text(model.status)
                 .font(.caption.monospaced())
+                .lineLimit(8)
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.secondary.opacity(0.12))
@@ -297,6 +635,9 @@ struct CyanideMinimalView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            model.handleScenePhase(newPhase)
+        }
     }
 
     private func oneShotButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -313,6 +654,6 @@ struct CyanideMinimalView: View {
         }
         .buttonStyle(.bordered)
         .tint(.orange)
-        .disabled(model.busy || !model.exploitReady || model.sessionConsumed)
+        .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld)
     }
 }

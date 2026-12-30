@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - shafuneko/bobtail
   pull_request:
   workflow_dispatch:
     inputs:
@@ -134,16 +135,23 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish or update latest main Release
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+      - name: Publish or update latest Release (main / hosted-cyanide test tag)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/shafuneko/bobtail')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="main-latest"
-          title="Latest main build"
           sha256="$(cut -d' ' -f1 KRWTweakPOC.ipa.sha256)"
-          notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          hosted_notes="Hosted Window Test: Run Exploit -> READY -> Hosted Window Test (local UIWindow with bright green 140x140 KRW HOSTED #N panel + 1 s timer + silent-audio keep-alive; its _contextId is registered from inside SpringBoard by SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:10000010.0 over one Cyanide Duo session with live pump 25 ms) -> Home/other app to check the panel and ticks -> Stop Hosted Window. Keep-session toggle keeps the Duo session alive until Stop (which calls unregisterWindowWithContextID: + pump OFF + stop). Logs: Documents/krw-engine.log (fsync per line)."
+          if [ "$GITHUB_REF" = "refs/heads/shafuneko/bobtail" ]; then
+            tag="hosted-cyanide-latest"
+            title="Latest Cyanide-wholesale Hosted Window Test build"
+            notes="Unsigned KRWTweakPOC.ipa built from shafuneko/bobtail commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. $hosted_notes Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          else
+            tag="main-latest"
+            title="Latest main build"
+            notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. $hosted_notes Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh api --method PATCH \
