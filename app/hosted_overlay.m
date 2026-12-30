@@ -33,9 +33,11 @@ enum {
 static const uint32_t KREHOProcTextVpOffset = 0x538;
 static const uint32_t KREHOUbcInfoVnodeOffset = 0x10;
 static const uint32_t KREHOUbcInfoCsBlobsOffset = 0x50;
-static const size_t KREHOCSBlobReadSize = 0x180;
-static const size_t KREHOReadOnlySize = 0xF0;
-static const size_t KREHOEntitlementsObjectSize = 0x28;
+enum {
+    KREHOCSBlobReadSize = 0x180,
+    KREHOReadOnlySize = 0xF0,
+    KREHOEntitlementsObjectSize = 0x28,
+};
 
 static NSString *const KREHOWindowHostingEntitlement =
     @"com.apple.springboard.accessibility-window-hosting";
@@ -1448,7 +1450,7 @@ NSDictionary<NSString *, id> *KREHostedOverlayStatus(void) {
             KREHOHex(gKREHOFakeReadOnlyAlias) : @"",
         @"hosted_visible": @(gKREHostedVisible),
         @"hosted_window": gKREHostedWindow ?
-            [NSString stringWithFormat:@"%p", gKREHostedWindow] : @"",
+            [NSString stringWithFormat:@"%p", (void *)gKREHostedWindow] : @"",
         @"hosted_context_id": @(gKREHostedContextID),
         @"hosted_window_level": @(gKREHostedLevel),
         @"hosted_ticks": @(gKREHostedTicks),
