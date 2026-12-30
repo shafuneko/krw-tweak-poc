@@ -205,7 +205,6 @@ struct ContentView: View {
             Divider().padding(.vertical, 4)
             cyanideSection
             Divider().padding(.vertical, 4)
-            hostedSection
             Text("ホームに戻ると画面上にアイコンが出ます。タップで H5GG メニューを開閉、長押し（0.8秒）で Respring / オーバーレイ終了 / キャンセル。ゲームを前面にする場合は Settings → Background keep-alive を ON のままにしてください。")
                 .font(.caption2)
                 .foregroundColor(.secondary)
@@ -286,57 +285,30 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 Image(systemName: "bolt.horizontal.circle.fill")
                     .foregroundColor(.yellow)
-                Text("Cyanide beta-7 TaskRop RemoteCall (QuickLoader v11 path)")
+                Text("M1: Cyanide beta-7 TaskRop RemoteCall Test")
                     .font(.subheadline.bold())
             }
-            Text("Cyanide beta-7 で実機動作した TaskRop RemoteCall + remote_objc を vendor 取り込み。Inject Tweak もこの経路を使用します。下の Overlay Test は QuickLoader の overlay-poc.js v11 相当（AXUIPassiveWindow 全画面タッチ貫通 + 左上 EXIT ボタン → respring）をネイティブ再現します。")
+            Text("Cyanide beta-7 で実機動作した TaskRop RemoteCall + remote_objc を vendor 取り込み。RemoteCall Test は init_remote_call → SpringBoard の objc_msgSend（UIApplication.sharedApplication / windows / UIView setTag: / NSProcessInfo）→ malloc/remote_write/read/free を順に実行し、各ステップと戻り値をログ表示します。M2 の Inject Tweak もこの経路の dlopen を使用します。")
                 .font(.caption2)
                 .foregroundColor(.secondary)
             HStack(spacing: 8) {
                 Button {
-                    model.cyanideConnect()
-                } label: {
-                    Label("Connect", systemImage: "link")
-                        .frame(maxWidth: .infinity, minHeight: 34)
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.busy || !model.ready)
-                Button {
                     model.cyanideBridgeSelfTest()
                 } label: {
-                    Label("Bridge Test", systemImage: "checkmark.seal")
-                        .frame(maxWidth: .infinity, minHeight: 34)
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.busy || !model.ready)
-                Button(role: .destructive) {
-                    model.cyanideDisconnect()
-                } label: {
-                    Label("Disconnect", systemImage: "xmark.circle")
-                        .frame(maxWidth: .infinity, minHeight: 34)
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.busy || !model.ready)
-            }
-            .font(.caption)
-            HStack(spacing: 8) {
-                Button {
-                    model.cyanideOverlayTest()
-                } label: {
-                    Label("Test v11 Overlay", systemImage: "rectangle.on.rectangle")
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                    Label("RemoteCall Test", systemImage: "play.circle.fill")
+                        .frame(maxWidth: .infinity, minHeight: 40)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.orange)
                 .disabled(model.busy || !model.ready)
                 Button(role: .destructive) {
-                    model.cyanideOverlayStop()
+                    model.cyanideDisconnect()
                 } label: {
-                    Label("Stop Overlay", systemImage: "stop.circle")
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                    Label("Disconnect", systemImage: "xmark.circle")
+                        .frame(maxWidth: .infinity, minHeight: 40)
                 }
                 .buttonStyle(.bordered)
-                .disabled(model.busy)
+                .disabled(model.busy || !model.ready)
             }
             .font(.caption)
             statusRow("Cyanide", model.cyanideStatus)

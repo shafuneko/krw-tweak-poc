@@ -191,6 +191,21 @@ NSDictionary<NSString *, id> *KRECyanideStatus(void) {
     return result;
 }
 
+NSString *KRECyanideStatusText(void) {
+    if (!gCyanideConnected) {
+        if (gCyanideLastInitFailureText.length) {
+            return [NSString stringWithFormat:@"not connected (%@)",
+                    gCyanideLastInitFailureText];
+        }
+        return @"not connected";
+    }
+    return [NSString stringWithFormat:
+        @"pid=%d generation=%llu last_call_ok=%d total_calls=%llu",
+        remote_call_current_pid(),
+        remote_call_current_process_generation(),
+        r_last_call_ok(), remote_call_total_calls()];
+}
+
 // ---------------------------------------------------------------------------
 // Generic bridge
 // ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ FOUNDATION_EXPORT void KRECyanideDisconnect(KRELogBlock _Nullable log);
 FOUNDATION_EXPORT void KRECyanideShutdown(void);
 FOUNDATION_EXPORT BOOL KRECyanideIsConnected(void);
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideStatus(void);
+FOUNDATION_EXPORT NSString *KRECyanideStatusText(void);
 
 // Generic bridge (exposed to UI / MCP).
 FOUNDATION_EXPORT uint64_t KRECyanideCallNameTimeout(

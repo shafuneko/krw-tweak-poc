@@ -941,48 +941,64 @@ final class EngineModel: ObservableObject {
     func cyanideBridgeSelfTest() {
         guard ready, !busy else { return }
         busy = true
-        busyLabel = "cyanide bridge test"
-        cyanideStatus = "Testing function calls / memory / ObjC bridge…"
+        busyLabel = "RemoteCall Test"
+        cyanideStatus = "RemoteCall Test: init_remote_call → SpringBoard objc_msgSend…"
         cyanideSummary = ""
+        KRELogWrite("[M1] RemoteCall Test start")
         workQueue.async { [weak self] in
             var lines: [String] = []
             var err: NSString? = nil
+            lines.append("[1] init_remote_call(\"SpringBoard\", false)")
             var ok = KRECyanideEnsureRemoteCall(
                 { line in KRELogWrite(line) }, &err)
             var status = ""
             if !ok {
-                status = "FAILED: RemoteCall init: \(err.map { $0 as String } ?? "unknown")"
+                let message = err.map { $0 as String } ?? "unknown"
+                lines.append("[1] FAILED: \(message)")
+                status = "FAILED: RemoteCall init: \(message)"
+                KRELogWrite("[M1] RemoteCall init FAILED: \(message)")
             } else {
+                lines.append("[1] OK: \(KRECyanideStatusText())")
+                KRELogWrite("[M1] RemoteCall init OK")
                 var callOK = ObjCBool(false)
                 var callErr: NSString? = nil
+
+                lines.append("[2] function call: getpid()")
                 let pid = KRECyanideCallNameTimeout(
                     "getpid", [], 5, &callOK, &callErr)
-                lines.append("getpid() -> \(pid) callOK=\(callOK.boolValue) err=\(callErr.map { $0 as String } ?? "none")")
+                lines.append("    getpid() -> \(pid) callOK=\(callOK.boolValue) err=\(callErr.map { $0 as String } ?? "none")")
                 ok = ok && callOK.boolValue && pid > 1
 
+                lines.append("[3] function/memory: malloc → remote_write → remote_read → free")
                 let payload = "KRW-TWEAK CYANIDE BRIDGE OK".data(using: .utf8)!
                 callOK = ObjCBool(false)
                 let buffer = KRECyanideCallNameTimeout(
                     "malloc", [NSNumber(value: payload.count)],
                     5, &callOK, &callErr)
-                lines.append("malloc(\(payload.count)) -> 0x\(String(buffer, radix: 16)) callOK=\(callOK.boolValue)")
+                lines.append("    malloc(\(payload.count)) -> 0x\(String(buffer, radix: 16)) callOK=\(callOK.boolValue)")
                 if buffer != 0 {
                     let wrote = KRECyanideWriteMemory(
                         buffer, payload, &callErr)
                     let readBack = KRECyanideReadMemory(
                         buffer, payload.count, &callErr)
                     let matches = readBack == payload
-                    lines.append("remote_write=\(wrote) remote_read_match=\(matches)")
+                    lines.append("    remote_write=\(wrote) remote_read_match=\(matches)")
                     let freeOK = KRECyanideCallNameTimeout(
                         "free", [NSNumber(value: buffer)],
                         5, &callOK, &callErr)
-                    lines.append("free() -> 0x\(String(freeOK, radix: 16)) callOK=\(callOK.boolValue)")
+                    lines.append("    free() -> 0x\(String(freeOK, radix: 16)) callOK=\(callOK.boolValue)")
                     ok = ok && wrote && matches
                 } else {
                     ok = false
                 }
 
+                lines.append("[4] ObjC bridge: r_class(UIApplication) → sharedApplication → windows")
                 let appClass = KRECyanideClass("UIApplication")
+                lines.append("    r_class(UIApplication)=0x\(String(appClass, radix: 16))")
+                let selShared = KRECyanideSelector("sharedApplication")
+                let nsstrTest = KRECyanideNSString("KERNEL R/W OK", true)
+                lines.append("    r_sel(sharedApplication)=0x\(String(selShared, radix: 16))")
+                lines.append("    r_nsstr(\"KERNEL R/W OK\")=0x\(String(nsstrTest, radix: 16))")
                 let app = KRECyanideMsgSend(
                     appClass, "sharedApplication", 0, 0, 0, 0)
                 let responds = KRECyanideResponds(app, "windows")
@@ -990,23 +1006,48 @@ final class EngineModel: ObservableObject {
                     app, "windows", 0, 0, 0, 0)
                 let isApp = KRECyanideMsgSend(
                     app, "isKindOfClass:", appClass, 0, 0, 0)
-                lines.append("r_class(UIApplication)=0x\(String(appClass, radix: 16))")
-                lines.append("sharedApplication=0x\(String(app, radix: 16))")
-                lines.append("r_responds(windows)=\(responds)")
-                lines.append("r_msg2_main(windows)=0x\(String(windows, radix: 16))")
-                lines.append("r_msg2(isKindOfClass:)=0x\(String(isApp, radix: 16))")
-                let sel = KRECyanideSelector("windows")
-                let str = KRECyanideNSString("KERNEL R/W OK", true)
-                lines.append("r_sel(windows)=0x\(String(sel, radix: 16)) r_nsstr=0x\(String(str, radix: 16))")
-                if str != 0 {
-                    _ = KRECyanideMsgSend(str, "release", 0, 0, 0, 0)
+                lines.append("    r_msg2(sharedApplication)=0x\(String(app, radix: 16))")
+                lines.append("    r_responds(app, windows)=\(responds)")
+                lines.append("    r_msg2_main(app, windows)=0x\(String(windows, radix: 16))")
+                lines.append("    r_msg2(app, isKindOfClass:UIApplication)=0x\(String(isApp, radix: 16))")
+                if nsstrTest != 0 {
+                    _ = KRECyanideMsgSend(nsstrTest, "release", 0, 0, 0, 0)
                 }
-                ok = ok && appClass != 0 && app != 0 && responds
+
+                lines.append("[5] ObjC bridge: UIView alloc/init → setTag:1337 → tag → release")
+                let viewClass = KRECyanideClass("UIView")
+                let viewAlloc = KRECyanideMsgSendMain(
+                    viewClass, "alloc", 0, 0, 0, 0)
+                let view = KRECyanideMsgSendMain(
+                    viewAlloc, "init", 0, 0, 0, 0)
+                let setTagOK = KRECyanideResponds(view, "setTag:")
+                _ = KRECyanideMsgSendMain(view, "setTag:", 1337, 0, 0, 0)
+                let tag = KRECyanideMsgSend(view, "tag", 0, 0, 0, 0)
+                lines.append("    r_class(UIView)=0x\(String(viewClass, radix: 16)) view=0x\(String(view, radix: 16))")
+                lines.append("    r_responds(setTag:)=\(setTagOK) tag=\(tag)")
+                if view != 0 {
+                    _ = KRECyanideMsgSendMain(view, "release", 0, 0, 0, 0)
+                }
+
+                lines.append("[6] ObjC bridge: NSProcessInfo processInfo → processIdentifier")
+                let procClass = KRECyanideClass("NSProcessInfo")
+                let procInfo = KRECyanideMsgSend(
+                    procClass, "processInfo", 0, 0, 0, 0)
+                let remotePID = KRECyanideMsgSendMain(
+                    procInfo, "processIdentifier", 0, 0, 0, 0)
+                lines.append("    r_class(NSProcessInfo)=0x\(String(procClass, radix: 16)) processInfo=0x\(String(procInfo, radix: 16))")
+                lines.append("    r_msg2_main(processIdentifier)=\(remotePID)")
+
+                ok = ok && appClass != 0 && app != 0 && responds &&
+                    view != 0 && tag == 1337 && isApp != 0 &&
+                    remotePID > 1
                 status = ok
-                    ? "PASS: Cyanide TaskRop function/memory/ObjC bridge works"
-                    : "FAILED: one or more bridge checks failed"
+                    ? "PASS: RemoteCall Test — SpringBoard objc_msgSend works via Cyanide TaskRop"
+                    : "FAILED: one or more RemoteCall Test steps failed (see summary/log)"
+                lines.append(ok ? "[OK] RemoteCall Test PASS" : "[FAIL] RemoteCall Test FAILED")
             }
             let summary = lines.joined(separator: "\n")
+            for line in lines { KRELogWrite("[M1] \(line)") }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
