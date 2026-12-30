@@ -569,7 +569,7 @@ static NSData *KREH5GGUIFetchRemote(NSString *urlString, NSString *type,
         [mime.lowercaseString containsString:@"ecmascript"];
     if (contentTypeOut) {
         *contentTypeOut = isJS ? @"application/javascript; charset=utf-8" :
-            ([mime.length ? mime : @"application/octet-stream"]);
+            (mime.length ? mime : @"application/octet-stream");
     }
     if (statusOut) *statusOut = 200;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
@@ -786,7 +786,8 @@ NSString *KREH5GGUIOverlayPath(NSString *page, NSString *name, BOOL light,
                 continue;
             }
             id value = extraQuery[key];
-            if (![value isKindOfClass:NSString.class] || !value.length) {
+            if (![value isKindOfClass:NSString.class] ||
+                ![(NSString *)value length]) {
                 continue;
             }
             [parts addObject:[NSString stringWithFormat:@"%@=%@", key,
