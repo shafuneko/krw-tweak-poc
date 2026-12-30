@@ -1,6 +1,6 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
-> **現行構成（2026-12-30 の Hosted Window Test 追加後）は §18 を参照。**
+> **現行構成（2026-12-30 の Hosted Window 診断ビルド追加後）は §19 を参照。§18 は Hosted Window Test 初版（c979bac）。**
 > §17 は M1.5c（2c〜2f 一括）と M2 Inject Tweak、§16 は live pump 対応、§15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
 > （`cyanide_compat.m` 経由）の記録であり、§13 の混成構成は実機 panic を受けて廃止・
 > `cyanide_compat.m` は削除済み。
@@ -1185,3 +1185,116 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - パネルが出ないが `op result ok=1` の場合: (a) `_contextId` が real な CAContext か（`local step3` の値、`CAContext` 系の追加診断）、(b) SpringBoard 側の受理（syslog の `AccessibilityWindowHosting` ログ、サーバの `createSceneWithDefinition` / `attachSceneContext` 失敗）、(c) level/frame の扱いを切り分ける。必要なら `SBSAccessibilityWindowHostingController` の `registerWindowWithContextID:atLevel:` 呼び出しを main ではなく controller の connection queue 直呼びにしてみる等のバリエーションを追加する。
 - クラス不在 / invoke 失敗: フォールバックログ（`class lookup fallback …`、`sig_source`、`invoke_main_sent`）を確認し、必要なら `SBSAccessibilityWindowHostingSpecification` 周辺の別 API や SpringBoard 内の既存 hosting controller インスタンスの利用を検討する。
 - Stop の unregister が効かない: keep-session モードで Stop を押したときの `call_ok` と、ローカル hidden のみでの消失有無を比較。必要なら `invalidate` 呼び出しや controller release の追加（ただし release はサーバ側 disconnect → 全解除になる）。
+
+---
+
+## 19. Hosted Window Test 診断ビルド: オーナー実機結果（c979bac）の切り分け — 登録状態の検証、Test A（SpringBoard 窓）、Test B（自アプリ直接呼び出し）、displayable-context 疑い
+
+### 19.1 オーナー実機結果（hosted-cyanide-latest / c979bac）と仮説
+
+- 実機結果:
+  - **`KRW HOSTED #N` はアプリ内では表示され、N は毎秒進む**。
+  - **Home や他アプリ（ゲーム等）に行くと描画されない（アプリ内描画のみ）**。
+  - **バックグラウンドでも N（1 秒タイマー）は進み続けている**（自アプリプロセス生存・タイマー動作中）。
+  - ログはオーナーへ依頼中（本ビルドで検証項目を大幅追加）。
+- 仮説（この順で切り分ける）:
+  1. **登録自体が SpringBoard の hosting サーバに届いていない / 拒否されている**。`SBSAccessibilityWindowHostingController` の `registerWindowWithContextID:atLevel:` は BSServiceConnection の one-way 送信なので、`invoke` が例外なく返ってもサーバ側で認証拒否・scene 作成失敗している可能性がある。§18.1 で「same-process exemption（クライアント pid == サーバ pid なら entitlement 検査をスキップ）」を確認したが、iOS 27.2.1 で実装が変わっていないか、あるいは SpringBoard 内の *別の* インスタンス/サーバが使われていないかは未検証。
+  2. **自アプリの CAContext が SpringBoard の hosting scene に描画されない（所有プロセスの entitlement 不足）**。TrollSpeed / SkydiveiOS / codex-music の 3 実装はいずれも `com.apple.QuartzCore.displayable-context` と `com.apple.QuartzCore.secure-mode`（および `com.apple.springboard.accessibility-window-hosting` / `platform-application` 等）を entitlements に持つ。iOS 27.2（24B5089g）の QuartzCore 解析（`adamsjack711-ux/tapp-ios` の研究資料）では:
+     - `CA::Render::Server::audit_token_cache_lookup` が 17 エントリの entitlement テーブル（index **1** = `com.apple.QuartzCore.displayable-context`）を引き、audit token ごとにビットマスクをキャッシュする（最大 16 エントリ、溢れると古いものを追い出す）。
+     - `__XRegisterClient` がそのマスクのビット 1/2 をコンストラクタ権限ビット 0/1 に変換し、`CA::Render::Context` に渡す。
+     - コンストラクタは `displayable` オプションを要求しても、権限ビット 0 が無ければ displayable フラグ（context flag `0x4000`）を立てない。
+     - `CA::WindowServer::Server::context_created` はこのフラグを確認してからディスプレイを選び context を追加する。
+     - 通常の developer-signed アプリ（displayable-context なし）は `CAContext remoteContextWithOptions:` で valid なオブジェクトを返すが **displayId は 0 のまま** で描画されない、と報告されている（iPhone18,4 / iOS 27.2。本機は iPhone18,3 / iOS 27.2.1 なので同様の見込みだが未検証）。
+     - **注意**: この権限ビットは audit token 単位でキャッシュされるため、起動後に OSEntitlements を差し替えても、既に WindowServer に登録済みの CA クライアントの権限ビットが即座に更新されるとは限らない（テスト B の CAContext probe で、差し替え前後の挙動を確認する必要がある）。
+  3. **自アプリの UIWindow・CAContext が背景で描画停止/非表示になる**。タイマーは動いていても、アプリが background になると CoreAnimation の描画更新や context の表示が止まる/occlude される可能性。monitor のタイマー継続は `[hosted] tick … app_state=2(background)` で確認できるが、フレームが出るかは別。今回のビルドでは毎 tick で明示的に `CATransaction commit` + `flush` し、パネル内に黄/青のインジケータを追加してフレーム更新を可視化する。
+  4. **`_isWindowServerHostingManaged=NO` 等の上書きが iOS 27 / `initWithWindowScene:` の窓で意図通り効いていない**。c979bac でアプリ内にパネルが見えたのは、実際には自アプリの通常ウィンドウとして描画されていた可能性がある（ホスト登録は無関係）。今回、`_isWindowServerHostingManaged` / `_isSecure` / `_shouldCreateContextAsSecure` / `_hasContext` / `_hostingHandle` の実際の戻り値と、`_contextId` を order 前後でログする。
+  5. **SpringBoard 側の登録状態を直接確認する**。`SBSAccessibilityWindowHostingController` の ivar `_registeredWindowContextIDsToLevel`（登録済み context → level 辞書）と、SpringBoard の server インスタンス（`SpringBoard` の ivar `_accessibilityWindowHostingController` = `SBAccessibilityWindowHostingControllerServer`）の ivar `_contextIDToScene` / `_connectionToHostedContextIDs` / `_activeConnections` を RemoteCall で読み、登録がサーバまで届いて FBScene が作られたかを判定する。
+  6. **登録呼び出しの型・例外**。`methodSignatureForSelector:` の返り値型・引数型エンコーディング（期待 `v @ : I d`）、`numberOfArguments=4`、`NSInvocation` の invoke 成否、SpringBoard 側での例外有無をログする。
+
+### 19.2 実装（診断ビルド）
+
+**1) 登録検証ログ（`app/cyanide_minimal_bridge.m`）**
+
+- `KRECyanideRegisterContext()` を新設し、`KRECyanideRunHostedRegisterOp()` と Test A で共用:
+  - `sig` の `methodReturnType`（`strcmp` で `"v"` と比較）と `getArgumentTypeAtIndex:` 0〜3（`@`, `:`, `I/Q/L/i/l`, `d/f` と比較）をログ（共有キャッシュ文字列を `remote_read` せず、SpringBoard 内 `strcmp` で判定）。`numberOfArguments` / `methodReturnLength` もログ。
+  - 既存どおり `alloc`/`init`、`respondsToSelector:`、`NSInvocation` retain、`calloc`×2、uint32 contextId / double level bit pattern の write+readback、`setTarget:`/`setSelector:`/`setArgument:atIndex:` 2/3、`r_msg2_main(inv,"invoke")`（失敗時 off-main fallback）、invoke 後の buffer 再読出し。
+  - invoke 成功後 **300 ms sleep**（live pump 25 ms スライスで SpringBoard main queue が回る）→ `KRECyanideInspectHostingClient()` と `KRECyanideInspectSpringBoardServer()`。
+    - **client 側**: `SBSAccessibilityWindowHostingController` の ivar を `class_copyIvarList` で列挙（名前変更に耐えるため substring fallback あり）し、`_connection` のポインタ/description、`_registeredWindowContextIDsToLevel` の `count`、`objectForKey:@(contextId)`（level NSNumber）の有無、dict description をログ。`[hosted] verify client …` / `[hosted] verify client dict[…]` 行。
+    - **server 側**: `[UIApplication sharedApplication]`（SpringBoard プロセスでは `SpringBoard : UISystemShellApplication` シングルトン）の ivar 一覧をログし、`_accessibilityWindowHostingController`（substring fallback: `ccessibilityWindowHosting` → `Hosting`）を取得。server のクラス名（`object_getClass` + `class_getName`）、`_activeConnections` count、`_connectionToHostedContextIDs`（NSMapTable）count、`_contextIDToScene` の count / description / `objectForKey:@(contextId)` の scene ポインタ、scene の `isActive` / `isValid` / `identifier` / description をログ。`[hosted] verify server …` 行。
+    - 集約: `[hosted] VERIFY context_id=0x… register_ok=… client_conn=… client_dict_count=… client_has_ctx=… server=0x… server_class=… srv_active=… srv_connmap=… srv_scenes=… srv_has_ctx=… scene=0x… scene_active=… scene_valid=…`。
+  - 結果 dict に `hosted_client_dict_count` / `hosted_client_has_context` / `hosted_client_connection` / `hosted_server_ptr` / `hosted_server_active_connections` / `hosted_server_connection_map_count` / `hosted_server_scene_count` / `hosted_server_has_context` / `hosted_scene_ptr` / `hosted_scene_active` / `hosted_scene_valid` を追加。
+
+**2) Test A: SpringBoard 自身の窓で同じ登録を試す（`KRECyanideMinimalSpringBoardWindowTest()` / `KRECyanideRunSpringBoardWindowOp()`）**
+
+- 1 回の Duo session（pump ON 25 ms）内で:
+  1. SpringBoard の `UIApplication sharedApplication` → `windows` を走査して `windowScene` を持つ窓を探し（fallback `connectedScenes.anyObject`）、SpringBoard の `UIWindowScene` を取得。
+  2. **A1**: `AXUIPassiveWindow`（無ければ `UIWindow`）を `alloc` + `initWithWindowScene:`（main thread）で作成。`setFrame:`（raw CGRect 32B）で `(170,140,140,140)`、`setWindowLevel:`（raw double）で `10000010.0`、`[UIColor greenColor]` を背景色、`setHidden:NO`（**makeKeyAndVisible はしない** — overlay-poc v11 の注意どおり SpringBoard の key window を保つ）。`_isWindowServerHostingManaged` / `_ignoresHitTest` / `_contextId` を取得・ログ。`_contextId` が 0 でなければ保持。
+  3. **A2**: `UIWindow` を `alloc` + `initWithFrame:`（**windowScene なし**、raw CGRect）で作成し、`(170,300,140,140)`、level `10000010.5`、`[UIColor cyanColor]`、`setHidden:NO`。`windowScene`（取得できれば）・`_isWindowServerHostingManaged`・`_contextId` をログ。シーンに属さない窓なので、通常の SpringBoard 描画では出ないはずで、**A2 が hosting で表示されるなら「hosting が SpringBoard の非シーン context を描画できる」直接証拠**になる（contextId が 0 ならログに `ctx_ok=0` と出る）。
+  4. `SBSAccessibilityWindowHostingController` を lookup/alloc/init し、A1・A2 の contextId を順に `KRECyanideRegisterContext()` で登録（各々 300 ms 待って client/server 検証）。
+  5. A1/A2 の窓は SpringBoard 内に保持し、**Duo session + live pump は Stop まで保持**する（`keepHostedSession` を Test A では常に有効化。1 回の session で Stop による後始末を可能にするため）。
+  6. **Stop（`KRECyanideMinimalHostedWindowStopSession()`）**: A1/A2 の contextId を `unregisterWindowWithContextID:` で解除 → `KRECyanideCleanupSpringBoardTestWindows()` が SpringBoard main thread で A1/A2 を `setHidden:YES` + `release` → pump OFF → `TerminusDuoGeneralSessionStop()` → 再 Init probe → +30/+60 s `POST_STOP_CHECK`。
+  7. **失敗時**: セッションを保持できないので、その場で A1/A2 を main thread で `setHidden:YES` + `release` し、登録済み context を unregister してから即 stop（`[hosted] testA fail cleanup …`）。
+- ログ: `[hosted] testA step0 … scene lookup … step1 A1 configured … step2 A2 configured … step3 ctrl …`、`testA result ok=… detail=A1(green,scene,AXUIPassiveWindow) ctx1=0x… reg1=… client1=has:…/count:… server1=has:…/scenes:… scene1=0x…(active:… valid:…); A2(cyan,sceneless,UIWindow) …`。結果 dict に `sb_ctx1`, `sb_ctx2`, `sb_reg1_ok`, `sb_reg2_ok`, `sb_client1_count`, `sb_client1_has_ctx`, `sb_server1_has_ctx`, `sb_scene1_count`, `sb_scene1_ptr`, `sb_scene1_active`, `sb_scene1_valid`（と 2 系）を追加。
+- 注意: Test A の A1 は SpringBoard 所有の通常 UIWindow でもあるため、A1（緑）が Home/他アプリ上に見えること自体は hosting の証明にはならない（SpringBoard の高レベル窓は通常描画でも出る）。**判定は server 検証（srv_has_ctx / scene_active）と A2（シアン）で行う**。
+
+**3) Test B: 自アプリからの直接呼び出し + entitlement / CAContext probe（`app/krw_hosted_diag.{h,m}`）**
+
+- `KRWHostedEntitlementSummary()`: `csops(CS_OPS_ENTITLEMENTS_BLOB)` で XML を取得（rc/errno/len/hosting・displayable キー有無）し、`Security.framework` の `SecTaskCreateFromSelf` / `SecTaskCopyValueForEntitlement`（dlsym）で `com.apple.springboard.accessibility-window-hosting`, `com.apple.QuartzCore.displayable-context`, `com.apple.QuartzCore.secure-mode`, `com.apple.QuartzCore.global-capture`, `com.apple.QuartzCore.system-layers`, `com.apple.backboard.client`, `platform-application`, `com.apple.private.kernel.jetsam`, `com.apple.private.security.no-sandbox` の値をログ。Hosted Window Test の local 窓作成時にも呼ばれる。
+- `KRWHostedCAContextDisplayableProbe()`: `dlopen(QuartzCore)`、`CAContext` クラス、`dlsym` で `kCAContextDisplayable` / `kCAContextDisplayId` / `kCAContextIgnoresHitTest` / `kCAContextDisplayName` 定数を取得し、`{displayable:YES, ignoresHitTest:YES, displayId:1}` で `+[CAContext remoteContextWithOptions:]` を `@try/@catch` で実行。返った context の `valid`, `contextId`, `displayId`, `commitId`, description をログし、`invalidate` で後始末。`displayable-context` が無い場合、`created=1` でも `valid=0` / `displayId=0` になる見込み（tapp-ios 研究の iOS 27.2 実測と同様なら、この機種では QuartzCore の権限ゲートが効いている直接証拠）。
+- `KRWHostedSelfCallDiagnostics(contextId)`: `dlopen(SpringBoardServices)` → `SBSAccessibilityWindowHostingController` alloc/init → `methodSignatureForSelector:`（型・引数型をログ、fallback `v@:Id`）→ `NSInvocation` で `registerWindowWithContextID:atLevel:10000010.0` を `@try/@catch` で invoke。自プロセスの controller なので `class_copyIvarList` で ivar 名を列挙し、`_connection` と `_registeredWindowContextIDsToLevel` を invoke 前 / invoke 直後 / **1.2 秒後**に読み、`_connection` が nil にクリアされたか（サーバが接続を invalidate したか）を `connection_cleared` としてログ。想定: 自アプリは hosting entitlement を持たない & サーバ pid != getpid() なので、サーバの `FBServiceClientAuthenticator` が接続を拒否 → client 側 invalidation handler が `_connection=0` → `connection_cleared=1`。例外は出ない見込み（one-way のため）。
+- この Test B は **Duo session を使わない**（session 消費なし、いつでも実行可）。ローカル窓が無ければ `KRWHostedWindowShow()` を先に作る。
+
+**4) ローカル窓の追加診断（`app/krw_hosted_window.m`）**
+
+- 窓クラス variant: `KRWHostedWindowSetVariant(0|1)`。0 = 従来の `KRWHostedTestWindow`（`_isWindowServerHostingManaged NO`, `_ignoresHitTest YES` のみ）、1 = `KRWHostedSecureTestWindow`（TrollSpeed/SkydiveiOS と同じく `_isSecure YES` / `_shouldCreateContextAsSecure YES` も上書き）。UI の Toggle「TrollSpeed secure overrides」で切替（既定 OFF）。
+- 窓作成時・order 後に、`_isSystemWindow`, `_isWindowServerHostingManaged`, `_ignoresHitTest`, `_isSecure`, `_shouldCreateContextAsSecure`, `_hasContext`, `_hostingHandle` description, `window.layer` description を実際にメソッドを呼んでログ（`local step2b before_order` / `local step3c after_order`）。`_contextId` は order 前（`_contextId_before_order`）と後（`_contextId`）をログ。
+- 毎 tick（1 秒）で `[CATransaction begin]` → `setDisableActions:YES` → ラベル更新 + 14×14 インジケータ色を黄/青交互 → `commit` → **`flush`**。ログは `[hosted] tick #N app_state=… window_hidden=… ctx=0x… bg_time_remaining=… dt_ms=… ca_flush=1 indicator=yellow|blue`。背景でタイマーが進みつつ描画が止まるのか、flush でフレームが進むのかを可視化する。
+
+**5) UI（`app/CyanideMinimalApp.swift`）**
+
+- Hosted セクションに以下を追加:
+  - Toggle **TrollSpeed secure overrides**（`_isSecure` / `_shouldCreateContextAsSecure`）。
+  - ボタン **Test A: SpringBoard window**（purple）— Test A 実行、session は Stop まで保持。
+  - ボタン **Test B: self-call + probe**（blue）— Duo session 不使用。ローカル窓が無ければ作成。
+  - 既存の **Hosted Window Test / Stop** と keep-session toggle はそのまま。Stop は Test A の保持 session もまとめてクリーンアップ（両 context unregister + 窓 hide/release + pump OFF + stop）。
+- ステータス/ログ表示に Test A（A1/A2 の ctx/reg/client/server/scene 状態）・Test B（entitlement summary、CAContext probe 結果、connection_cleared、client dict count）を表示。
+
+**6) ビルド/リリース**
+
+- `_tools/gen_xcodeproj.py` に `krw_hosted_diag.{h,m}` を追加し pbxproj 再生成。
+- ブランチ `shafuneko/bobtail` push で CI が回り、テスト Release `hosted-cyanide-latest` を更新（本ビルドの SHA256 は Release の `KRWTweakPOC.ipa.sha256` を参照）。
+- vendored Cyanide は無改変。krw-engine の RemoteCall 実装は不使用（混成禁止維持）。
+
+### 19.3 実機確認手順（オーナー向け、詳細は README）
+
+1. 最新の `hosted-cyanide-latest` を署名・インストール。
+2. **Test B（Duo session 不使用）**: 起動 → Run Exploit → READY → **Test B: self-call + probe**。ログの `[hosted] entitlements …`、`[hosted] ca_probe …`、`[hosted] selfcall …`（before/after/after 1.2s）を確認。ローカル窓が出たら Stop で非表示。ここで (a) hosting/displayable entitlement が missing か、(b) CAContext displayable probe の `displayId`/`valid`、(c) サーバが app 接続を invalidate したか（`connection_cleared`）が分かる。
+3. force-quit → 再起動 → Run Exploit → READY → **Test A: SpringBoard window**（1 session、session は Stop まで HELD）。Home / 他アプリ上で **緑（170,140）** と **シアン（170,300）** の四角を確認し、ログの `[hosted] VERIFY` / `[hosted] testA result`（A1/A2 の `srv_has_ctx`, `scene_active`, `scene_valid`, `scene_id`）を確認。**必ずアプリに戻り Stop** でクリーンアップ（四角が消え、`alive_after_stop=1`, `requiresReboot=0`, `+30/+60 POST_STOP_CHECK alive=1`）。Test A が失敗した場合は自動で窓を隠して停止する。
+4. force-quit → 再起動 → Run Exploit → READY → **Hosted Window Test**（keep OFF, secure OFF）。新ログ（`local step2b/step3/step3c`、`op step6d arg_types`、`VERIFY`、`tick … ca_flush=1`）を確認し、アプリ内 → Home/他アプリでパネルと #N の増加を確認、Stop。必要なら次の起動で **secure overrides ON** を試す（`_contextId` が 0 になるなら secure-mode entitlement 不足で失敗）。
+5. `Documents/krw-engine.log` を共有。
+
+### 19.4 結果の読み方（切り分け）
+
+- **Test A の A1（SpringBoard 窓）で `srv_has_ctx=1` かつ `scene=0x… scene_active=1 scene_valid=1`**:
+  - hosting サービス・same-process 認証・server の scene 作成・attach は機能している。A2（cyan）の `_contextId` が non-zero で画面に出れば、SpringBoard 所有の sceneless context は hosting で描画できる。
+- **Hosted Window Test の VERIFY を比較**:
+  - `client_dict_count=1 client_has_ctx=1` だが `srv_has_ctx=0` / `srv_scenes=0`: クライアントは送信したが SpringBoard の server が scene を作っていない（server 側 `_accessibilityWindowHostingController` の ivar 名/インスタンスが違う、または別サーバ/別プロセス、あるいは接続が未 activate のまま session を止めた等）。ログの `server=0x… server_class=…` と `ivars=[…]` を確認。
+  - `client_dict_count=1 client_has_ctx=1` かつ `srv_has_ctx=1 scene_active=1`: 登録は成功している。なのに Home/他アプリで描画されないなら、**自アプリの CAContext が背景で描画されていない/displayable でない**可能性が高い（Test B の CAContext probe と entitlement 結果、`tick` の `app_state=2` / `ca_flush=1` を突き合わせる）。`com.apple.QuartzCore.displayable-context` の関与が濃厚。
+  - `client_dict_count=0` / `client_has_ctx=0` または `register_ok=0`: invoke が実際には走っていない（`invoke_main_ok` / `main_sent` / `offmain_ok`、`setArgument` 成否、`methodSignature` の引数型を確認）。
+  - `local step3 _contextId=0` や `_contextId_before_order=0` → 窓の CAContext 自体が作られていない（UIKit/QuartzCore の権限や `_isWindowServerHostingManaged` の扱い）。`local step2b/step3c` の private override 戻り値も確認。
+- **Test B の解釈**:
+  - `hosting=missing` / `displayable=missing` は想定どおり（本アプリは unsigned/ZContainer で entitlement なし）。
+  - CAContext probe が `created=1 valid=0 displayId=0`（または `created=0`）→ QuartzCore の displayable-context 権限ゲートが実機で効いている強い証拠。
+  - `selfcall … invoked=1 exception=none … after 1.2s _connection=0x0 cleared=1` → サーバが非 SpringBoard クライアント接続を拒否した（entitlement 検査）。`cleared=0` なら接続が生きたまま（認証通過 or 接続未成立）で、ログの `_connection` と dict の変化を確認。
+- **`[hosted] tick` が background で続くのに画面が増えない**: プロセスは生きているが CA 描画/表示が止まっているケース。explicit flush を入れてもなお止まるなら、displayable-context / background CA / secure-mode / `_accessibilityInit` / plugin 起動 / jetsam 等の検討へ。
+
+### 19.5 未検証項目と次段
+
+- 本診断ビルドの実機結果（上記ログ）は未取得。Test A の A1/A2 の可視性・server 検証、Test B の connection_cleared / CAContext probe、Hosted Window Test の VERIFY が揃って初めて原因を確定できる。
+- **`com.apple.QuartzCore.displayable-context` の関与**: 3 つの既存実装（TrollSpeed / SkydiveiOS / codex-music）が同 entitlement を持つこと、および iOS 27.2 QuartzCore の解析から、自アプリの CAContext を SpringBoard の hosting scene で描画するには所有プロセス側の displayable-context（と secure-mode を使うなら secure-mode）が必要な可能性が高い。必要なら **cetacean ワーカーの `hosted_overlay` 実装（`app/hosted_overlay.{h,m}` の OSEntitlementsReadOnly 差し替え）を Cyanide KRW（`kreadbuf`/`kwritebuf`/`proc_find_by_name` 等）へ移植**し、donor（SpringBoard は displayable-context/secure-mode を持つが hosting キーは無い、assistivetouchd / AccessibilityUIServer は hosting も持つ）から `OSEntitlementsReadOnly` を借用して Test B / Hosted Window Test を再試行する。
+  - **重要な注意**: QuartzCore の `audit_token_cache_lookup` は audit token ごとに権限ビットを WindowServer 内でキャッシュする（最大 16 件）。自アプリは起動時に既に CA クライアント登録済みのため、**実行時の OSEntitlements 差し替えだけでは既存 CA クライアントの権限ビットが更新されない可能性**がある。借用後は Test B の CAContext probe で `displayId` が変わるかを必ず確認し、変わらなければ (a) 新しい CA クライアント/コンテキスト接続を強制する方法、(b) キャッシュされた権限マスクの書き換え（WindowServer プロセスメモリへのカーネル RW、要 pmap/physical aperture 相当）を検討する。
+- **Test A の server ivar 名**: iOS 17/18 の runtime headers に基づく `_accessibilityWindowHostingController` / `_contextIDToScene` 等の名前を想定しているが、iOS 27.2.1 で変わっていれば `class_copyIvarList` の列挙ログから判明する。server インスタンスが `[UIApplication sharedApplication]` 上に無い場合は、SpringBoard の別 ivar / 別シングルトンを探す必要がある。
+- **A2（sceneless UIWindow）が `_contextId=0` の場合**: シーンに属さない UIWindow では UIKit が CAContext を作らない可能性。その場合 A1（SpringBoard scene 所有）の server 検証が主な切り分けになる。
+- **背景描画**: explicit `CATransaction commit`+`flush` で背景のフレーム更新が続くかは実機次第。止まる場合の対策（displayable-context 借用、background CA transaction / `_accessibilityInit` / plugin 起動 `__completeAndRunAsPlugin`、`_shouldCreateContextAsSecure` + secure-mode、jetsam entitlement 等）は次段。
+- **keep-session / Test A の運用**: session を保持したまま force-quit しないこと（Stop / Cleanup を必ず押す）。Test A の Stop で両 context の unregister が効くか、窓が消えるか、+30/+60 秒 alive が維持されるかは実機確認待ち。
+- **代替経路（displayable-context が借用不可の場合）**: SpringBoard 所有の UIWindow（Test A の A1 が表示できる前提）に、アプリのローカル HTTP サーバから WKWebView / HTML を読み込ませる、またはネイティブビューを RemoteCall で構築する方式（旧 overlay-poc v11 の延長）。自アプリの CAContext を跨プロセス表示する権限問題を回避できる見込み。ただし RemoteCall の操作量・HTML/HUD 更新経路・セッション保持/停止の設計が必要。
