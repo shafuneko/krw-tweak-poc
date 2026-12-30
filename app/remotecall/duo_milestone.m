@@ -6554,7 +6554,6 @@ static void *RCDuoGeneralThreadMain(void *argument) {
 
 BOOL krw_duo_general_session_start(krw_log_block_t logger,
                                    NSError **error) {
-    gRCDuoCleanupRequiresReboot = NO;
     pthread_once(&gRCDuoGeneralInitOnce, RCDuoGeneralInitOnce);
     pthread_mutex_lock(&gRCDuoGeneral.apiMutex);
     pthread_mutex_lock(&gRCDuoGeneral.mutex);
