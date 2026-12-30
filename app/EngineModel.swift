@@ -953,19 +953,19 @@ final class EngineModel: ObservableObject {
             if !ok {
                 status = "FAILED: RemoteCall init: \(err.map { $0 as String } ?? "unknown")"
             } else {
-                var callOK = false
+                var callOK = ObjCBool(false)
                 var callErr: NSString? = nil
                 let pid = KRECyanideCallNameTimeout(
-                    "getpid", args: [], timeout: 5, &callOK, &callErr)
-                lines.append("getpid() -> \(pid) callOK=\(callOK) err=\(callErr.map { $0 as String } ?? "none")")
-                ok = ok && callOK && pid > 1
+                    "getpid", [], 5, &callOK, &callErr)
+                lines.append("getpid() -> \(pid) callOK=\(callOK.boolValue) err=\(callErr.map { $0 as String } ?? "none")")
+                ok = ok && callOK.boolValue && pid > 1
 
                 let payload = "KRW-TWEAK CYANIDE BRIDGE OK".data(using: .utf8)!
-                callOK = false
+                callOK = ObjCBool(false)
                 let buffer = KRECyanideCallNameTimeout(
-                    "malloc", args: [NSNumber(value: payload.count)],
-                    timeout: 5, &callOK, &callErr)
-                lines.append("malloc(\(payload.count)) -> 0x\(String(buffer, radix: 16)) callOK=\(callOK)")
+                    "malloc", [NSNumber(value: payload.count)],
+                    5, &callOK, &callErr)
+                lines.append("malloc(\(payload.count)) -> 0x\(String(buffer, radix: 16)) callOK=\(callOK.boolValue)")
                 if buffer != 0 {
                     let wrote = KRECyanideWriteMemory(
                         buffer, payload, &callErr)
@@ -974,9 +974,9 @@ final class EngineModel: ObservableObject {
                     let matches = readBack == payload
                     lines.append("remote_write=\(wrote) remote_read_match=\(matches)")
                     let freeOK = KRECyanideCallNameTimeout(
-                        "free", args: [NSNumber(value: buffer)],
-                        timeout: 5, &callOK, &callErr)
-                    lines.append("free() -> 0x\(String(freeOK, radix: 16)) callOK=\(callOK)")
+                        "free", [NSNumber(value: buffer)],
+                        5, &callOK, &callErr)
+                    lines.append("free() -> 0x\(String(freeOK, radix: 16)) callOK=\(callOK.boolValue)")
                     ok = ok && wrote && matches
                 } else {
                     ok = false
@@ -996,7 +996,7 @@ final class EngineModel: ObservableObject {
                 lines.append("r_msg2_main(windows)=0x\(String(windows, radix: 16))")
                 lines.append("r_msg2(isKindOfClass:)=0x\(String(isApp, radix: 16))")
                 let sel = KRECyanideSelector("windows")
-                let str = KRECyanideNSString("KERNEL R/W OK", retained: true)
+                let str = KRECyanideNSString("KERNEL R/W OK", true)
                 lines.append("r_sel(windows)=0x\(String(sel, radix: 16)) r_nsstr=0x\(String(str, radix: 16))")
                 if str != 0 {
                     _ = KRECyanideMsgSend(str, "release", 0, 0, 0, 0)
