@@ -223,7 +223,7 @@ static BOOL KRECyanideProbeRespondsMain(uint64_t object, const char *selName) {
     uint64_t sel = r_sel(selName);
     if (!sel) return NO;
     uint64_t result = r_msg2_main(object, "respondsToSelector:", sel,
-                                  0, 0, 0, 0);
+                                  0, 0, 0);
     if (!(r_last_main_ok() ? YES : NO)) return NO;
     return (result & 0xff) != 0 ? YES : NO;
 }
