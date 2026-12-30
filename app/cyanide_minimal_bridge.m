@@ -41,6 +41,7 @@
 #import "../vendor/cyanide/Cyanide/kexploit/offsets.h"
 #import "../vendor/cyanide/Cyanide/kexploit/terminus_backend.h"
 #import "../vendor/cyanide/Cyanide/kexploit/terminus_duo_selftest.h"
+#import "../vendor/cyanide/Cyanide/kexploit/terminus_sbx.h"
 #import "../vendor/cyanide/Cyanide/terminus/sources/krw/krw.h"
 #import "../vendor/cyanide/Cyanide/terminus/sources/krw/duo_milestone.h"
 #import "../vendor/cyanide/Cyanide/TaskRop/RemoteCall.h"
