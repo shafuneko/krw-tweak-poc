@@ -500,10 +500,9 @@ NSString *KRWHostedScanAppHostingAPI(void) {
         const char *err = dlerror();
         KRWScanLog(@"app dlopen %s -> handle=%p err=%s",
                    frameworks[i], handle, err ?: "none");
+        NSString *fwPath = [NSString stringWithUTF8String:frameworks[i]];
         (void)KRWScanAppClassesInImage(frameworks[i],
-                                       [NSString stringWithUTF8String:
-                                           [[NSString stringWithUTF8String:frameworks[i]]
-                                               lastPathComponent]],
+                                       fwPath.lastPathComponent ?: @"?",
                                        summary);
     }
     // Loaded images in this app.
@@ -522,7 +521,8 @@ NSString *KRWHostedScanAppHostingAPI(void) {
               [path containsString:@"WebKit"])) {
             continue;
         }
-        KRWScanAppClassesInImage(name, path.lastPathComponent, summary);
+        KRWScanAppClassesInImage(name, path.lastPathComponent ?: @"?",
+                                 summary);
     }
     KRWScanLog(@"=== App hosting API scan end matches=%lu summary=[%@] ===",
                (unsigned long)summary.count,
