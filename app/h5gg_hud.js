@@ -3,7 +3,7 @@
  *   window.__HUD_BASE__  = "http://127.0.0.1:<port>/"
  *   window.__HUD_AUTO__  = auto-clear seconds (0 = never)
  *   window.__HUD_LIGHT__ = 1 (1 s counter only) or 0 (canvas + RAF)
- * Beacons go to the app's loopback /ready, /tick and /hide routes.
+ * Beacons go to the app's loopback /ready, /tick, /hide and /resize routes.
  */
 (function () {
   var BASE = window.__HUD_BASE__ || '/';
@@ -24,12 +24,37 @@
   function fit() {
     if (!canvas) return;
     var r = window.devicePixelRatio || 1;
-    canvas.width = window.innerWidth * r;
-    canvas.height = window.innerHeight * r;
-    canvas.style.width = window.innerWidth + 'px';
-    canvas.style.height = window.innerHeight + 'px';
+    var w = window.innerWidth || 0, h = window.innerHeight || 0;
+    canvas.width = Math.max(1, Math.floor(w * r));
+    canvas.height = Math.max(1, Math.floor(h * r));
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
   }
-  window.addEventListener('resize', fit);
+  function notifyResize(reason) {
+    try {
+      var w = window.innerWidth || 0, h = window.innerHeight || 0;
+      var ow = window.outerWidth || w, oh = window.outerHeight || h;
+      var sw = (window.screen && window.screen.width) || 0;
+      var sh = (window.screen && window.screen.height) || 0;
+      var dpr = window.devicePixelRatio || 1;
+      var extra = 'page=hud&w=' + w + '&h=' + h + '&ow=' + ow + '&oh=' + oh +
+        '&sw=' + sw + '&sh=' + sh + '&dpr=' + encodeURIComponent(String(dpr)) +
+        '&orientation=' + (w > h ? 'landscape' : 'portrait') +
+        '&reason=' + encodeURIComponent(reason || 'resize');
+      ping('resize', extra);
+    } catch (e) {}
+  }
+  var resizeTimer = 0;
+  function onViewportChange(reason) {
+    fit();
+    if (!LIGHT) drawHeavy();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () { notifyResize(reason); }, 150);
+  }
+  window.addEventListener('resize', function () { onViewportChange('resize'); });
+  window.addEventListener('orientationchange', function () {
+    setTimeout(function () { onViewportChange('orientationchange'); }, 250);
+  });
   if (x) fit();
   function hide() {
     if (!alive) return;
@@ -79,6 +104,7 @@
     })();
   }
   ping('ready', 'light=' + (LIGHT ? 1 : 0) + '&auto=' + AUTO + '&page=hud');
+  notifyResize('init');
   tick();
   if (AUTO > 0) {
     var end = Date.now() + AUTO * 1000;

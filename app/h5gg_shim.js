@@ -156,8 +156,44 @@
     }
   }
   function closeMenu() { return setWindowVisible(false); }
-  window.addEventListener('resize', runLayout);
-  window.addEventListener('orientationchange', function () { setTimeout(runLayout, 120); });
+
+  // Viewport / rotation reporting. Every shim-injected page logs its current
+  // innerWidth x innerHeight (and outer/screen/dpr/orientation) to the app as
+  // [hudhttp] RESIZE, so rotation after the Duo session stops can be verified
+  // from the PC via get_logs / hud_http_status.
+  var resizeSeq = 0;
+  function viewportInfo() {
+    var w = window.innerWidth || 0, h = window.innerHeight || 0;
+    var ow = window.outerWidth || w, oh = window.outerHeight || h;
+    var sw = (window.screen && window.screen.width) || 0;
+    var sh = (window.screen && window.screen.height) || 0;
+    var dpr = window.devicePixelRatio || 1;
+    return {
+      w: w, h: h, ow: ow, oh: oh, sw: sw, sh: sh, dpr: dpr,
+      orientation: (w > h) ? 'landscape' : 'portrait'
+    };
+  }
+  function sendResize(reason) {
+    try {
+      var v = viewportInfo();
+      resizeSeq++;
+      beacon('/resize', 'page=' + enc(PAGE) + '&w=' + v.w + '&h=' + v.h +
+        '&ow=' + v.ow + '&oh=' + v.oh + '&sw=' + v.sw + '&sh=' + v.sh +
+        '&dpr=' + enc(v.dpr) + '&orientation=' + v.orientation +
+        '&reason=' + enc(reason || 'resize') + '&seq=' + resizeSeq);
+    } catch (e) {}
+  }
+  var resizeTimer = 0;
+  function onViewportChange(reason) {
+    runLayout();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () { sendResize(reason); }, 150);
+  }
+  window.addEventListener('resize', function () { onViewportChange('resize'); });
+  window.addEventListener('orientationchange', function () {
+    setTimeout(function () { onViewportChange('orientationchange'); }, 200);
+  });
+  sendResize('init');
 
   var h5gg = {
     require: function (minver) {
@@ -282,6 +318,8 @@
     raw: function (cmd, args) { return callRaw(cmd, args); },
     base: BASE,
     page: PAGE,
+    viewport: viewportInfo,
+    resize: sendResize,
     lastError: function () {
       var r = callRaw('krw.lastError', []);
       return (r === null || r === undefined) ? lastErrorText : String(r);
@@ -307,9 +345,11 @@
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function () {
         log('h5gg shim loaded page=' + PAGE + ' url=' + location.href);
+        sendResize('domcontentloaded');
       });
     } else {
       log('h5gg shim loaded page=' + PAGE + ' url=' + location.href);
+      sendResize('domcontentloaded');
     }
   } catch (e) {}
 })();

@@ -9,6 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
 //   GET /ready?l=<0|1>             - HTML/WebContent JS executed
 //   GET /tick?n=<N>&up=<seconds>   - periodic JS heartbeat
 //   GET /hide?n=<N>                - HTML auto-clear timer fired
+//   GET /resize?w=..&h=..&ow=..&oh=..&dpr=..&page=..
+//                                  - WebContent viewport size report after
+//                                    create / resize / orientationchange
+//                                    (fsync log `[hudhttp] RESIZE #N query=...`)
 //
 // G1/G2 routes:
 //   GET  /ui/index.html            - Index-ja.html + inline jQuery + h5gg shim

@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>デフォルトESP（サンプル）</title>
 <style>
-html, body { margin:0; padding:0; width:100vw; height:100vh; background:transparent !important; overflow:hidden; color:#eafff2; font-family:-apple-system,Menlo,monospace; }
-#esp-canvas { position:absolute; left:0; top:0; width:100vw; height:100vh; background:transparent; pointer-events:none; }
-#esp-panel { position:absolute; left:14px; top:90px; width:270px; padding:10px 12px; border-radius:12px; background:rgba(4,16,12,.66); border:1px solid rgba(46,224,138,.85); box-shadow:0 6px 20px rgba(0,0,0,.35); font-size:11px; line-height:1.5; }
+html, body { margin:0; padding:0; position:fixed; left:0; top:0; width:100%; height:100%; background:transparent !important; overflow:hidden; color:#eafff2; font-family:-apple-system,Menlo,monospace; }
+#esp-canvas { position:absolute; left:0; top:0; width:100%; height:100%; background:transparent; pointer-events:none; }
+#esp-panel { position:absolute; left:14px; top:90px; width:270px; max-width:calc(100% - 28px); box-sizing:border-box; padding:10px 12px; border-radius:12px; background:rgba(4,16,12,.66); border:1px solid rgba(46,224,138,.85); box-shadow:0 6px 20px rgba(0,0,0,.35); font-size:11px; line-height:1.5; }
 #esp-panel h2 { margin:0 0 4px 0; font-size:14px; color:#9ff3c8; }
 #esp-status { white-space:pre-wrap; color:#d8ffe9; min-height:28px; }
 #esp-panel button { margin:3px 4px 0 0; padding:4px 8px; border-radius:8px; border:1px solid rgba(46,224,138,.65); background:rgba(46,224,138,.16); color:#eafff2; font:11px -apple-system,Menlo,monospace; }

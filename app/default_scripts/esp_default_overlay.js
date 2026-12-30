@@ -18,14 +18,33 @@
     { x: 0.52, y: 0.30, hp: 55, name: '敵C', distance: 24 }
   ];
 
+  // viewport helpers: entities use normalized (0..1) coordinates, so drawing
+  // scales with the current innerWidth x innerHeight after rotation. Real
+  // game-coordinate data can convert with screenToNormalized()/normalizedToScreen().
+  function getViewport() {
+    var w = window.innerWidth || 0, h = window.innerHeight || 0;
+    return { width: w, height: h, dpr: window.devicePixelRatio || 1,
+             orientation: (w > h) ? 'landscape' : 'portrait' };
+  }
+  function screenToNormalized(x, y) {
+    var v = getViewport();
+    return { x: v.width > 0 ? Number(x) / v.width : 0,
+             y: v.height > 0 ? Number(y) / v.height : 0 };
+  }
+  function normalizedToScreen(nx, ny) {
+    var v = getViewport();
+    return { x: Number(nx) * v.width, y: Number(ny) * v.height };
+  }
+
   function resize() {
     if (!canvas) canvas = document.getElementById('esp-canvas');
     if (!canvas) return;
-    dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
-    canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
-    canvas.style.width = window.innerWidth + 'px';
-    canvas.style.height = window.innerHeight + 'px';
+    var v = getViewport();
+    dpr = v.dpr;
+    canvas.width = Math.max(1, Math.floor(v.width * dpr));
+    canvas.height = Math.max(1, Math.floor(v.height * dpr));
+    canvas.style.width = v.width + 'px';
+    canvas.style.height = v.height + 'px';
     ctx = canvas.getContext ? canvas.getContext('2d') : null;
   }
 
@@ -43,7 +62,12 @@
     if (!enabled) return;
     if (!ctx) resize();
     if (!ctx) return;
-    var W = window.innerWidth, H = window.innerHeight;
+    var vp = getViewport();
+    var W = vp.width, H = vp.height;
+    if (canvas.width !== Math.max(1, Math.floor(W * vp.dpr)) ||
+        canvas.height !== Math.max(1, Math.floor(H * vp.dpr))) {
+      resize();
+    }
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -93,7 +117,10 @@
 
   function init() {
     resize();
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', function () { resize(); });
+    window.addEventListener('orientationchange', function () {
+      setTimeout(function () { resize(); }, 250);
+    });
     if (!raf && enabled) raf = requestAnimationFrame(draw);
   }
   function setEnabled(v) {
@@ -111,6 +138,9 @@
     setEnabled: setEnabled,
     enabled: function () { return enabled; },
     setEntities: setEntities,
-    count: count
+    count: count,
+    getViewport: getViewport,
+    screenToNormalized: screenToNormalized,
+    normalizedToScreen: normalizedToScreen
   };
 })();

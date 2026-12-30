@@ -209,6 +209,46 @@ check("H5GG overlay uses loadRequest: (not loadHTMLString) for overlay path",
 check("H5GG overlay keeps C2 transparent/touch-through window recipe",
       "AXUIPassiveWindow" in bridge and "KRECyanideRemoteClickThrough" in bridge and
       "setUserInteractionEnabled:" in bridge)
+check("overlay window rotation support (rootViewController + scene bounds)",
+      'r_class("UIViewController")' in bridge and
+      '"setRootViewController:"' in bridge and
+      "r_msg2_main_struct_ret" in bridge and
+      "KRECyanideRemoteRectMain" in bridge)
+check("WKWebView/scrollView frame=window.bounds + flexible autoresizing",
+      "CGRect frame = winBounds" in bridge and
+      '"setAutoresizingMask:", 18' in bridge and
+      '"setFrame:", &winBounds' in bridge and
+      "gKRWSBWebViewRootVC" in bridge)
+check("rotation diagnostics logged and returned",
+      "scene_orient=%ld" in bridge and "vc_mask=%ld" in bridge and
+      "win_mask=%ld" in bridge and "landscape_supported=%d" in bridge and
+      "sb_c_rotation_rootvc_set" in bridge and
+      "sb_c_window_bounds" in bridge and "sb_c_webview_frame" in bridge)
+check("rootViewController released on cleanup/failure",
+      "cleanup release(rootVC=" in bridge)
+check("loopback server records /resize beacons as [hudhttp] RESIZE",
+      'isEqualToString:@"/resize"' in http_server and
+      "[hudhttp] RESIZE" in http_server and
+      "resize_count" in http_server and
+      "/resize?" in read("app/krw_hud_http_server.h"))
+check("shim reports viewport size on resize/orientationchange",
+      "/resize" in shim and "orientationchange" in shim and
+      "innerWidth" in shim and "devicePixelRatio" in shim and
+      "sendResize('init')" in shim)
+check("HUD page reports resize and keeps canvas fitted",
+      "orientationchange" in hud_js and "notifyResize" in hud_js and
+      "devicePixelRatio" in hud_js and "resize" in hud_js)
+for html_name, html_text in [("h5gg_selftest.html", selftest_html),
+                             ("h5gg_hud.html", hud_html),
+                             ("esp_default.html", esp_html)]:
+    check(f"{html_name} has viewport meta", 'name="viewport"' in html_text)
+check("ESP overlay handles rotation and exposes normalized coordinate helpers",
+      "orientationchange" in esp_overlay and "getViewport" in esp_overlay and
+      "screenToNormalized" in esp_overlay and
+      "normalizedToScreen" in esp_overlay and
+      "devicePixelRatio" in esp_overlay)
+check("mcp hud_http_status exposes recent_resize lines",
+      'out[@"recent_resize"]' in mcp and "[hudhttp] RESIZE" in mcp)
 for tool in ["h5gg_bridge_call", "h5gg_script_put", "h5gg_script_list",
              "h5gg_overlay_start", "h5gg_overlay_stop", "h5gg_write_gate"]:
     check(f"mcp_server defines tool {tool}",

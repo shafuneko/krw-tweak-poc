@@ -1155,6 +1155,9 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         out[@"recent_selftest"] = KREMCPReadLogTailLines(
             KRECyanideMinimalLogPath(), 60, 4 * 1024 * 1024,
             @[@"[selftest]"]) ?: @[];
+        out[@"recent_resize"] = KREMCPReadLogTailLines(
+            KRECyanideMinimalLogPath(), 60, 4 * 1024 * 1024,
+            @[@"[hudhttp] RESIZE"]) ?: @[];
         out[@"recent_h5gg"] = KREMCPReadLogTailLines(
             KRECyanideMinimalLogPath(), 60, 4 * 1024 * 1024,
             @[@"[h5gg]"]) ?: @[];

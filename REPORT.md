@@ -1870,3 +1870,29 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - 書き込み系（`h5gg_write_gate` 有効化後の `set_value`/`write_memory`/`editAll`）は実ゲームでは未テスト（既定 OFF・リスクあり）。
 - 第三者 H5GG モッドメニュー/デフォルト ESP の実ゲーム座標連携（現サンプルは仮エンティティ描画）。`/ui/fetch` の外部 HTML 相対アセット、ネットワーク/ATS 挙動。
 - タッチ操作・メニュー開閉（次段: 小さい `AXUIActiveWindow` + target/action、RemoteCall 非保持での開閉）、`h5gg.hud.*` の本実装。
+
+### 24.10 画面回転対応（portrait/landscape、オーナー要望 follow-up）
+
+実機結果（オーナー確認）: selftest オーバーレイ表示 OK、G2 全ステップ成功（getProcList 337 件 → Game pid 840 attach → getRangesList /Game@0x1025C0000 → getVmRegions 1073 → getValue 16 → searchNumber 16 I32 64KB=180 hits → getResults → readback → clear、failed_step なし、`[hudhttp] READY page=selftest&shim=1`、`load_request_ok=1 session_held=0 stop_ok=1`）。ただしオーバーレイが作成時の縦画面 frame のままで回転に追従しないため、以下を実装した（`h5gg_overlay_start` / `test_c2` / `test_c` 共通の `KRECyanideRunSpringBoardWebViewOp`）。
+
+1. **SpringBoard 窓の rootViewController + scene 回転**
+   - `UIViewController` を生成し、`clearColor` 背景・`opaque=NO`・`autoresizingMask=18` の view を設定して `[win setRootViewController:]`（main thread）。`[win setAutoresizesSubviews:YES]`。
+   - 初期 `WKWebView` frame は固定 402×874 ではなく、`[win bounds]` を `r_msg2_main_struct_ret`（NSInvocation の struct return）で読んだ現在の scene 向きの bounds を使用。
+   - `rootVC` は `gKRWSBWebViewRootVC` に保持し、cleanup / 失敗時 / Stop Hosted Window 時に release。
+2. **WKWebView / scrollView のリサイズ追従**
+   - `WKWebView` を `rootViewController.view` に addSubview（rootVC 設定に失敗した場合のみ window 直下）。`frame = window.bounds` を `setFrame:`（raw struct arg）で設定し、`setAutoresizingMask:18`（FlexibleWidth|FlexibleHeight）、`setAutoresizesSubviews:YES`。
+   - `scrollView` にも `setAutoresizingMask:18`（既存の透明化・`userInteractionEnabled=NO`・scroll 無効は維持）。
+3. **HTML / JS 側の viewport・canvas・レイアウト再計算**
+   - `app/h5gg_shim.js`（index/menu/script/selftest/fetch ページに注入）: `resize` / `orientationchange` で `runLayout()`（Index-ja の `setLayoutAction` コールバック → `setWindowRect` 再計算）を実行し、`GET /resize?page=..&w=<innerWidth>&h=<innerHeight>&ow=<outerWidth>&oh=<outerHeight>&sw=<screen.width>&sh=<screen.height>&dpr=<devicePixelRatio>&orientation=landscape|portrait&reason=init|resize|orientationchange|domcontentloaded&seq=N` をビーコン送信。`h5ggBridge.viewport()` / `h5ggBridge.resize()` も公開。
+   - `app/h5gg_hud.js` / `h5gg_hud.html`: canvas を `devicePixelRatio × innerWidth/innerHeight` で再フィット、`orientationchange` は 250 ms 後に再フィット + heavy 再描画、`/resize?page=hud...` を送信。CSS は `position:fixed; width:100%; height:100%`。
+   - `app/h5gg_selftest.html` / `esp_default.html`: viewport meta 維持 + `position:fixed; 100%` ルート、`max-width:calc(100% - ...)` のレスポンシブパネル。`esp_default_overlay.js`: `resize`/`orientationchange` で canvas 再作成、`getViewport()` / `screenToNormalized(x,y)` / `normalizedToScreen(nx,ny)` を公開（エンティティは正規化 0..1 座標なので回転後も自動追従、実ゲーム座標変換を後で差し込める）。
+   - `Index-ja.html` は既存の viewport meta + `setLayoutAction` / `setWindowRect` により回転時にパネルを再中央化（shim の `runLayout` が resize/orientationchange で呼ぶ）。
+4. **ログ / 検証（PC から）**
+   - ループバックサーバに `GET /resize` を追加。`[hudhttp] RESIZE #N raw_query=...` を fsync ログし、`resize_count` / `last_resize` / `last_resize_time` を status に追加。`hud_http_status` に `recent_resize`（最大 60 行）を追加（既存 `recent_hudhttp` にも含まれる）。
+   - SpringBoard 側は作成時に `[h5gg] overlay rotation` / `[hosted] testC rotation` として `scene_orient` / `vc_mask` / `win_mask` / `effective_mask` / `landscape_supported` / `win_should_autorotate` / `win_should_rotate_landscape` / `win_should_rotate_portrait` / `win_orient` / `rootvc_set` / `win_bounds` / `webview_frame` / `scroll_frame` / `autoresizing_mask=18` / `scroll_autoresizing_mask=18` を記録。MCP の test_c/test_c2/h5gg_overlay_start 結果に `sb_c_rotation_rootvc_set` / `sb_c_rotation_mask` / `sb_c_rotation_scene_orientation` / `sb_c_window_bounds` / `sb_c_webview_frame` を追加。
+   - 検証手順: オーバーレイ表示中に端末を回転 → `hud_http_status` の `recent_resize` / `get_logs` で `reason=orientationchange`、`orientation=landscape`、`w/h` の入れ替わり（例 `w=874&h=402`）を確認。`page=index` では H5GG パネルの再中央化、`hud` ではリング位置/キャンバス再フィット、`esp_default.html` では枠の再配置を確認。Duo 停止後は SpringBoard 側コードが動かないため、WKWebView が実際にリサイズされた証拠は WebContent からの `[hudhttp] RESIZE` ビーコン（+ 目視）で判定する。作成時の SpringBoard 側 `rotation` ログで rootVC/mask/bounds を確認。
+   - `_tools/h5gg_bridge_test.py` に rootVC/autoresizing/struct bounds/`/resize` ルート/HTML viewport/ESP 座標ヘルパーの検査を追加。
+5. **iOS 27 AXUIPassiveWindow が rootVC なし/固有挙動で回転しない場合の代替（未検証・次段）**
+   - 本ビルドは標準の `rootViewController` + `windowScene` 回転を実装。作成時ログで `AXUIPassiveWindow` の `supportedInterfaceOrientations` / `shouldAutorotate` / `_shouldAutorotateToInterfaceOrientation:`（portrait=1, landscape=3）/ `interfaceOrientation` を probe する。`landscape_supported=0` や `win_should_rotate_landscape=0` の場合、次段で (a) `AXUIActiveWindow` または plain `UIWindow`（`_ignoresHitTest` 付き）へ切替、(b) held session 中の回転通知/observer で `window.bounds`/`webView.frame` を直接更新、(c) SpringBoard 側注入コードでの回転対応、を検討する。no-hold C2 では Duo 停止後に SpringBoard 側で通知を受けるスレッドを残せないため、rootVC + scene の標準回転が動くことが最優先。
+
+**未検証（回転）**: iOS 27.2.1 の `AXUIPassiveWindow` が plain `rootViewController` で scene 回転に追従するか（実機で `[h5gg] overlay rotation ... landscape_supported=1 rootvc_set=1`、回転後 `[hudhttp] RESIZE ... orientationchange` の w/h 入れ替わりを確認）。AXUIPassiveWindow が portrait 固定を返す場合の `AXUIActiveWindow`/plain UIWindow フォールバックは未実装（probe ログで判定予定）。`test_c`/`test_c2` の回転も同じコードパスで対応。

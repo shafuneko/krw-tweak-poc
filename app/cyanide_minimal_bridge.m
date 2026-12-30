@@ -104,6 +104,16 @@ static uint64_t gKRWSBTestWindow1 = 0;
 static uint64_t gKRWSBTestWindow2 = 0;
 static uint64_t gKRWSBWebViewWindow = 0;
 static uint64_t gKRWSBWebView = 0;
+// Rotation support: the SpringBoard window gets a plain UIViewController as
+// rootViewController (so UIKit rotates it with the windowScene), the WKWebView
+// + its scrollView are pinned to window.bounds with flexible autoresizing, and
+// the WebContent page reports innerWidth/innerHeight via /resize beacons.
+static uint64_t gKRWSBWebViewRootVC = 0;
+static BOOL gKRWSBWebViewRootVCSet = NO;
+static long gKRWSBSceneOrientation = -1;
+static long gKRWSBControllerMask = -1;
+static NSString *gKRWSBWindowBoundsText = @"";
+static NSString *gKRWSBWebViewFrameText = @"";
 static BOOL gKRWSBWebViewShown = NO;
 static BOOL gKRWSBWebViewLightHTML = NO;
 static BOOL gKRWSBWebViewNoHold = NO;
@@ -138,6 +148,26 @@ static BOOL gKRECyanideStoppedCleanly = NO;
 
 static NSString *KRECyanideHex(uint64_t value) {
     return [NSString stringWithFormat:@"0x%016llx", value];
+}
+
+// Reads a CGRect-returning selector on SpringBoard's main thread (e.g.
+// -bounds / -frame) through remote_objc's NSInvocation struct-return helper.
+static BOOL KRECyanideRemoteRectMain(uint64_t obj, const char *selName,
+                                     CGRect *out) {
+    if (!out || !r_is_objc_ptr(obj) || !selName) return NO;
+    CGRect rect;
+    memset(&rect, 0, sizeof(rect));
+    if (!r_msg2_main_struct_ret(obj, selName, &rect, sizeof(rect),
+                                NULL, 0, NULL, 0, NULL, 0, NULL, 0)) {
+        return NO;
+    }
+    *out = rect;
+    return YES;
+}
+
+static NSString *KRECyanideRectText(CGRect rect) {
+    return [NSString stringWithFormat:@"(%.0f,%.0f %.0fx%.0f)",
+        rect.origin.x, rect.origin.y, rect.size.width, rect.size.height];
 }
 
 // Cheap readiness probe (no kernel round-trip): backend active + KRW
@@ -2494,6 +2524,11 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
     uint64_t winCls = r_is_objc_ptr(passiveCls) ? passiveCls : uiWindowCls;
     uint64_t win = 0, webView = 0, config = 0;
     uint64_t wkCls = 0, wkConfigCls = 0, webkitHandle = 0;
+    uint64_t rootVC = 0;
+    CGRect winBounds = CGRectMake(0.0, 0.0, 402.0, 874.0);
+    BOOL rootVCSet = NO;
+    long sceneOrient = -1, vcMask = -1, winMask = -1;
+    long winShouldAuto = -1, winRotLand = -1, winRotPort = -1, winOrient = -1;
     unsigned short httpPort = 0;
     BOOL winShown = NO, webViewOK = NO, loadOK = NO, addOK = NO;
     BOOL overlayMode = gKRWSBWebViewOverlayPath.length > 0 ? YES : NO;
@@ -2509,6 +2544,11 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
             gKRWSBWebViewAutoHideSeconds] :
         @"[hosted] testC === SpringBoard WKWebView HTML fallback begin ===");
     gKRWSBWebViewShown = NO;
+    gKRWSBWebViewRootVCSet = NO;
+    gKRWSBSceneOrientation = -1;
+    gKRWSBControllerMask = -1;
+    gKRWSBWindowBoundsText = @"";
+    gKRWSBWebViewFrameText = @"";
     if (!r_is_objc_ptr(app) || !r_is_objc_ptr(scene) ||
         !r_is_objc_ptr(winCls)) {
         failReason = @"SpringBoard app/scene/window class unavailable";
@@ -2557,6 +2597,49 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         KRECyanideMinimalLogLine([NSString stringWithFormat:
             @"[hosted] testC window transparent: backgroundColor=clear opaque=NO layer=0x%llx layer_clear=%d click-through set (AXUIPassiveWindow _ignoresHitTest)",
             (unsigned long long)winLayer, winCGColor ? 1 : 0]);
+        // Rotation support (G1): read the scene's current window bounds
+        // instead of assuming portrait 402x874, then install a plain
+        // UIViewController as rootViewController so UIKit rotates the window
+        // with the SpringBoard windowScene. AXUIPassiveWindow subclasses
+        // UIWindow, so -rootViewController/-supportedInterfaceOrientations
+        // forwarding applies here (probed and logged below).
+        CGRect readBounds;
+        if (KRECyanideRemoteRectMain(win, "bounds", &readBounds) &&
+            readBounds.size.width > 1.0 && readBounds.size.height > 1.0) {
+            winBounds = readBounds;
+        }
+        (void)r_msg2_main(win, "setAutoresizesSubviews:", 1, 0, 0, 0);
+        uint64_t vcCls = r_class("UIViewController");
+        uint64_t allocVC = r_is_objc_ptr(vcCls) ?
+            r_msg2_main(vcCls, "alloc", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(allocVC) && (r_last_main_ok() ? YES : NO)) {
+            rootVC = r_msg2_main(allocVC, "init", 0, 0, 0, 0);
+            if (!(r_last_main_ok() ? YES : NO)) rootVC = 0;
+        }
+        if (r_is_objc_ptr(rootVC)) {
+            uint64_t vcView = r_msg2_main(rootVC, "view", 0, 0, 0, 0);
+            if (r_is_objc_ptr(vcView)) {
+                if (winClear) {
+                    (void)r_msg2_main(vcView, "setBackgroundColor:", winClear,
+                                      0, 0, 0);
+                }
+                (void)r_msg2_main(vcView, "setOpaque:", 0, 0, 0, 0);
+                (void)r_msg2_main(vcView, "setUserInteractionEnabled:", 0, 0, 0, 0);
+                (void)r_msg2_main(vcView, "setAutoresizingMask:", 18, 0, 0, 0);
+            }
+            (void)r_msg2_main(win, "setRootViewController:", rootVC, 0, 0, 0);
+            rootVCSet = (r_last_main_ok() ? YES : NO);
+            if (rootVCSet) {
+                gKRWSBWebViewRootVC = rootVC;
+            } else {
+                (void)r_msg2_main(rootVC, "release", 0, 0, 0, 0);
+                rootVC = 0;
+            }
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] testC rotation setup: win_bounds=%@ rootvc=0x%llx rootvc_set=%d window_autoresizes_subviews=1 flexible_mask=18",
+            KRECyanideRectText(winBounds), (unsigned long long)rootVC,
+            rootVCSet ? 1 : 0]);
         gKRWSBWebViewWindow = win;
     }
     {
@@ -2593,7 +2676,7 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
             goto finish;
         }
         uint64_t allocWk = r_msg2_main(wkCls, "alloc", 0, 0, 0, 0);
-        CGRect frame = CGRectMake(0.0, 0.0, 402.0, 874.0);
+        CGRect frame = winBounds;
         if (r_is_objc_ptr(allocWk) && (r_last_main_ok() ? YES : NO)) {
             webView = r_msg2_main_raw(allocWk, "initWithFrame:configuration:",
                                       &frame, sizeof(frame),
@@ -2603,13 +2686,16 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         }
         webViewOK = r_is_objc_ptr(webView);
         KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[hosted] testC step4 webView=0x%llx ok=%d frame=(0,0,402,874)",
-            (unsigned long long)webView, webViewOK ? 1 : 0]);
+            @"[hosted] testC step4 webView=0x%llx ok=%d frame=%@",
+            (unsigned long long)webView, webViewOK ? 1 : 0,
+            KRECyanideRectText(frame)]);
         if (!webViewOK) {
             failReason = @"WKWebView initWithFrame:configuration: failed";
             goto finish;
         }
         gKRWSBWebView = webView;
+        (void)r_msg2_main(webView, "setAutoresizingMask:", 18, 0, 0, 0);
+        (void)r_msg2_main(webView, "setAutoresizesSubviews:", 1, 0, 0, 0);
         (void)r_msg2_main(webView, "setOpaque:", 0, 0, 0, 0);
         (void)r_msg2_main(webView, "setUserInteractionEnabled:", 0, 0, 0, 0);
         uint64_t clearColor = r_msg2(r_class("UIColor"), "clearColor",
@@ -2646,9 +2732,83 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
             }
             (void)r_msg2_main(scroll, "setBounces:", 0, 0, 0, 0);
             (void)r_msg2_main(scroll, "setScrollEnabled:", 0, 0, 0, 0);
+            (void)r_msg2_main(scroll, "setAutoresizingMask:", 18, 0, 0, 0);
         }
-        (void)r_msg2_main(win, "addSubview:", webView, 0, 0, 0);
+        // Add the WKWebView to the rootViewController's view when available so
+        // UIKit's rotation/layout pass resizes it with the window; keep a
+        // flexible autoresizing mask and frame = window.bounds.
+        uint64_t addTarget = win;
+        uint64_t vcViewForAdd = (rootVCSet && r_is_objc_ptr(rootVC)) ?
+            r_msg2_main(rootVC, "view", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(vcViewForAdd)) addTarget = vcViewForAdd;
+        (void)r_msg2_main(addTarget, "addSubview:", webView, 0, 0, 0);
         addOK = r_last_main_ok() ? YES : NO;
+        (void)r_msg2_main_raw(webView, "setFrame:", &winBounds,
+                              sizeof(winBounds), NULL, 0, NULL, 0, NULL, 0,
+                              NULL, 0);
+        {
+            CGRect finalWinBounds = winBounds;
+            CGRect finalWebFrame = winBounds;
+            CGRect scrollFrame = CGRectMake(0.0, 0.0, 0.0, 0.0);
+            BOOL haveWinBounds =
+                KRECyanideRemoteRectMain(win, "bounds", &finalWinBounds);
+            BOOL haveWebFrame =
+                KRECyanideRemoteRectMain(webView, "frame", &finalWebFrame);
+            BOOL haveScrollFrame = r_is_objc_ptr(scroll) ?
+                KRECyanideRemoteRectMain(scroll, "frame", &scrollFrame) : NO;
+            if (haveWinBounds) winBounds = finalWinBounds;
+            gKRWSBWindowBoundsText = KRECyanideRectText(finalWinBounds);
+            gKRWSBWebViewFrameText = KRECyanideRectText(finalWebFrame);
+            if (r_is_objc_ptr(scene) &&
+                r_responds(scene, "interfaceOrientation")) {
+                sceneOrient = (long)r_msg2(scene, "interfaceOrientation",
+                                           0, 0, 0, 0);
+            }
+            if (r_is_objc_ptr(rootVC) &&
+                r_responds(rootVC, "supportedInterfaceOrientations")) {
+                vcMask = (long)r_msg2(rootVC,
+                                       "supportedInterfaceOrientations",
+                                       0, 0, 0, 0);
+            }
+            if (r_responds(win, "supportedInterfaceOrientations")) {
+                winMask = (long)r_msg2_main(win,
+                                             "supportedInterfaceOrientations",
+                                             0, 0, 0, 0);
+            }
+            if (r_responds(win, "shouldAutorotate")) {
+                winShouldAuto = (long)(r_msg2_main(win, "shouldAutorotate",
+                                                   0, 0, 0, 0) & 0xff);
+            }
+            if (r_responds(win, "_shouldAutorotateToInterfaceOrientation:")) {
+                winRotLand = (long)(r_msg2_main(win,
+                    "_shouldAutorotateToInterfaceOrientation:", 3, 0, 0, 0) &
+                    0xff);
+                winRotPort = (long)(r_msg2_main(win,
+                    "_shouldAutorotateToInterfaceOrientation:", 1, 0, 0, 0) &
+                    0xff);
+            }
+            if (r_responds(win, "interfaceOrientation")) {
+                winOrient = (long)(r_msg2_main(win, "interfaceOrientation",
+                                               0, 0, 0, 0) & 0xff);
+            }
+            long effectiveMask = winMask >= 0 ? winMask : vcMask;
+            BOOL landscapeSupported =
+                (effectiveMask >= 0) ? ((effectiveMask & 0x18) != 0) : YES;
+            gKRWSBSceneOrientation = sceneOrient;
+            gKRWSBControllerMask = effectiveMask;
+            gKRWSBWebViewRootVCSet = rootVCSet;
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"%@ scene_orient=%ld vc_mask=%ld win_mask=%ld effective_mask=%ld landscape_supported=%d win_should_autorotate=%ld win_should_rotate_landscape=%ld win_should_rotate_portrait=%ld win_orient=%ld rootvc=0x%llx rootvc_set=%d win_bounds=%@ webview_frame=%@ scroll_frame=%@ autoresizing_mask=18 scroll_autoresizing_mask=18",
+                overlayMode ? @"[h5gg] overlay rotation" :
+                              @"[hosted] testC rotation",
+                sceneOrient, vcMask, winMask, effectiveMask,
+                landscapeSupported ? 1 : 0, winShouldAuto, winRotLand,
+                winRotPort, winOrient, (unsigned long long)rootVC,
+                rootVCSet ? 1 : 0,
+                haveWinBounds ? gKRWSBWindowBoundsText : @"?",
+                haveWebFrame ? gKRWSBWebViewFrameText : @"?",
+                haveScrollFrame ? KRECyanideRectText(scrollFrame) : @"?"]);
+        }
 
         if (KREHUDHTTPServerPort() == 0) KREHUDHTTPServerStart();
         httpPort = KREHUDHTTPServerPort();
@@ -2779,6 +2939,12 @@ finish:;
                                                       "C-fail");
             gKRWSBWebViewWindow = 0;
         }
+        if (r_is_objc_ptr(gKRWSBWebViewRootVC)) {
+            uint64_t failedVC = gKRWSBWebViewRootVC;
+            gKRWSBWebViewRootVC = 0;
+            gKRWSBWebViewRootVCSet = NO;
+            (void)r_msg2_main(failedVC, "release", 0, 0, 0, 0);
+        }
         gKRWSBWebViewShown = NO;
     }
     if (overlayMode) {
@@ -2835,10 +3001,13 @@ static void KRECyanideCleanupSpringBoardTestWindows(void) {
     uint64_t w2 = gKRWSBTestWindow2;
     uint64_t webView = gKRWSBWebView;
     uint64_t webViewWindow = gKRWSBWebViewWindow;
+    uint64_t rootVC = gKRWSBWebViewRootVC;
     gKRWSBTestWindow1 = 0;
     gKRWSBTestWindow2 = 0;
     gKRWSBWebView = 0;
     gKRWSBWebViewWindow = 0;
+    gKRWSBWebViewRootVC = 0;
+    gKRWSBWebViewRootVCSet = NO;
     if (r_is_objc_ptr(w1)) {
         KRECyanideHideAndReleaseSpringBoardWindow(w1, "A1-stop");
     }
@@ -2854,6 +3023,13 @@ static void KRECyanideCleanupSpringBoardTestWindows(void) {
     }
     if (r_is_objc_ptr(webViewWindow)) {
         KRECyanideHideAndReleaseSpringBoardWindow(webViewWindow, "C-stop");
+    }
+    if (r_is_objc_ptr(rootVC)) {
+        (void)r_msg2_main(rootVC, "release", 0, 0, 0, 0);
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] testC cleanup release(rootVC=0x%llx) main_ok=%d",
+            (unsigned long long)rootVC,
+            r_last_main_ok() ? 1 : 0]);
     }
 }
 
@@ -3642,6 +3818,15 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
         result[@"sb_c_overlay_url"] = gKRWSBOverlayURL ?: @"";
         result[@"sb_c_load_request_ok"] = @(gKRWSBOverlayLoadRequestOK ? YES : NO);
     }
+    if (step == KRECyanideOneShotStepSpringBoardWebView ||
+        step == KRECyanideOneShotStepSpringBoardWebViewNoHold ||
+        step == KRECyanideOneShotStepSpringBoardH5GGOverlay) {
+        result[@"sb_c_rotation_rootvc_set"] = @(gKRWSBWebViewRootVCSet ? YES : NO);
+        result[@"sb_c_rotation_mask"] = @(gKRWSBControllerMask);
+        result[@"sb_c_rotation_scene_orientation"] = @(gKRWSBSceneOrientation);
+        result[@"sb_c_window_bounds"] = gKRWSBWindowBoundsText ?: @"";
+        result[@"sb_c_webview_frame"] = gKRWSBWebViewFrameText ?: @"";
+    }
     return [result copy];
 }
 
@@ -3817,6 +4002,11 @@ NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTestEx(BOOL lig
     gKRWSBOverlayURL = nil;
     gKRWSBOverlayHoldSession = NO;
     gKRWSBOverlayLoadRequestOK = NO;
+    gKRWSBWebViewRootVCSet = NO;
+    gKRWSBSceneOrientation = -1;
+    gKRWSBControllerMask = -1;
+    gKRWSBWindowBoundsText = @"";
+    gKRWSBWebViewFrameText = @"";
     gKRWSBWebViewLightHTML = lightHTML ? YES : NO;
     gKRWSBWebViewNoHold = holdSession ? NO : YES;
     gKRWSBWebViewAutoHideSeconds = autoHideSeconds > 0.0 ? autoHideSeconds : 0.0;
@@ -3869,6 +4059,11 @@ NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardH5GGOverlay(
     gKRWSBOverlayURL = nil;
     gKRWSBOverlayHoldSession = holdSession ? YES : NO;
     gKRWSBOverlayLoadRequestOK = NO;
+    gKRWSBWebViewRootVCSet = NO;
+    gKRWSBSceneOrientation = -1;
+    gKRWSBControllerMask = -1;
+    gKRWSBWindowBoundsText = @"";
+    gKRWSBWebViewFrameText = @"";
     gKRWSBWebViewLightHTML = lightHTML ? YES : NO;
     gKRWSBWebViewNoHold = holdSession ? NO : YES;
     gKRWSBWebViewAutoHideSeconds = autoHideSeconds > 0.0 ? autoHideSeconds : 0.0;

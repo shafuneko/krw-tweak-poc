@@ -25,6 +25,7 @@ static NSLock *gStatusLock = nil;
 static unsigned long long gReadyCount = 0;
 static unsigned long long gTickCount = 0;
 static unsigned long long gHideCount = 0;
+static unsigned long long gResizeCount = 0;
 static unsigned long long gRequestCount = 0;
 static unsigned long long gUICount = 0;
 static unsigned long long gH5GGCount = 0;
@@ -35,6 +36,8 @@ static unsigned long long gSelftestFailCount = 0;
 static NSString *gLastReady = @"";
 static NSString *gLastTick = @"";
 static NSString *gLastHide = @"";
+static NSString *gLastResize = @"";
+static NSString *gLastResizeTime = @"";
 static NSString *gLastRoute = @"";
 static NSString *gLastTickTimestamp = @"";
 static NSString *gLastH5GGCommand = @"";
@@ -472,6 +475,25 @@ static void KREHUDHandleClient(int client) {
             return;
         }
 
+        if ([path isEqualToString:@"/resize"]) {
+            NSString *trimmedQuery = KREHUDTrim(query, 400);
+            unsigned long long resizeNow = 0;
+            [gStatusLock lock];
+            gRequestCount++;
+            gResizeCount++;
+            resizeNow = gResizeCount;
+            gLastRoute = path;
+            gLastResize = trimmedQuery;
+            gLastResizeTime = timestamp;
+            [gStatusLock unlock];
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[hudhttp] RESIZE #%llu raw_query=%@ (WebContent viewport after create/resize/orientationchange)",
+                resizeNow, trimmedQuery]);
+            KREHUDSendText(client, 200, @"OK", @"text/plain; charset=utf-8",
+                           @"OK", nil);
+            return;
+        }
+
         if ([path isEqualToString:@"/selftest"]) {
             [gStatusLock lock];
             gRequestCount++;
@@ -714,12 +736,15 @@ NSDictionary<NSString *, id> *KREHUDHTTPServerStatus(void) {
     status[@"ready_count"] = @(gReadyCount);
     status[@"tick_count"] = @(gTickCount);
     status[@"hide_count"] = @(gHideCount);
+    status[@"resize_count"] = @(gResizeCount);
     status[@"request_count"] = @(gRequestCount);
     status[@"ui_count"] = @(gUICount);
     status[@"last_route"] = gLastRoute ?: @"";
     status[@"last_ready"] = gLastReady ?: @"";
     status[@"last_tick"] = gLastTick ?: @"";
     status[@"last_hide"] = gLastHide ?: @"";
+    status[@"last_resize"] = gLastResize ?: @"";
+    status[@"last_resize_time"] = gLastResizeTime ?: @"";
     status[@"last_tick_time"] = gLastTickTimestamp ?: @"";
     status[@"h5gg_count"] = @(gH5GGCount);
     status[@"h5gg_error_count"] = @(gH5GGErrorCount);
@@ -744,9 +769,10 @@ NSString *KREHUDHTTPServerStatusText(void) {
         return @"not started";
     }
     return [NSString stringWithFormat:
-        @"port=%u ready=%@ ticks=%@ hides=%@ h5gg=%@ selftest=%@(ok=%@ fail=%@) last_tick=%@ (last @%@)",
+        @"port=%u ready=%@ ticks=%@ hides=%@ resizes=%@ h5gg=%@ selftest=%@(ok=%@ fail=%@) last_tick=%@ (last @%@)",
         (unsigned)[status[@"port"] unsignedIntValue],
         status[@"ready_count"], status[@"tick_count"], status[@"hide_count"],
+        status[@"resize_count"],
         status[@"h5gg_count"], status[@"selftest_count"],
         status[@"selftest_ok_count"], status[@"selftest_fail_count"],
         [status[@"last_tick"] length] ? status[@"last_tick"] : @"-",
