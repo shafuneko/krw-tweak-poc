@@ -35,6 +35,7 @@ final class CyanideMinimalModel: ObservableObject {
     @Published var entitlementsBorrowed: Bool = false
     @Published var entitlementsStatus: String = "Entitlements not probed (Borrow requires Step 1 READY; in-memory only for this app process)."
     @Published var hostedWebViewLightHTML: Bool = false
+    @Published var hudHTTPStatus: String = "not started"
 
     private var timer: Timer?
     private var audioPlayer: AVAudioPlayer?
@@ -44,11 +45,14 @@ final class CyanideMinimalModel: ObservableObject {
 
     init() {
         logPath = KRECyanideMinimalLogPath()
+        KREHUDHTTPServerStart()
+        hudHTTPStatus = KREHUDHTTPServerStatusText()
         KRECyanideMinimalLogLine("[app] Cyanide minimal M1.5 build launched (one-shot Init->op->Stop tests + Hosted Window Test)")
         refreshLogs()
         timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             self?.refreshLogs()
             self?.logHeldHeartbeatIfNeeded()
+            self?.hudHTTPStatus = KREHUDHTTPServerStatusText()
         }
     }
 
@@ -556,6 +560,9 @@ final class CyanideMinimalModel: ObservableObject {
         busy = true
         let light = hostedWebViewLightHTML
         let autoHide: Double = hold ? 0.0 : 300.0
+        if !keepAliveActive {
+            startAudioKeepAlive()
+        }
         if hold {
             status = "Test C: SpringBoard AXUIPassiveWindow + WKWebView HTML HUD (light_html=\(light ? 1 : 0)); session stays HELD until Stop cleans up…"
             KRECyanideMinimalLogLine("[ui] Test C pressed: hold=1 light_html=\(light ? 1 : 0) (WKWebView HTML HUD; session held until Stop)")
@@ -609,11 +616,11 @@ final class CyanideMinimalModel: ObservableObject {
             summary = "TEST C\(noHold ? "2" : "") INIT PASS, WEBVIEW FALLBACK FAILED: \(detail). Window/webview cleaned up; session STOPPED."
         } else if sessionHeld {
             let mode = light ? "light (1 s counter, no canvas)" : "heavy (canvas+RAF)"
-            summary = "TEST C DONE — SESSION HELD (live pump ON; press Stop / Cleanup to release). SpringBoard AXUIPassiveWindow win=0x\(String(window, radix: 16)) + WKWebView shown=\(webviewShown ? 1 : 0) webview=0x\(String(webview, radix: 16)); HTML=\(mode). Look over Home/other apps for the dark full-screen HTML HUD ('KRW LIGHT #N' or 'KRW WEBVIEW #N'). Watch held heartbeat logs every 2 s; press Stop / Cleanup to release. Detail: \(detail)"
+            summary = "TEST C DONE — SESSION HELD (live pump ON; press Stop / Cleanup to release). SpringBoard AXUIPassiveWindow win=0x\(String(window, radix: 16)) + transparent WKWebView shown=\(webviewShown ? 1 : 0) webview=0x\(String(webview, radix: 16)); HTML=\(mode); HUD HTTP: \(hudHTTPStatus). Look over Home/other apps for a small semi-transparent HUD box ('KRW LIGHT #N' or 'KRW HUD #N'); underlying app must remain visible and touch pass-through. Watch [hudhttp] READY/TICK and held heartbeat logs; press Stop / Cleanup to release. Detail: \(detail)"
         } else if stopOK {
             if noHold {
                 let mode = light ? "light (1 s setInterval, no canvas)" : "heavy (canvas+RAF)"
-                summary = "TEST C2 DONE — Duo session STOPPED immediately (no hold; pump OFF + stop \(String(format: "%.1f", stopMs)) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0), usedUp=\(usedUp ? 1 : 0)). SpringBoard AXUIPassiveWindow win=0x\(String(window, radix: 16)) + WKWebView shown=\(webviewShown ? 1 : 0) webview=0x\(String(webview, radix: 16)); HTML=\(mode); auto-clear=\(Int(autoHide))s. HUD intentionally left alive in SpringBoard with NO held Duo session: check Home/other apps, background behavior and device lightness. To remove sooner: relaunch app -> Cleanup Old HUD Windows (fresh Duo session), or respring/reboot; HTML clears its content after the auto-clear countdown. Detail: \(detail)"
+                summary = "TEST C2 DONE — Duo session STOPPED immediately (no hold; pump OFF + stop \(String(format: "%.1f", stopMs)) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0), usedUp=\(usedUp ? 1 : 0)); app audio keep-alive stays ON for the loopback HUD HTTP server. SpringBoard AXUIPassiveWindow win=0x\(String(window, radix: 16)) + transparent WKWebView shown=\(webviewShown ? 1 : 0) webview=0x\(String(webview, radix: 16)); HTML=\(mode); auto-clear=\(Int(autoHide))s; HUD HTTP: \(hudHTTPStatus). HUD intentionally left alive in SpringBoard with NO held Duo session: check Home/other apps for the small semi-transparent HUD box (underlying app visible, touch pass-through), background behavior and device lightness; look for [hudhttp] READY/TICK/HIDE. To remove sooner: relaunch app -> Cleanup Old HUD Windows (fresh Duo session), or respring/reboot; HTML clears its content after the auto-clear countdown. Detail: \(detail)"
             } else {
                 summary = "TEST C DONE — detail=\(detail). Session stopped (hold \(String(format: "%.1f", holdMs)) ms)."
             }
@@ -1252,9 +1259,13 @@ struct CyanideMinimalView: View {
                     .buttonStyle(.bordered)
                     .tint(.orange)
                     .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld)
-                    Text("Test A: SpringBoard full-screen AXUIPassiveWindow (translucent green + label) + sceneless cyan UIWindow, hosting API scan/registration; session stays HELD → Stop cleans up. Test B: app-side entitlement/CAContext probe + app class scan (no Duo). Test C (held): WKWebView HTML HUD, Stop releases window/webview. Test C2 (no hold): same HUD, Duo session stops immediately, HUD stays in SpringBoard (auto-clear 300 s); remove sooner via Cleanup Old HUD Windows / respring / reboot. Held heartbeat logs every 2 s for background comparison.")
+                    Text("Test A: SpringBoard full-screen AXUIPassiveWindow (translucent green + label) + sceneless cyan UIWindow, hosting API scan/registration; session stays HELD → Stop cleans up. Test B: app-side entitlement/CAContext probe + app class scan (no Duo). Test C (held) / Test C2 (no hold): transparent SpringBoard AXUIPassiveWindow + clear/non-opaque WKWebView + tiny semi-transparent HTML HUD only (html/body transparent; underlying app visible; webView.userInteractionEnabled=NO + _ignoresHitTest → touch pass-through). C2 stops Duo immediately, leaves HUD in SpringBoard, app audio keep-alive + loopback HTTP server logs HTML ready/tick/hide; auto-clear 300 s; remove sooner via Cleanup Old HUD Windows / respring / reboot. Held heartbeat every 2 s.")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundColor(.secondary)
+                        .lineLimit(2)
+                    Text("HUD HTTP (loopback): \(model.hudHTTPStatus)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.teal)
                         .lineLimit(2)
                     Text("ctx=\(String(format: "0x%08x", model.hostedContextId)) held=\(model.hostedSessionHeld ? 1 : 0) audio=\(model.keepAliveStatus) | \(KRWHostedWindowSummary())")
                         .font(.system(size: 9, design: .monospaced))

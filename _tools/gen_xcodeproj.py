@@ -41,6 +41,8 @@ app_files = [
     ("krw_entitlement.m", "krw_entitlement.m", "sourcecode.c.objc"),
     ("krw_hosting_scan.h", "krw_hosting_scan.h", "sourcecode.c.h"),
     ("krw_hosting_scan.m", "krw_hosting_scan.m", "sourcecode.c.objc"),
+    ("krw_hud_http_server.h", "krw_hud_http_server.h", "sourcecode.c.h"),
+    ("krw_hud_http_server.m", "krw_hud_http_server.m", "sourcecode.c.objc"),
     ("pm_walk.h", "pm_walk.h", "sourcecode.c.h"),
     ("pm_walk.c", "pm_walk.c", "sourcecode.c.c"),
     ("CyanideMinimalApp.swift", "CyanideMinimalApp.swift", "sourcecode.swift"),
@@ -53,7 +55,7 @@ for key, path, ftype in app_files:
 app_source_keys = [
     "cyanide_minimal_log.m", "cyanide_minimal_bridge.m",
     "krw_hosted_window.m", "krw_hosted_diag.m",
-    "krw_entitlement.m", "krw_hosting_scan.m", "pm_walk.c",
+    "krw_entitlement.m", "krw_hosting_scan.m", "krw_hud_http_server.m", "pm_walk.c",
     "CyanideMinimalApp.swift",
 ]
 for key in app_source_keys:

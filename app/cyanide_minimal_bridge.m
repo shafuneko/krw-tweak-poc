@@ -35,6 +35,7 @@
 #import "cyanide_minimal.h"
 #import "krw_entitlement.h"
 #import "krw_hosting_scan.h"
+#import "krw_hud_http_server.h"
 
 #import "../vendor/cyanide/Cyanide/kexploit/kernel_session.h"
 #import "../vendor/cyanide/Cyanide/kexploit/krw.h"
@@ -2430,16 +2431,25 @@ finish:;
     if (detailOut) *detailOut = detail;
 }
 
-static NSString *KRECyanideWebViewHTML(BOOL light, double autoHideSeconds) {
+static NSString *KRECyanideWebViewHTML(BOOL light, double autoHideSeconds,
+                                        unsigned short httpPort) {
+    NSString *commonStyle = @"html,body{margin:0;padding:0;width:100vw;height:100vh;background:transparent !important;color:#eafff2;font-family:-apple-system,Menlo,monospace;overflow:hidden}#box{position:absolute;left:16px;top:110px;width:205px;padding:9px 12px;border-radius:12px;background:rgba(4,16,12,.55);border:1px solid rgba(46,224,138,.8);color:#eafff2;box-shadow:0 4px 14px rgba(0,0,0,.28)}#n{font-size:18px;font-weight:800;letter-spacing:.5px}#sub{font-size:10px;opacity:.9;margin-top:2px}#h{font-size:10px;color:#9ff3c8;margin-top:2px}";
     NSString *template = nil;
     if (light) {
-        template = @"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{margin:0;padding:0;width:100vw;height:100vh;background:#0e1720;color:#eafff2;font-family:-apple-system,Menlo,monospace;overflow:hidden}#box{position:absolute;left:16px;top:110px;width:250px;padding:14px 16px;border-radius:16px;background:linear-gradient(135deg,#2ee08a,#0b9f63);color:#04140c;box-shadow:0 8px 24px rgba(0,0,0,.45)}#n{font-size:24px;font-weight:800;letter-spacing:1px}#sub{font-size:11px;opacity:.85;margin-top:4px}</style></head><body><div id=\"box\"><div id=\"n\">KRW LIGHT #0</div><div id=\"sub\">SpringBoard WKWebView (light: 1 s interval, no canvas) | <span id=\"t\">--:--:--</span><div id=\"h\"></div></div></div><script>var AUTO=__AUTO__,n=0,alive=true;function hide(){alive=false;clearInterval(iv);document.body.innerHTML='';document.documentElement.style.background='transparent';document.body.style.background='transparent';}function tick(){if(!alive)return;n++;document.getElementById('n').textContent='KRW LIGHT #'+n;document.getElementById('t').textContent=new Date().toLocaleTimeString();}var iv=setInterval(tick,1000);tick();if(AUTO>0){var end=Date.now()+AUTO*1000;setInterval(function(){if(!alive)return;var left=Math.max(0,Math.ceil((end-Date.now())/1000));document.getElementById('h').textContent='auto-clear in '+left+'s';},1000);setTimeout(hide,AUTO*1000);}</script></body></html>";
+        template = [NSString stringWithFormat:@"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>%@</style></head><body><div id=\"box\"><div id=\"n\">KRW LIGHT #0</div><div id=\"sub\">SpringBoard WKWebView light (1 s interval, no canvas, transparent bg) | <span id=\"t\">--:--:--</span></div><div id=\"h\">touch pass-through; tiny transparent HUD only</div></div><script>var AUTO=__AUTO__,BASE='__BASE__',n=0,alive=true,start=Date.now(),lastPing=0;function ping(path,extra){try{var u=BASE+path+'?t='+Date.now()+(extra?'&'+extra:'');var i=new Image();i.src=u;}catch(e){}}function hide(){if(!alive)return;alive=false;clearInterval(iv);ping('hide','n='+n);document.body.innerHTML='';document.documentElement.style.background='transparent';document.body.style.background='transparent';}function tick(){if(!alive)return;n++;document.getElementById('n').textContent='KRW LIGHT #'+n;document.getElementById('t').textContent=new Date().toLocaleTimeString();var now=Date.now();if(now-lastPing>=5000){lastPing=now;ping('tick','n='+n+'&up='+Math.floor((now-start)/1000));}}var iv=setInterval(tick,1000);ping('ready','light=1&auto='+AUTO);tick();if(AUTO>0){var end=Date.now()+AUTO*1000;setInterval(function(){if(!alive)return;var left=Math.max(0,Math.ceil((end-Date.now())/1000));document.getElementById('h').textContent='auto-clear in '+left+'s (transparent bg)';},1000);setTimeout(hide,AUTO*1000);}</script></body></html>", commonStyle];
     } else {
-        template = @"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>html,body{margin:0;padding:0;width:100vw;height:100vh;background:#0e1720;color:#eafff2;font-family:-apple-system,Menlo,monospace;overflow:hidden}#box{position:absolute;left:16px;top:110px;width:250px;padding:14px 16px;border-radius:16px;background:linear-gradient(135deg,#2ee08a,#0b9f63);color:#04140c;box-shadow:0 8px 24px rgba(0,0,0,.45)}#n{font-size:26px;font-weight:800;letter-spacing:1px}#sub{font-size:11px;opacity:.85;margin-top:4px}canvas{position:absolute;left:0;top:0}</style></head><body><canvas id=\"c\"></canvas><div id=\"box\"><div id=\"n\">KRW WEBVIEW #0</div><div id=\"sub\">SpringBoard WKWebView (heavy: canvas+RAF) | <span id=\"t\">--:--:--</span><div id=\"h\"></div></div></div><script>var AUTO=__AUTO__,n=0,alive=true,c=document.getElementById('c'),x=c.getContext('2d');function fit(){var r=window.devicePixelRatio||1;c.width=innerWidth*r;c.height=innerHeight*r;c.style.width=innerWidth+'px';c.style.height=innerHeight+'px';}addEventListener('resize',fit);fit();function hide(){alive=false;document.body.innerHTML='';document.documentElement.style.background='transparent';document.body.style.background='transparent';}function loop(){if(!alive)return;n++;document.getElementById('n').textContent='KRW WEBVIEW #'+n;document.getElementById('t').textContent=new Date().toLocaleTimeString();var r=window.devicePixelRatio||1;x.clearRect(0,0,c.width,c.height);x.fillStyle='rgba(46,224,138,.2)';x.beginPath();x.arc(c.width-90*r,210*r,(30+Math.sin(n/6)*10)*r,0,Math.PI*2);x.fill();requestAnimationFrame(loop);}loop();if(AUTO>0){var end=Date.now()+AUTO*1000;setInterval(function(){if(!alive)return;var left=Math.max(0,Math.ceil((end-Date.now())/1000));document.getElementById('h').textContent='auto-clear in '+left+'s';},1000);setTimeout(hide,AUTO*1000);}</script></body></html>";
+        template = [NSString stringWithFormat:@"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>%@canvas{position:absolute;left:0;top:0;background:transparent}</style></head><body><canvas id=\"c\"></canvas><div id=\"box\"><div id=\"n\">KRW HUD #0</div><div id=\"sub\">SpringBoard WKWebView heavy (transparent bg, canvas+RAF) | <span id=\"t\">--:--:--</span></div><div id=\"h\">touch pass-through; tiny transparent HUD only</div></div><script>var AUTO=__AUTO__,BASE='__BASE__',n=0,alive=true,start=Date.now(),lastPing=0,c=document.getElementById('c'),x=c.getContext('2d');function ping(path,extra){try{var u=BASE+path+'?t='+Date.now()+(extra?'&'+extra:'');var i=new Image();i.src=u;}catch(e){}}function fit(){var r=window.devicePixelRatio||1;c.width=innerWidth*r;c.height=innerHeight*r;c.style.width=innerWidth+'px';c.style.height=innerHeight+'px';}addEventListener('resize',fit);fit();function hide(){if(!alive)return;alive=false;ping('hide','n='+n);document.body.innerHTML='';document.documentElement.style.background='transparent';document.body.style.background='transparent';}function maybePing(){var now=Date.now();if(now-lastPing>=5000){lastPing=now;ping('tick','n='+n+'&up='+Math.floor((now-start)/1000));}}function loop(){if(!alive)return;n++;document.getElementById('n').textContent='KRW HUD #'+n;document.getElementById('t').textContent=new Date().toLocaleTimeString();maybePing();var r=window.devicePixelRatio||1;x.clearRect(0,0,c.width,c.height);x.strokeStyle='rgba(46,224,138,.75)';x.lineWidth=2*r;x.beginPath();x.arc(c.width-44*r,150*r,(14+Math.sin(n/10)*4)*r,0,Math.PI*2);x.stroke();requestAnimationFrame(loop);}ping('ready','light=0&auto='+AUTO);loop();if(AUTO>0){var end=Date.now()+AUTO*1000;setInterval(function(){if(!alive)return;var left=Math.max(0,Math.ceil((end-Date.now())/1000));document.getElementById('h').textContent='auto-clear in '+left+'s (transparent bg)';},1000);setTimeout(hide,AUTO*1000);}</script></body></html>", commonStyle];
     }
     int autoInt = autoHideSeconds > 0.0 ? (int)(autoHideSeconds + 0.5) : 0;
-    return [template stringByReplacingOccurrencesOfString:@"__AUTO__"
+    NSString *base = [NSString stringWithFormat:@"http:" @"/" @"/127.0.0.1:%u/",
+                      (unsigned)httpPort];
+    NSString *html = [template stringByReplacingOccurrencesOfString:@"__AUTO__"
         withString:[NSString stringWithFormat:@"%d", autoInt]];
+    html = [html stringByReplacingOccurrencesOfString:@"__BASE__"
+        withString:base];
+    html = [html stringByReplacingOccurrencesOfString:@"__LIGHT__"
+        withString:(light ? @"1" : @"0")];
+    return html;
 }
 
 // Test C: SpringBoard-owned AXUIPassiveWindow + WKWebView HTML fallback.
@@ -2455,6 +2465,7 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
     uint64_t winCls = r_is_objc_ptr(passiveCls) ? passiveCls : uiWindowCls;
     uint64_t win = 0, webView = 0, config = 0;
     uint64_t wkCls = 0, wkConfigCls = 0, webkitHandle = 0;
+    unsigned short httpPort = 0;
     BOOL winShown = NO, webViewOK = NO, loadOK = NO, addOK = NO;
     NSString *failReason = nil;
     NSString *detail = nil;
@@ -2493,6 +2504,22 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         uint64_t bg = KRECyanideRemoteColorFromCIString(@"0.0 0.0 0.0 0.0");
         if (bg) (void)r_msg2_main(win, "setBackgroundColor:", bg, 0, 0, 0);
         KRECyanideRemoteClickThrough(win);
+        (void)r_msg2_main(win, "setOpaque:", 0, 0, 0, 0);
+        uint64_t winClear = r_msg2(r_class("UIColor"), "clearColor",
+                                   0, 0, 0, 0);
+        uint64_t winCGColor = winClear ?
+            r_msg2(winClear, "CGColor", 0, 0, 0, 0) : 0;
+        uint64_t winLayer = r_msg2_main(win, "layer", 0, 0, 0, 0);
+        if (r_is_objc_ptr(winLayer)) {
+            (void)r_msg2_main(winLayer, "setOpaque:", 0, 0, 0, 0);
+            if (winCGColor) {
+                (void)r_msg2_main(winLayer, "setBackgroundColor:",
+                                  winCGColor, 0, 0, 0);
+            }
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] testC window transparent: backgroundColor=clear opaque=NO layer=0x%llx layer_clear=%d click-through set (AXUIPassiveWindow _ignoresHitTest)",
+            (unsigned long long)winLayer, winCGColor ? 1 : 0]);
         gKRWSBWebViewWindow = win;
     }
     {
@@ -2547,17 +2574,38 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         }
         gKRWSBWebView = webView;
         (void)r_msg2_main(webView, "setOpaque:", 0, 0, 0, 0);
+        (void)r_msg2_main(webView, "setUserInteractionEnabled:", 0, 0, 0, 0);
         uint64_t clearColor = r_msg2(r_class("UIColor"), "clearColor",
                                      0, 0, 0, 0);
+        uint64_t cgColor = clearColor ?
+            r_msg2(clearColor, "CGColor", 0, 0, 0, 0) : 0;
         if (clearColor) {
             (void)r_msg2_main(webView, "setBackgroundColor:", clearColor,
                               0, 0, 0);
         }
+        uint64_t webLayer = r_msg2_main(webView, "layer", 0, 0, 0, 0);
+        if (r_is_objc_ptr(webLayer)) {
+            (void)r_msg2_main(webLayer, "setOpaque:", 0, 0, 0, 0);
+            if (cgColor) {
+                (void)r_msg2_main(webLayer, "setBackgroundColor:", cgColor,
+                                  0, 0, 0);
+            }
+        }
         uint64_t scroll = r_msg2_main(webView, "scrollView", 0, 0, 0, 0);
         if (r_is_objc_ptr(scroll)) {
+            (void)r_msg2_main(scroll, "setOpaque:", 0, 0, 0, 0);
+            (void)r_msg2_main(scroll, "setUserInteractionEnabled:", 0, 0, 0, 0);
             if (clearColor) {
                 (void)r_msg2_main(scroll, "setBackgroundColor:", clearColor,
                                   0, 0, 0);
+            }
+            uint64_t scrollLayer = r_msg2_main(scroll, "layer", 0, 0, 0, 0);
+            if (r_is_objc_ptr(scrollLayer)) {
+                (void)r_msg2_main(scrollLayer, "setOpaque:", 0, 0, 0, 0);
+                if (cgColor) {
+                    (void)r_msg2_main(scrollLayer, "setBackgroundColor:",
+                                      cgColor, 0, 0, 0);
+                }
             }
             (void)r_msg2_main(scroll, "setBounces:", 0, 0, 0, 0);
             (void)r_msg2_main(scroll, "setScrollEnabled:", 0, 0, 0, 0);
@@ -2565,12 +2613,27 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         (void)r_msg2_main(win, "addSubview:", webView, 0, 0, 0);
         addOK = r_last_main_ok() ? YES : NO;
 
+        if (KREHUDHTTPServerPort() == 0) KREHUDHTTPServerStart();
+        httpPort = KREHUDHTTPServerPort();
+        NSString *baseURLString = httpPort ?
+            [NSString stringWithFormat:@"http:" @"/" @"/127.0.0.1:%u/",
+             (unsigned)httpPort] : nil;
         NSString *html = KRECyanideWebViewHTML(gKRWSBWebViewLightHTML,
-                                               gKRWSBWebViewAutoHideSeconds);
+                                               gKRWSBWebViewAutoHideSeconds,
+                                               httpPort);
         uint64_t htmlStr = r_nsstr_retained(html.UTF8String ?: "");
+        uint64_t baseURL = 0;
+        if (baseURLString.length) {
+            uint64_t baseStr = r_nsstr_retained(baseURLString.UTF8String);
+            if (baseStr) {
+                baseURL = r_msg2(r_class("NSURL"), "URLWithString:",
+                                 baseStr, 0, 0, 0);
+                r_release(baseStr);
+            }
+        }
         if (htmlStr) {
             (void)r_msg2_main(webView, "loadHTMLString:baseURL:",
-                              htmlStr, 0, 0, 0);
+                              htmlStr, baseURL, 0, 0);
             loadOK = r_last_main_ok() ? YES : NO;
             r_release(htmlStr);
         }
@@ -2580,14 +2643,36 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         BOOL hiddenReadOK = r_last_main_ok() ? YES : NO;
         winShown = showCallOK && hiddenReadOK && ((hiddenVal & 0xff) == 0);
         gKRWSBWebViewShown = winShown;
+        long webOpaque = -1;
+        if (r_responds(webView, "isOpaque")) {
+            webOpaque = (long)(r_msg2_main(webView, "isOpaque",
+                                           0, 0, 0, 0) & 0xff);
+        }
+        long scrollOpaque = -1;
+        if (r_is_objc_ptr(scroll) && r_responds(scroll, "isOpaque")) {
+            scrollOpaque = (long)(r_msg2_main(scroll, "isOpaque",
+                                              0, 0, 0, 0) & 0xff);
+        }
+        long webUIE = -1;
+        if (r_responds(webView, "isUserInteractionEnabled")) {
+            webUIE = (long)(r_msg2_main(webView, "isUserInteractionEnabled",
+                                        0, 0, 0, 0) & 0xff);
+        }
+        long winIgnores = -1;
+        if (r_responds(win, "_ignoresHitTest")) {
+            winIgnores = (long)(r_msg2_main(win, "_ignoresHitTest",
+                                            0, 0, 0, 0) & 0xff);
+        }
         KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[hosted] testC step5 win=0x%llx webView=0x%llx add_ok=%d load_html_ok=%d win_shown=%d isHidden=%d light_html=%d no_hold=%d auto_hide_sec=%.0f webview_desc=%@ win_desc=%@",
+            @"[hosted] testC step5 win=0x%llx webView=0x%llx add_ok=%d load_html_ok=%d win_shown=%d isHidden=%d light_html=%d no_hold=%d auto_hide_sec=%.0f http_port=%u base_url=%@ webview_opaque=%ld scroll_opaque=%ld webview_uie=%ld win_ignores=%ld transparent_pass_through=1 webview_desc=%@ win_desc=%@",
             (unsigned long long)win, (unsigned long long)webView,
             addOK ? 1 : 0, loadOK ? 1 : 0, winShown ? 1 : 0,
             hiddenReadOK ? (int)(hiddenVal & 0xff) : -1,
             gKRWSBWebViewLightHTML ? 1 : 0,
             gKRWSBWebViewNoHold ? 1 : 0,
             gKRWSBWebViewAutoHideSeconds,
+            (unsigned)httpPort, baseURLString ?: @"-",
+            webOpaque, scrollOpaque, webUIE, winIgnores,
             KRECyanideRemoteObjectDescription(webView, 200),
             KRECyanideRemoteObjectDescription(win, 200)]);
     }
@@ -2610,9 +2695,10 @@ finish:;
         gKRWSBWebViewShown = NO;
     }
     detail = [NSString stringWithFormat:
-        @"C(SpringBoard WKWebView HTML): mode=%@ light_html=%d auto_hide_sec=%.0f webkit_handle=0x%llx win=0x%llx win_shown=%d webview=0x%llx webview_ok=%d add_ok=%d load_html_ok=%d%@",
+        @"C(SpringBoard WKWebView HTML): mode=%@ light_html=%d auto_hide_sec=%.0f transparent_pass_through=1 http_port=%u webkit_handle=0x%llx win=0x%llx win_shown=%d webview=0x%llx webview_ok=%d add_ok=%d load_html_ok=%d%@",
         gKRWSBWebViewNoHold ? @"no-hold" : @"held",
         gKRWSBWebViewLightHTML ? 1 : 0, gKRWSBWebViewAutoHideSeconds,
+        (unsigned)httpPort,
         (unsigned long long)webkitHandle, (unsigned long long)win,
         winShown ? 1 : 0, (unsigned long long)webView,
         webViewOK ? 1 : 0, addOK ? 1 : 0, loadOK ? 1 : 0,
