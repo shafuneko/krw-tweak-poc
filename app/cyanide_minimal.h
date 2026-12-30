@@ -95,6 +95,25 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWind
 // and webview, then stops the session).
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTest(void);
 
+// Test C / C2 with variants:
+//   lightHTML: YES = light HTML (no canvas/RAF, 1 s setInterval counter only),
+//              NO = heavy HTML (canvas + requestAnimationFrame animation)
+//   holdSession: YES = Test C (Duo session + live pump held until Stop cleans
+//                up window/webview); NO = Test C2 (Duo session stopped
+//                immediately; SpringBoard window + WKWebView intentionally
+//                left alive with no held session; autoHideSeconds > 0 makes
+//                the HTML self-clear its content after that many seconds)
+//   autoHideSeconds: 0 = no auto-clear (used with held Test C); e.g. 300 for
+//                    no-hold Test C2.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTestEx(BOOL lightHTML, BOOL holdSession, double autoHideSeconds);
+
+// One-shot cleanup for no-hold Test C2 HUDs: walks SpringBoard's UIApplication
+// windows and hides any window marked by this harness (tag 0x4b525748 "KRWH"
+// or accessibilityIdentifier prefix "KRW") plus its subviews (WKWebView);
+// never releases unknown references. Stops the Duo session immediately (not
+// held). Does not touch system windows.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardHUDCleanup(void);
+
 // Stop / Cleanup: stops any held Duo/RemoteCall session (pump OFF + cleanup),
 // then calls Cyanide's kernel_session_shutdown() (terminus_backend_shutdown →
 // krw_deinit), which restores the socket carrier. Logs before/after state,

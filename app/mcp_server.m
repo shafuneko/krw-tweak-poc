@@ -34,6 +34,7 @@
 #import "cyanide_minimal.h"
 #import "krw_hosted_diag.h"
 #import "krw_hosted_window.h"
+#import "krw_hud_http_server.h"
 #import "mcp_eval_js.h"
 
 #import "../vendor/cyanide/Cyanide/kexploit/kernel_session.h"
@@ -264,6 +265,21 @@ static BOOL KREMCPBoolArg(NSDictionary *arguments, NSString *key,
     return fallback;
 }
 
+static BOOL KREMCPLightArg(NSDictionary *arguments, NSString *key,
+                           BOOL fallback) {
+    id value = arguments[key];
+    if ([value isKindOfClass:NSString.class]) {
+        NSString *lower = [(NSString *)value lowercaseString];
+        if ([lower isEqualToString:@"light"] || [lower isEqualToString:@"lite"]) {
+            return YES;
+        }
+        if ([lower isEqualToString:@"heavy"] || [lower isEqualToString:@"full"]) {
+            return NO;
+        }
+    }
+    return KREMCPBoolArg(arguments, key, fallback);
+}
+
 static NSString *KREMCPArgSummary(NSDictionary *arguments) {
     if (!arguments.count) return @"{}";
     NSMutableDictionary *summary = [NSMutableDictionary dictionary];
@@ -420,6 +436,30 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
         KREMCPTool(@"test_b",
             @"UI 'Test B' equivalent (no Duo session): app-side entitlement/CAContext probe + SBSAccessibilityWindowHostingController self-call + app hosting-class scan. Creates the local hosted window (and audio keep-alive) if not visible.",
             @{}, @[]),
+        KREMCPTool(@"test_c",
+            @"UI 'Test C' transparent SpringBoard WKWebView HUD (held): transparent AXUIPassiveWindow + clear WKWebView + tiny transparent HTML HUD with loopback ready/tick/hide beacons. Duo session + live pump stay HELD until hosted_window_stop / duo_stop / stop_exploit cleans up. light=false (default) = heavy HTML (canvas+RAF); light=true = light HTML (1 s setInterval counter, no canvas). keep_session=false turns it into no-hold mode (same as test_c2). Starts silent-audio keep-alive if needed.",
+            @{@"light": @{@"type": @"boolean",
+                  @"description": @"false (default) = heavy HTML canvas+RAF; true = light HTML 1 s counter (may also pass \"light\"/\"heavy\")"},
+              @"keep_session": @{@"type": @"boolean",
+                  @"description": @"Default true (Test C held). false = no-hold like Test C2"},
+              @"auto_hide_sec": @{@"type": @"integer",
+                  @"description": @"HTML auto-clear seconds (default 0 for held test_c, 300 when keep_session=false)"}},
+            @[]),
+        KREMCPTool(@"test_c2",
+            @"UI 'Test C2' no-hold transparent SpringBoard WKWebView HUD: opens one Duo session, creates the transparent AXUIPassiveWindow + clear WKWebView + tiny transparent HTML HUD (ready/tick/hide beacons to app loopback HTTP:18765..18784), then STOPS the Duo session immediately. The SpringBoard HUD/window intentionally stays alive with NO held session (HTML self-clears after auto_hide_sec, default 300 s); app audio keep-alive stays on. Use cleanup_old_hud (fresh app launch + one Duo session) or respring/reboot to remove sooner. light=false (default) = heavy HTML; light=true = light HTML. keep_session=true turns it into held Test C.",
+            @{@"light": @{@"type": @"boolean",
+                  @"description": @"false (default) = heavy HTML canvas+RAF; true = light HTML 1 s counter (may also pass \"light\"/\"heavy\")"},
+              @"keep_session": @{@"type": @"boolean",
+                  @"description": @"Default false (no hold). true = held Test C"},
+              @"auto_hide_sec": @{@"type": @"integer",
+                  @"description": @"HTML auto-clear seconds (default 300)"}},
+            @[]),
+        KREMCPTool(@"cleanup_old_hud",
+            @"UI 'Cleanup Old HUD Windows' equivalent: opens one Duo session, walks SpringBoard's UIApplication windows, hides KRW-tagged (tag 0x4b525748 'KRWH' or accessibilityIdentifier prefix 'KRW') stale Test A/C/C2 HUD windows and their subviews (no release; system windows untouched), then stops the Duo session immediately. Returns sb_hud_cleanup_hidden and stop/alive/used_up info. Needs a fresh Duo session (usedUp=0; relaunch after a previous test).",
+            @{}, @[]),
+        KREMCPTool(@"hud_http_status",
+            @"Return the loopback HUD HTTP server status [hudhttp]: started, port (127.0.0.1:18765..18784), ready_count, tick_count, hide_count, request_count, last_route, last_ready, last_tick, last_hide, last_tick_time, status_text, plus recent_hudhttp (last 25 fsynced [hudhttp] READY/TICK/HIDE/REQUEST lines from Documents/krw-engine.log).",
+            @{}, @[]),
         KREMCPTool(@"eval_js",
             @"Evaluate JavaScript in an in-app JavaScriptCore JSContext and return the final expression/return value, console.log lines and exceptions as JSON. Bridge globals (synchronous): log, sleep_ms, hex, krw.* (kernel R/W), app.* (class/classList/sel/nsstr/responds/dlopen/dlsym/msg in this app; platform-only daemon frameworks such as SpringBoard.framework are blocked in app.dlopen), sb.* (SpringBoard via held Duo session: class/sel/responds/nsstr/msg/msgMain/callName/dlopen/malloc/free/read/write/read8..64/probeClasses/images/findClasses (fast candidate probe by default; opts.mode='full' or fullClassList for exhaustive objc_getClassList)/nsvalueRect/makeWindow/retain/release). sb.* fails clearly without an active Duo session (call duo_init_hold first). WARNING: if this app crashes or is force-quit while the kernel R/W carrier is active, the carrier may remain live and cause a kernel panic/reboot; call stop_exploit (or Stop/Cleanup) before closing and avoid risky app-process operations.",
             @{@"code": @{@"type": @"string",
@@ -487,6 +527,7 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
                                 remote_call_duo_session_active()) ? YES : NO),
         };
         out[@"audio_keepalive"] = @(KREMinimalAudioKeepAliveActive() ? YES : NO);
+        out[@"hud_http"] = KREHUDHTTPServerStatus() ?: @{};
         out[@"mcp"] = @{
             @"running": @(server.isRunning),
             @"port": @(server.port),
@@ -773,6 +814,93 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         return KREMCPJSONResult(full, NO);
     }
 
+    if ([toolName isEqualToString:@"test_c"] ||
+        [toolName isEqualToString:@"test_c2"]) {
+        BOOL isC2 = [toolName isEqualToString:@"test_c2"];
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText([NSString stringWithFormat:
+                @"%@: kernel session is not ready; call run_exploit first",
+                toolName], YES);
+        }
+        if (KREMCPDuoSessionActive()) {
+            return KREMCPText([NSString stringWithFormat:
+                @"%@: a Duo session is already active/held; call hosted_window_stop, duo_stop or stop_exploit first",
+                toolName], YES);
+        }
+        if (TerminusDuoSessionUsedUp()) {
+            return KREMCPText([NSString stringWithFormat:
+                @"%@: Duo session already used up in this app process (usedUp=1); force-quit and reopen the app, run run_exploit, then retry",
+                toolName], YES);
+        }
+        BOOL light = KREMCPLightArg(arguments, @"light", NO);
+        BOOL holdSession = KREMCPBoolArg(arguments, @"keep_session",
+                                         isC2 ? NO : YES);
+        NSInteger defaultAuto = holdSession ? 0 : 300;
+        NSInteger autoHide = KREMCPIntegerArg(arguments, @"auto_hide_sec",
+                                              defaultAuto);
+        if (autoHide < 0) autoHide = 0;
+        if (autoHide > 86400) autoHide = 86400;
+        KREMCPSRunOnMainSync(^id{
+            KREMinimalAudioKeepAliveStart();
+            return nil;
+        });
+        __block NSDictionary *result = nil;
+        result = KREMCPSRunOnWorkQueue(^id{
+            return KRECyanideMinimalSpringBoardWebViewTestEx(
+                light, holdSession, (double)autoHide);
+        });
+        result = result ?: @{@"ok": @NO,
+                             @"error": [NSString stringWithFormat:
+                                 @"%@ returned nil", toolName]};
+        BOOL ok = [result[@"ok"] boolValue] ? YES : NO;
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:
+            KREMCPResultWithLogTail(result, 180)];
+        out[@"test"] = isC2 ? @"test_c2" : @"test_c";
+        out[@"light"] = @(light);
+        out[@"keep_session"] = @(holdSession);
+        out[@"auto_hide_sec"] = @(autoHide);
+        return KREMCPJSONResult(out, !ok);
+    }
+
+    if ([toolName isEqualToString:@"cleanup_old_hud"]) {
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"cleanup_old_hud: kernel session is not ready; call run_exploit first",
+                YES);
+        }
+        if (KREMCPDuoSessionActive()) {
+            return KREMCPText(
+                @"cleanup_old_hud: a Duo session is already active/held; call hosted_window_stop, duo_stop or stop_exploit first",
+                YES);
+        }
+        if (TerminusDuoSessionUsedUp()) {
+            return KREMCPText(
+                @"cleanup_old_hud: Duo session already used up in this app process (usedUp=1); force-quit and reopen the app, run run_exploit, then retry",
+                YES);
+        }
+        __block NSDictionary *result = nil;
+        result = KREMCPSRunOnWorkQueue(^id{
+            return KRECyanideMinimalSpringBoardHUDCleanup();
+        });
+        result = result ?: @{@"ok": @NO,
+                             @"error": @"cleanup_old_hud returned nil"};
+        BOOL ok = [result[@"ok"] boolValue] ? YES : NO;
+        NSDictionary *out = KREMCPResultWithLogTail(result, 140);
+        return KREMCPJSONResult(out, !ok);
+    }
+
+    if ([toolName isEqualToString:@"hud_http_status"]) {
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:
+            KREHUDHTTPServerStatus() ?: @{}];
+        out[@"status_text"] = KREHUDHTTPServerStatusText() ?: @"";
+        NSArray<NSString *> *recent = KREMCPReadLogTailLines(
+            KRECyanideMinimalLogPath(), 25, 4 * 1024 * 1024,
+            @[@"[hudhttp]"]);
+        out[@"recent_hudhttp"] = recent ?: @[];
+        out[@"hosted_window"] = KRWHostedWindowSummary() ?: @"";
+        return KREMCPJSONResult(out, NO);
+    }
+
     if ([toolName isEqualToString:@"eval_js"]) {
         NSString *code = KREMCPStringArg(arguments, @"code");
         if (!code) code = KREMCPStringArg(arguments, @"js");
@@ -809,7 +937,8 @@ NSDictionary<NSString *, id> *KREMCPHandleTool(
     NSString *argSummary = KREMCPArgSummary(arguments);
     BOOL serialized = !([toolName isEqualToString:@"engine_status"] ||
                         [toolName isEqualToString:@"get_logs"] ||
-                        [toolName isEqualToString:@"duo_status"]);
+                        [toolName isEqualToString:@"duo_status"] ||
+                        [toolName isEqualToString:@"hud_http_status"]);
     NSRecursiveLock *lock = KREMCPToolLock();
     if (serialized) [lock lock];
     if (serialized) {

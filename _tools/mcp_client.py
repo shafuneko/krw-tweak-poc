@@ -96,7 +96,8 @@ def main():
     required = ["engine_status", "get_logs", "run_exploit", "stop_exploit",
                 "duo_init_hold", "duo_stop", "duo_status",
                 "hosted_window_start", "hosted_window_stop",
-                "test_a", "test_b", "eval_js"]
+                "test_a", "test_b", "test_c", "test_c2",
+                "cleanup_old_hud", "hud_http_status", "eval_js"]
     missing = [name for name in required if name not in tools]
     check("tools/list contains all tools", not missing, f"missing={missing}")
 
@@ -144,6 +145,10 @@ def main():
     status, _, result = call_tool(args.url, args.token, 10, "get_logs",
                                   {"tail": 5, "file": "hosted"})
     check("get_logs hosted", status == 200 and result is not None and not result[1],
+          f"status={status} result={result}")
+
+    status, _, result = call_tool(args.url, args.token, 11, "hud_http_status")
+    check("hud_http_status", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
     if args.write:

@@ -14,10 +14,11 @@ for f in ['CyanideMinimalApp.swift', 'cyanide_minimal_bridge.m',
           'cyanide_minimal_log.m', 'RemoteCall.m', 'duo_milestone.m',
           'terminus_backend.m', 'kutils.m', 'UIKit.framework',
           'mcp_server.m', 'mcp_eval_js.m', 'mcp_eval_prelude.js',
-          'mcp_server.h', 'mcp_eval_js.h']:
+          'mcp_server.h', 'mcp_eval_js.h',
+          'krw_hud_http_server.m', 'krw_hud_http_server.h']:
     if ('%s"' % f) not in s:
         print('MISSING', f)
 for f in ['cyanide_compat.m', 'ContentView.swift', 'EngineModel.swift']:
     if ('%s"' % f) in s:
         print('UNEXPECTED', f)
-print('old names:', re.findall(r'Knives\w*|hud_\w+|cyanide_compat', s))
+print('old names:', re.findall(r'Knives\w*|hud_(?!http_server)\w+|cyanide_compat', s))

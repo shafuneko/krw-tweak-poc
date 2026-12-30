@@ -38,13 +38,19 @@ final class CyanideMinimalModel: ObservableObject {
     @Published var mcpRunning: Bool = false
     @Published var mcpEndpoint: String = ""
     @Published var mcpToken: String = ""
+    @Published var hostedWebViewLightHTML: Bool = false
+    @Published var hudHTTPStatus: String = "not started"
 
     private var timer: Timer?
     private var audioPlayer: AVAudioPlayer?
+    private var heldHeartbeatCount: Int = 0
+    private var lastHeldHeartbeat: Date = .distantPast
     private let workQueue = DispatchQueue(label: "cyanide.minimal.work", qos: .userInitiated)
 
     init() {
         logPath = KRECyanideMinimalLogPath()
+        KREHUDHTTPServerStart()
+        hudHTTPStatus = KREHUDHTTPServerStatusText()
         KRECyanideMinimalLogLine("[app] Cyanide minimal M1.5 build launched (one-shot Init->op->Stop tests + Hosted Window Test)")
         gCyanideMinimalModelForMCP = self
         KRECyanideMinimalLogLine("[app] MCP: work queue bridge installed; starting silent-audio keep-alive and LAN MCP server")
@@ -55,6 +61,8 @@ final class CyanideMinimalModel: ObservableObject {
         refreshLogs()
         timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             self?.refreshLogs()
+            self?.logHeldHeartbeatIfNeeded()
+            self?.hudHTTPStatus = KREHUDHTTPServerStatusText()
         }
     }
 
@@ -98,6 +106,20 @@ final class CyanideMinimalModel: ObservableObject {
         if hostedWindowVisible != visible { hostedWindowVisible = visible }
         let ctx = (state["hosted_context_id"] as? NSNumber)?.uint32Value ?? 0
         if ctx != 0 && hostedContextId != ctx { hostedContextId = ctx }
+    }
+
+    private func logHeldHeartbeatIfNeeded() {
+        guard hostedSessionHeld else { return }
+        let now = Date()
+        if now.timeIntervalSince(lastHeldHeartbeat) < 2.0 { return }
+        lastHeldHeartbeat = now
+        heldHeartbeatCount += 1
+        let app = UIApplication.shared
+        let playing = (audioPlayer?.isPlaying ?? false) ? 1 : 0
+        let remaining = app.backgroundTimeRemaining
+        let remText = remaining.isFinite && remaining < 1e9
+            ? String(format: "%.1f", remaining) : "inf"
+        KRECyanideMinimalLogLine("[hosted] held heartbeat #\(heldHeartbeatCount) app_state=\(app.applicationState.rawValue) bg_time_remaining=\(remText) audio_playing=\(playing) session_held=1 (Test A/C held live pump 25 ms; compare with Test C2 no-hold) window=\(KRWHostedWindowSummary())")
     }
 
     func log(_ line: String) {
@@ -542,7 +564,7 @@ final class CyanideMinimalModel: ObservableObject {
             summary += " Unexpected same-process re-init succeeded; stopped again."
         }
         if usedUp {
-            summary += " Duo session consumed — force-quit & reopen for the next test."
+            summary += " Duo session consumed — press Stop / Cleanup Exploit (krw_deinit; no Duo session held) before force-quitting, then relaunch for the next test."
         }
         if requiresReboot {
             summary += " cleanup requires reboot."
@@ -555,13 +577,21 @@ final class CyanideMinimalModel: ObservableObject {
     // MARK: - Test B: app-process self-call + entitlement/CAContext probe (no Duo)
 
     func runSpringBoardWebViewTest() {
+        runWebViewTest(hold: true)
+    }
+
+    func runSpringBoardWebViewTestC2() {
+        runWebViewTest(hold: false)
+    }
+
+    private func runWebViewTest(hold: Bool) {
         guard !busy else { return }
         guard exploitReady else {
             status = "Run Step 1 (kernel_session_start) first."
             return
         }
         guard !sessionConsumed else {
-            status = "Duo session already consumed in this app launch (usedUp=1). Force-quit and reopen the app, run Step 1 again, then press Test C."
+            status = "Duo session already consumed in this app launch (usedUp=1). Force-quit and reopen the app, run Step 1 again, then press Test C\(hold ? "" : "2")."
             return
         }
         guard !hostedSessionHeld else {
@@ -569,20 +599,30 @@ final class CyanideMinimalModel: ObservableObject {
             return
         }
         busy = true
-        status = "Test C: creating SpringBoard AXUIPassiveWindow + WKWebView loading self-contained HTML HUD (session stays HELD; press Stop to clean up)…"
-        KRECyanideMinimalLogLine("[ui] Test C SpringBoard WKWebView pressed: AXUIPassiveWindow full-screen + WKWebView loadHTMLString HTML HUD (canvas + counter); session held until Stop")
+        let light = hostedWebViewLightHTML
+        let autoHide: Double = hold ? 0.0 : 300.0
+        if !keepAliveActive {
+            startAudioKeepAlive()
+        }
+        if hold {
+            status = "Test C: SpringBoard AXUIPassiveWindow + WKWebView HTML HUD (light_html=\(light ? 1 : 0)); session stays HELD until Stop cleans up…"
+            KRECyanideMinimalLogLine("[ui] Test C pressed: hold=1 light_html=\(light ? 1 : 0) (WKWebView HTML HUD; session held until Stop)")
+        } else {
+            status = "Test C2: SpringBoard AXUIPassiveWindow + WKWebView HTML HUD (light_html=\(light ? 1 : 0)); Duo session will STOP immediately (no hold); HUD intentionally left in SpringBoard (auto-clear \(Int(autoHide))s)…"
+            KRECyanideMinimalLogLine("[ui] Test C2 pressed: hold=0 light_html=\(light ? 1 : 0) auto_hide=\(Int(autoHide))s (WKWebView HTML HUD; session stops immediately, no hold)")
+        }
         refreshLogs()
         workQueue.async { [weak self] in
-            let result = KRECyanideMinimalSpringBoardWebViewTest()
+            let result = KRECyanideMinimalSpringBoardWebViewTestEx(light, hold, autoHide)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
-                self.finishSpringBoardWebViewTest(result: result)
+                self.finishSpringBoardWebViewTest(result: result, holdRequested: hold)
             }
         }
     }
 
-    private func finishSpringBoardWebViewTest(result: Any) {
+    private func finishSpringBoardWebViewTest(result: Any, holdRequested: Bool) {
         let initOK = (Self.value("init_ok", in: result) as? NSNumber)?.boolValue ?? false
         let opOK = (Self.value("op_ok", in: result) as? NSNumber)?.boolValue ?? false
         let sessionHeld = (Self.value("session_held", in: result) as? NSNumber)?.boolValue ?? false
@@ -591,6 +631,9 @@ final class CyanideMinimalModel: ObservableObject {
         let detail = Self.value("op_detail", in: result) as? String ?? ""
         let errorText = Self.value("error", in: result) as? String ?? ""
         let holdMs = (Self.value("hold_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+        let stopMs = (Self.value("stop_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+        let sessionPID = (Self.value("session_pid", in: result) as? NSNumber)?.intValue ?? -1
+        let alive = (Self.value("springboard_alive_after_stop", in: result) as? NSNumber)?.boolValue ?? false
         let usedUp = (Self.value("used_up", in: result) as? NSNumber)?.boolValue ?? false
         let requiresReboot = (Self.value("requires_reboot", in: result) as? NSNumber)?.boolValue ?? false
         let reinitAttempted = (Self.value("reinit_attempted", in: result) as? NSNumber)?.boolValue ?? false
@@ -599,6 +642,9 @@ final class CyanideMinimalModel: ObservableObject {
         let webviewShown = (Self.value("sb_c_webview_shown", in: result) as? NSNumber)?.boolValue ?? false
         let webview = (Self.value("sb_c_webview", in: result) as? NSNumber)?.uint64Value ?? 0
         let window = (Self.value("sb_c_window", in: result) as? NSNumber)?.uint64Value ?? 0
+        let light = (Self.value("sb_c_light", in: result) as? NSNumber)?.boolValue ?? false
+        let autoHide = (Self.value("sb_c_auto_hide_sec", in: result) as? NSNumber)?.doubleValue ?? 0
+        let noHold = (Self.value("sb_c_no_hold", in: result) as? NSNumber)?.boolValue ?? !holdRequested
 
         self.hostedSessionHeld = sessionHeld
         if usedUp { self.sessionConsumed = true }
@@ -606,15 +652,21 @@ final class CyanideMinimalModel: ObservableObject {
 
         var summary: String
         if !initOK {
-            summary = "TEST C INIT FAILED (path=\(path)): \(errorText.isEmpty ? "see log" : errorText)."
+            summary = "TEST C\(noHold ? "2" : "") INIT FAILED (path=\(path)): \(errorText.isEmpty ? "see log" : errorText)."
         } else if !opOK {
-            summary = "TEST C INIT PASS, WEBVIEW FALLBACK FAILED: \(detail). Window/webview cleaned up; session STOPPED."
+            summary = "TEST C\(noHold ? "2" : "") INIT PASS, WEBVIEW FALLBACK FAILED: \(detail). Window/webview cleaned up; session STOPPED."
         } else if sessionHeld {
-            summary = "TEST C DONE — SESSION HELD (live pump ON; press Stop / Cleanup to hide/release). SpringBoard AXUIPassiveWindow win=0x\(String(window, radix: 16)) win+WKWebView shown=\(webviewShown ? 1 : 0) webview=0x\(String(webview, radix: 16)). Look over Home/other apps for the dark full-screen HTML HUD: green card 'KRW WEBVIEW #N' (1 s counter) + animated green circle from canvas (WebContent process). Detail: \(detail)"
+            let mode = light ? "light (1 s counter, no canvas)" : "heavy (canvas+RAF)"
+            summary = "TEST C DONE — SESSION HELD (live pump ON; press Stop / Cleanup to release). SpringBoard AXUIPassiveWindow win=0x\(String(window, radix: 16)) + transparent WKWebView shown=\(webviewShown ? 1 : 0) webview=0x\(String(webview, radix: 16)); HTML=\(mode); HUD HTTP: \(hudHTTPStatus). Look over Home/other apps for a small semi-transparent HUD box ('KRW LIGHT #N' or 'KRW HUD #N'); underlying app must remain visible and touch pass-through. Watch [hudhttp] READY/TICK and held heartbeat logs; press Stop / Cleanup to release. Detail: \(detail)"
         } else if stopOK {
-            summary = "TEST C DONE — detail=\(detail). Session stopped (hold \(String(format: "%.1f", holdMs)) ms)."
+            if noHold {
+                let mode = light ? "light (1 s setInterval, no canvas)" : "heavy (canvas+RAF)"
+                summary = "TEST C2 DONE — Duo session STOPPED immediately (no hold; pump OFF + stop \(String(format: "%.1f", stopMs)) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0), usedUp=\(usedUp ? 1 : 0)); app audio keep-alive stays ON for the loopback HUD HTTP server. SpringBoard AXUIPassiveWindow win=0x\(String(window, radix: 16)) + transparent WKWebView shown=\(webviewShown ? 1 : 0) webview=0x\(String(webview, radix: 16)); HTML=\(mode); auto-clear=\(Int(autoHide))s; HUD HTTP: \(hudHTTPStatus). HUD intentionally left alive in SpringBoard with NO held Duo session: check Home/other apps for the small semi-transparent HUD box (underlying app visible, touch pass-through), background behavior and device lightness; look for [hudhttp] READY/TICK/HIDE. To remove sooner: relaunch app -> Cleanup Old HUD Windows (fresh Duo session), or respring/reboot; HTML clears its content after the auto-clear countdown. Detail: \(detail)"
+            } else {
+                summary = "TEST C DONE — detail=\(detail). Session stopped (hold \(String(format: "%.1f", holdMs)) ms)."
+            }
         } else {
-            summary = "TEST C DONE but STOP/CLEANUP ISSUE: stop_ok=0 requiresReboot=\(requiresReboot ? 1 : 0). detail=\(detail)"
+            summary = "TEST C\(noHold ? "2" : "") DONE but STOP/CLEANUP ISSUE: stop_ok=0 requiresReboot=\(requiresReboot ? 1 : 0). detail=\(detail)"
         }
         if reinitAttempted && !reinitStarted {
             summary += " Same-process re-init refused as expected (\(reinitError.isEmpty ? "usedUp" : reinitError))."
@@ -628,8 +680,59 @@ final class CyanideMinimalModel: ObservableObject {
             summary += " cleanup requires reboot."
         }
         status = summary
-        KRECyanideMinimalLogLine("[ui] Test C result: \(summary)")
+        KRECyanideMinimalLogLine("[ui] Test C\(noHold ? "2" : "") result: \(summary)")
         refreshLogs()
+    }
+
+    func runCleanupSpringBoardHUD() {
+        guard !busy else { return }
+        guard exploitReady else {
+            status = "Run Step 1 (kernel_session_start) first."
+            return
+        }
+        guard !sessionConsumed else {
+            status = "Duo session already consumed in this app launch (usedUp=1). Force-quit and reopen the app, run Step 1 again, then press Cleanup Old HUD Windows."
+            return
+        }
+        guard !hostedSessionHeld else {
+            status = "The Duo session is currently held. Press Stop / Cleanup first."
+            return
+        }
+        busy = true
+        status = "Cleanup Old HUD Windows: opening one Duo session, hiding KRW-tagged SpringBoard HUD windows + subviews, then stopping immediately…"
+        KRECyanideMinimalLogLine("[ui] Cleanup Old HUD Windows pressed (one Duo session; hides KRW-tagged SpringBoard HUD windows + subviews; no release; immediate stop)")
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRECyanideMinimalSpringBoardHUDCleanup()
+            let initOK = (Self.value("init_ok", in: result) as? NSNumber)?.boolValue ?? false
+            let opOK = (Self.value("op_ok", in: result) as? NSNumber)?.boolValue ?? false
+            let stopOK = (Self.value("stop_ok", in: result) as? NSNumber)?.boolValue ?? false
+            let hidden = (Self.value("sb_hud_cleanup_hidden", in: result) as? NSNumber)?.uint32Value ?? 0
+            let alive = (Self.value("springboard_alive_after_stop", in: result) as? NSNumber)?.boolValue ?? false
+            let usedUp = (Self.value("used_up", in: result) as? NSNumber)?.boolValue ?? false
+            let requiresReboot = (Self.value("requires_reboot", in: result) as? NSNumber)?.boolValue ?? false
+            let errorText = Self.value("error", in: result) as? String ?? ""
+            let detail = Self.value("op_detail", in: result) as? String ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                if usedUp { self.sessionConsumed = true }
+                self.hostedWindowVisible = KRWHostedWindowIsVisible()
+                var summary: String
+                if initOK && opOK && stopOK {
+                    summary = "HUD CLEANUP DONE — \(detail). hidden_stale_hud_windows=\(hidden); Duo session stopped immediately (alive=\(alive ? 1 : 0), requiresReboot=\(requiresReboot ? 1 : 0)). Only KRW-tagged/identifier windows were hidden (subviews hidden, no release); if an untagged HUD from an older build remains, respring/reboot clears it. Relaunch app (Run Exploit) for another test."
+                } else if !initOK {
+                    summary = "HUD CLEANUP INIT FAILED: \(errorText.isEmpty ? "see log" : errorText)."
+                } else if !opOK {
+                    summary = "HUD CLEANUP OP FAILED: \(detail)."
+                } else {
+                    summary = "HUD CLEANUP DONE but stop issue: stop_ok=0 requiresReboot=\(requiresReboot ? 1 : 0). \(detail)"
+                }
+                self.status = summary
+                KRECyanideMinimalLogLine("[ui] Cleanup Old HUD Windows result: \(summary)")
+                self.refreshLogs()
+            }
+        }
     }
 
     // MARK: - Test B: app-process self-call + entitlement/CAContext probe (no Duo)
@@ -1015,7 +1118,7 @@ struct CyanideMinimalView: View {
             Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Hosted Window Test creates a local UIWindow (bright green 140×140 \"KRW HOSTED #N\" panel + 1 s timer, silent-audio background keep-alive) and registers its _contextId from SpringBoard via one Duo session (live pump 25 ms) with SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:10000010.0; Stop hides it locally (and in keep-session mode unregisters + stops the held session). Legacy one-shot tests are below (one session per app launch). Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
-                .lineLimit(4)
+                .lineLimit(2)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("LAN MCP SERVER — Streamable HTTP (JSON-RPC 2.0, POST /mcp)")
@@ -1068,7 +1171,7 @@ struct CyanideMinimalView: View {
             Text("Press Stop / Cleanup before force-quitting: it stops any held Duo session, turns the pump OFF, calls Cyanide kernel_session_shutdown (krw_deinit) and logs needs_restart / requires_reboot / reopen_suffices. After a clean Stop (requiresReboot=0) app relaunch is enough for another Duo session; no device reboot needed.")
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundColor(.secondary)
-                .lineLimit(3)
+                .lineLimit(2)
 
             if model.exploitReady {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1179,20 +1282,53 @@ struct CyanideMinimalView: View {
                         .tint(.blue)
                         .disabled(model.busy || model.hostedSessionHeld)
                     }
-                    Button {
-                        model.runSpringBoardWebViewTest()
-                    } label: {
-                        Label("Test C: SpringBoard WKWebView HTML fallback (holds session; Stop cleans up)", systemImage: "globe")
-                            .font(.caption.bold())
-                            .frame(maxWidth: .infinity, minHeight: 34)
+                    Toggle(isOn: $model.hostedWebViewLightHTML) {
+                        Text("Light HTML for Test C/C2 (no canvas/RAF; 1 s setInterval counter only — heavy/light isolation)")
+                            .font(.caption2)
+                            .lineLimit(2)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
+                    .toggleStyle(SwitchToggleStyle(tint: .teal))
+                    .disabled(model.busy || model.hostedSessionHeld)
+                    HStack(spacing: 8) {
+                        Button {
+                            model.runSpringBoardWebViewTest()
+                        } label: {
+                            Label("Test C (held)", systemImage: "globe")
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                        .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld)
+                        Button {
+                            model.runSpringBoardWebViewTestC2()
+                        } label: {
+                            Label("Test C2 (no hold)", systemImage: "globe")
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld)
+                    }
+                    Button {
+                        model.runCleanupSpringBoardHUD()
+                    } label: {
+                        Label("Cleanup Old HUD Windows (one Duo session; hides KRW-tagged SpringBoard HUDs + subviews; immediate stop)", systemImage: "trash")
+                            .font(.caption.bold())
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
                     .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld)
-                    Text("Test A: SpringBoard full-screen AXUIPassiveWindow (translucent green + label) + sceneless cyan UIWindow, hosting API scan/registration; session stays HELD → press Stop to clean up. Test B: app-side entitlement/CAContext probe + app class scan (no Duo). Test C: SpringBoard AXUIPassiveWindow + WKWebView HTML fallback (holds session → Stop cleans up).")
+                    Text("Test A: SpringBoard full-screen AXUIPassiveWindow (translucent green + label) + sceneless cyan UIWindow, hosting API scan/registration; session stays HELD → Stop cleans up. Test B: app-side entitlement/CAContext probe + app class scan (no Duo). Test C (held) / Test C2 (no hold): transparent SpringBoard AXUIPassiveWindow + clear/non-opaque WKWebView + tiny semi-transparent HTML HUD only (html/body transparent; underlying app visible; webView.userInteractionEnabled=NO + _ignoresHitTest → touch pass-through). C2 stops Duo immediately, leaves HUD in SpringBoard, app audio keep-alive + loopback HTTP server logs HTML ready/tick/hide; auto-clear 300 s; remove sooner via Cleanup Old HUD Windows / respring / reboot. Held heartbeat every 2 s.")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundColor(.secondary)
-                        .lineLimit(3)
+                        .lineLimit(2)
+                    Text("HUD HTTP (loopback): \(model.hudHTTPStatus)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.teal)
+                        .lineLimit(2)
                     Text("ctx=\(String(format: "0x%08x", model.hostedContextId)) held=\(model.hostedSessionHeld ? 1 : 0) audio=\(model.keepAliveStatus) | \(KRWHostedWindowSummary())")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundColor(.secondary)

@@ -1,6 +1,6 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
-> **現行構成（2026-12-30 の iOS 26/27 API scan + Test A 表示修正 + Test C WKWebView HTML + entitlement borrow 追加後）は §21 を参照。§20 はクラス dlopen + direct-server fallback + Stop/Cleanup、§19 は診断ビルド、§18 は Hosted Window Test 初版（c979bac）。**
+> **現行構成（2026-12-30 の Test C2 no-hold + heavy/light HTML + HUD cleanup + held heartbeat 追加後）は §22 を参照。§21 は iOS 26/27 API scan + Test A 表示修正 + Test C WKWebView HTML + entitlement borrow、§20 はクラス dlopen + direct-server fallback + Stop/Cleanup、§19 は診断ビルド、§18 は Hosted Window Test 初版（c979bac）。**
 > §17 は M1.5c（2c〜2f 一括）と M2 Inject Tweak、§16 は live pump 対応、§15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
 > （`cyanide_compat.m` 経由）の記録であり、§13 の混成構成は実機 panic を受けて廃止・
 > `cyanide_compat.m` は削除済み。
@@ -1620,3 +1620,132 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - `eval_js` タイムアウト時に Duo セッションが held のまま整合し、後続 `eval_js` / `duo_stop` / `stop_exploit` が正常に動くこと。
 - 新しい事前ログ（`eval_js begin`, `tools/call begin`, `app.dlopen BEGIN`, `sb.* CALL`）がクラッシュ時の最後の手掛かりとして機能すること、および `eval_js` の純粋 JS 無限ループでの JSC タイムアウト中断。
 - `run_exploit` の carrier WARNING ログ、UI MCP カードの表示（lineLimit 5）。
+
+### 22.9 `origin/shafuneko/bobtail` 最新（2f3bd93 / cfd0579）のマージと C2 系 MCP ツール追加
+
+- `mcp-eval` に `origin/shafuneko/bobtail` 最新（`2f3bd93`: Test C2 no-hold / 透明・タッチ貫通 HUD / heavy-light HTML / loopback HUD HTTP / Cleanup Old HUD Windows / held heartbeat。親コミット `cfd0579`）をマージした。コンフリクトは C2 側の新機能を優先しつつ、MCP 側の安全対策（platform daemon の `app.dlopen`/`sb.dlopen` ブロック、fast `sb.findClasses` probe、`sb.probeClasses`/`sb.images`/`sb.fullClassList`、クラッシュ解析ログ、lock-free readiness）をすべて維持した。
+- 追加ファイル/関数: `app/krw_hud_http_server.{h,m}`（`KREHUDHTTPServerStart/Port/Status/StatusText`, 127.0.0.1:18765..18784 loopback ready/tick/hide ビーコン）、`KRECyanideMinimalSpringBoardWebViewTestEx(lightHTML, holdSession, autoHideSeconds)`、`KRECyanideMinimalSpringBoardHUDCleanup()`、透明 window/WKWebView/scrollView 設定、`KRECyanideHideStaleSpringBoardHUDWindows`、HUD tag `0x4b525748`/`accessibilityIdentifier` 付与、Swift の `hostedWebViewLightHTML` トグル / `hudHTTPStatus` / `logHeldHeartbeatIfNeeded` / Test C2 / Cleanup Old HUD ボタン。`_tools/gen_xcodeproj.py` と Xcode プロジェクトに `krw_hud_http_server.{h,m}` を追加。
+- **MCP ツール追加（tools/list は 12 → 16 ツール）:**
+  - `test_c`（args: `light?` bool / `"light"`/`"heavy"`、`keep_session?` default true、`auto_hide_sec?` default 0; `keep_session=false` なら default 300）: 音声 keep-alive を確保（main）→ workQueue で `KRECyanideMinimalSpringBoardWebViewTestEx(light, hold, autoHide)` を実行。UI の **Test C** 相当（held なら `hosted_window_stop` / `duo_stop` / `stop_exploit` で window/webview を掃除）。ガード: kernel ready、Duo が active/held でない、usedUp=0。結果に `test`, `light`, `keep_session`, `auto_hide_sec`, `result`（`sb_c_*` 含む）, `log_tail`。
+  - `test_c2`（args: `light?` default false=heavy、`keep_session?` default false、`auto_hide_sec?` default 300）: 同じ `...WebViewTestEx` を hold=false で実行。Duo セッションは即停止（pump OFF → `TerminusDuoGeneralSessionStop`）、SpringBoard HUD window/WKWebView は意図的に残置、アプリの音声 keep-alive + loopback HUD HTTP サーバは継続。UI の **Test C2 (no hold)** 相当。
+  - `cleanup_old_hud`: UI の **Cleanup Old HUD Windows** 相当。workQueue で `KRECyanideMinimalSpringBoardHUDCleanup()` を実行（新規 Duo セッション 1 回、KRW tag/identifier の SpringBoard HUD window と subview を `setHidden:YES`（release しない）、即 stop）。結果 `sb_hud_cleanup_hidden`, `init_ok`, `op_ok`, `stop_ok`, `used_up`, `log_tail`。
+  - `hud_http_status`: `KREHUDHTTPServerStatus()` + `KREHUDHTTPServerStatusText()` に加え、`krw-engine.log` の直近 25 件の `[hudhttp]` 行（READY/TICK/HIDE/REQUEST）を `recent_hudhttp` として返す。`engine_status` にも `hud_http` を追加。
+  - `get_logs` は従来どおり `file=engine|hosted|inject`（`[hudhttp]` 行は engine ログに入る。`hosted` は `[hosted]`/`[keepalive]`/`[duo]`/`[apiscan]`/`[HUD]` のみ）。MCP の `test_c`/`test_c2`/`cleanup_old_hud` は状態変更ツールとして tool lock + workQueue で直列化し、`[mcp] tools/call begin/end` を fsync 記録する。
+- `_tools/mcp_client.py` の必須ツール一覧を 16 ツールに更新し、`hud_http_status` と `app.dlopen` SpringBoard ブロックのスモークチェックを追加。CI workflow の `hosted-cyanide-mcp` release notes も 16 ツール + C2 説明に更新。README の MCP ツール表・eval_js 節・C2 節を統合。
+- 実機未検証（このマージ版）: MCP `test_c`/`test_c2`（light/heavy、keep_session、auto_hide_sec）が UI ボタン同等に透明・タッチ貫通・session 即停止・held heartbeat・hudhttp READY/TICK/HIDE を再現するか、`hud_http_status` の recent_hudhttp が期待どおり返るか、`cleanup_old_hud` が前回 C2 HUD を隠せるか（新規起動 + 1 Duo session）、MCP 経由 C2 後の `stop_exploit` が `safe_to_close_app=1` で終わるか、`get_logs` 3 種の回帰、UI と MCP の hostedSessionHeld / sessionConsumed 同期。
+
+
+---
+
+---
+
+## 23. オーナー成功報告（4393d0c: Test A / Test C が Home・他アプリ上に表示）と背景フリーズ切り分け（Test C2 no-hold + heavy/light HTML + HUD cleanup + held heartbeat）
+
+### 23.1 オーナー実機速報（4393d0c）
+
+- **Test A / Test C とも Home・他アプリ上に表示成功**。SpringBoard 所有 `AXUIPassiveWindow` 表示ルートと、SpringBoard 内 `WKWebView` + `loadHTMLString:` HTML HUD フォールバックが実機で成立した。
+- ただし **Test C は「バックグラウンドになると固まるかも」** との速報（詳細確認中: 端末全体が固まるのか HUD だけか、Test A held でも重いか）。Test C は session を保持したまま（held）なので、候補原因は (1) Duo held + live pump の負荷が背景で悪化、(2) SpringBoard 内 WKWebView/WebContent の HTML アニメ（canvas + `requestAnimationFrame` 60fps 等）が背景で CPU を食う、(3) WebView + 背景の併用。
+- 今回添付は 02:05 の tail のみで `[apiscan]` / `Test C begin` が入っていなかったため、切り分けログと合わせて共有待ち。
+
+### 23.2 実装（4393d0c のフォローアップ）
+
+**1) Test C2: WKWebView HTML no-hold（`KRECyanideMinimalSpringBoardWebViewTestEx` + 新 step `SpringBoardWebViewNoHold`）**
+
+- UI に **Test C (held)** と **Test C2 (no hold)** を並置。C2 は Test C と同じ SpringBoard `AXUIPassiveWindow` + `WKWebView` + `loadHTMLString:` HUD を作るが、op 成功直後に driver が **Duo session を即 stop（keep しない。pump OFF + `TerminusDuoGeneralSessionStop`）**。C2 の step は `keepHostedSession` 条件に含めず、通常 stop 経路を通る（`KRECyanideMinimalHostedWindowStopSession` は呼ばれないので window/webview は release されず、SpringBoard 内にそのまま残る）。
+- window/webview は SpringBoard 側で +1 leak 保持 + scene 所有のまま。Duo session なしで SpringBoard の通常 run loop と WebContent プロセスが描画・JS 更新を継続する想定。結果 dict に `sb_c_no_hold`, `sb_c_light`, `sb_c_auto_hide_sec`, `sb_c_webview_shown`, `sb_c_webview`, `sb_c_window` を追加。ログは `[hosted] === Test C2 begin … hold_session=0 …`, `… end: … session_held=0 stop_ok=1 … used_up=1`, `[hosted] Test C2 note: Duo session STOPPED … HUD … left alive … auto-clear 300 s`。
+- C2 は session 停止後なので app から後片付けできない。**HTML の auto-clear**（300 秒後に body を消して透明化）＋ **Cleanup Old HUD Windows**（新規 Duo session で hide）＋ respring/reboot の 3 経路を用意。C2 後は held ではないので、Stop / Cleanup Exploit（`krw_deinit`）→ アプリ再起動で次テスト可能。
+
+**2) HTML heavy/light 切替（`KRECyanideWebViewHTML(light, autoHideSeconds)` + Swift `hostedWebViewLightHTML` トグル）**
+
+- **heavy**（従来）: dark 全画面背景 + 緑カード `KRW WEBVIEW #N` + canvas 円アニメーション + `requestAnimationFrame` ループ（毎フレームカウンタ更新）。
+- **light**（新規）: canvas / RAF なし。`setInterval(tick, 1000)` の 1 秒カウンタ `KRW LIGHT #N` + 現在時刻のみ。CSS も単純。
+- 両方とも `WebView non-opaque` + `backgroundColor=clear` + `scrollView.backgroundColor=clear / scrollEnabled=NO / bounces=NO` を設定し、auto-clear 後に透明になるよう window 背景も `0 0 0 0` に変更。
+- auto-hide: テンプレートの `__AUTO__` を秒数に置換（Test C held = 0 で無効、Test C2 = 300 秒）。HUD に `auto-clear in Ns` を表示。heavy は `alive=false` で RAF を停止、light は `clearInterval`。body を空にして `background:transparent`。
+- Swift UI: **Light HTML for Test C/C2 (no canvas/RAF; 1 s setInterval counter only — heavy/light isolation)** トグル。C/C2 両方に適用。heavy/light を切り替えて背景時の重さを比較可能。
+
+**3) 非 held HUD の掃除手段（`KRECyanideHideStaleSpringBoardHUDWindows` / `KRECyanideMinimalSpringBoardHUDCleanup`）**
+
+- 新規 HUD 窓に `tag = 0x4b525748 ("KRWH")` と `accessibilityIdentifier`（`KRWTestAHUD` / `KRWWebViewHUD`）を設定（`KRECyanideMarkSpringBoardHUDWindow`、main thread）。
+- sweep 実装: SpringBoard `UIApplication.windows`（最大 64）を列挙し、`tag` 一致または `accessibilityIdentifier` が `KRW` で始まる窓だけを対象に `setHidden:YES`。さらに `subviews` を最大 32 個列挙して `setHidden:YES`（WKWebView の描画を止める）。参照カウント不明のため **release は一切しない**。ログは `[hosted] sweep(<reason>): HID stale HUD window=0x… tag_match=… identifier=… hide_ok=… hidden_subviews=… (no release)` / `scanned=… hidden_stale_hud_windows=…`。
+- sweep は Test A / Test C / Test C2 の開始時（新規 HUD 作成前）に自動実行するので、前回の C2 HUD が残っていても次の session で隠せる。さらに専用 **Cleanup Old HUD Windows (one Duo session; hides KRW-tagged SpringBoard HUDs + subviews; immediate stop)** ボタン（step `SpringBoardHUDCleanup`、結果 `sb_hud_cleanup_hidden`、hold なし・即 stop）を追加。UI の `stop`/`cleanup` で非 KRW 窓・システム窓は触らない。
+- 旧ビルド（4393d0c 以前）で作られたタグなし HUD は sweep 対象外 → respring/reboot で消える。C2 の 300 秒 auto-clear でも視覚的には消える（WebView process 自体は残るが hidden/透明で負荷は低下する想定）。
+- Stop / Cleanup Exploit は session が active な場合のみ HostedWindowStopSession を呼ぶため、C2 停止後の Stop では SpringBoard の HUD を隠さない（意図通り）。C2 後に HUD を消すには Cleanup Old HUD Windows / respring / reboot / auto-clear。
+
+**4) held session の背景比較用ログ（Swift `logHeldHeartbeatIfNeeded`）**
+
+- `hostedSessionHeld` が true の間、既存 0.6 秒 timer から約 2 秒ごとに `[hosted] held heartbeat #N app_state=… bg_time_remaining=… audio_playing=… session_held=1 (Test A/C held live pump 25 ms; compare with Test C2 no-hold) window=…` を fsync ログ。Test A held / Test C held の背景時の app 生存・audio 状態・heartbeat 間隔を、C2 no-hold と比較できる。Test A 窓にも tag/identifier を付与した。
+
+**5) UI / ドキュメント**
+
+- README に「Device test (owner) — Test C2 no-hold + heavy/light HTML + HUD cleanup + held heartbeat」節を追加、REPORT §22 追加。UI は intro/Stop 注記/Test 説明の lineLimit を詰めてボタン追加分の高さを確保。`_tools/gen_xcodeproj.py` 変更なし（既存ファイルのみ）。
+
+### 23.3 実機確認手順（切り分け）
+
+1. **C2 heavy（no hold）**: 新規起動 → Run Exploit → READY → Light OFF → **Test C2 (no hold)**。HUD（`KRW WEBVIEW #N` + canvas）が表示され、Duo session が即停止（ログ `session_held=0 stop_ok=1 used_up=1`）した後も Home/他アプリ上で更新され続けるか確認。背景放置・アプリ切替・ロック/解除で、HUD だけか端末全体か、重さを確認。300 秒の auto-clear カウントダウンも確認。終了後 Stop / Cleanup Exploit（krw_deinit）→ 必要なら Cleanup Old HUD Windows 用にアプリ再起動。
+2. **C2 light（no hold）**: 新規起動 → Run Exploit → READY → Light ON → **Test C2 (no hold)**。`KRW LIGHT #N`（1 秒更新）で heavy との背景負荷・端末の重さを比較。heavy だけ重ければ WebContent canvas/RAF が原因、light も重ければ WebView/背景そのもの。
+3. **C held（heavy / light）**: 新規起動 → Run Exploit → READY → 各モードで **Test C (held)**。`[hosted] held heartbeat` の間隔/状態と体感を比較。Stop / Cleanup で window/webview release されることを確認。
+4. **Test A held**: 新規起動 → Run Exploit → READY → **Test A**。緑フルスクリーン窓 + `held heartbeat` ログで背景時の重さを C held / C2 no-hold と比較。Stop / Cleanup で hide/release。
+5. **Cleanup Old HUD Windows**: C2 の後、アプリを再起動 → Run Exploit → READY → **Cleanup Old HUD Windows**（1 session）。`[hosted] sweep(cleanup-op): HID stale HUD window=…` と `hidden_stale_hud_windows=…` を確認。残っていた C2 HUD が消えるか確認。C2 の auto-clear や respring でも消えることも確認。
+6. ログ（`[apiscan]` / `Test C begin` を含む全体）と、上記の体感（端末全体か HUD だけか、heavy/light、held/no-hold、Test A）を共有。
+
+### 23.4 結果の読み方
+
+- **C2 no-hold で HUD が更新され続ける**: WebView/WebContent は Duo session から独立して動作する。session なしで軽ければ held pump/session が背景フリーズの主因。C2 heavy でも重ければ canvas/RAF（WebContent）が主因 → light 化 / `visibilitychange` で RAF 停止 / 更新間隔延長 / 最終的にネイティブ HUD へ。
+- **C2 で HUD が止まる/消える**: Duo 停止直後で WebContent プロセス起動・load が完了していない可能性（`loadHTMLString:` が非同期）。改善案: 次段で「一定時間 session を保持して load 完了を待つ」/ 起動後 stop、または `loadHTMLString` 後に即 stop せず短時間だけ hold するモードを追加。ログの `testC step5` / `C2 end` と HUD 表示を共有。
+- **C held は重いが C2 は軽い**: held live pump（25ms slice + app keepalive）が背景で悪化。Test A held も同様なら pump 側の最適化（pump 間隔を背景で延ばす、held をやめて WebView 独立動作にする等）へ。
+- **Cleanup Old HUD Windows が 0 件**: 旧ビルドの HUD（タグなし）は対象外。respring/reboot が必要。新ビルドの C/C2 は tag/identifier が付くので次回から選択可能。
+
+### 23.5 未検証項目・次段
+
+- C2 の実機挙動（Duo session 停止後も SpringBoard 内 WKWebView が描画/JS 更新を継続するか、背景で WebContent がサスペンドされないか、auto-clear が動作するか）。C2 を複数回実行した際の HUD 積み重なり（sweep で前回 HUD を隠す想定だが実機未検証）。Cleanup Old HUD Windows の効果（subview hide で WebView 描画/負荷が止まるか）。
+- 背景フリーズの真因（held pump / canvas RAF / WebView + 背景 / WebContent throttling 等）と、heavy vs light / held vs no-hold / Test A の比較結果。
+- ログ: 02:05 tail では `[apiscan]` / Test C begin が見えていないため、次回は `Documents/krw-engine.log` 全文（少なくとも Test A/C begin と `[apiscan] === SpringBoard hosting API scan begin/end` を含む範囲）を共有してもらう。
+- C2 後片付けの残課題: 現状の sweep は `setHidden:YES` のみで release しない（安全側）。本格フォールバックでは、将来のアプリ側ローカル HTTP サーバからの `fetch`/`sync XHR` ポーリングで HUD を遠隔 hide/更新できるようにする、あるいは SpringBoard 内 WKWebView に JS ブリッジを設ける方式を検討。session stop 後の WebView release を安全に行う参照カウント設計も次段。
+
+### 23.6 追加対応: 透明・タッチ貫通 HUD、白/黒フラッシュ対策、HTML→アプリ ready/tick 通知 HTTP サーバ
+
+オーナー追加報告（同一 4393d0c ビルド）:
+
+- **Test C の描画が不安定**: 正常に出るときもあれば真っ白/真っ黒のときもある。
+- **Test C が不透明**: 暗い全画面背景で裏のアプリが見えず、操作（タッチ）が通っているか分からない。
+- 仮説: held Duo session/live pump が SpringBoard のメインスレッドを拘束して WKWebView のレンダリング/WebContent 接続を不安定にしている（C2 で検証）。根本的に不安定なら SpringBoard 側はネイティブ UIView/UILabel（overlay-poc v11 実績）HUD/アイコン、H5GG HTML メニューは自アプリ側 WebView という折衷案へ。
+
+**実装（cfd0579 以降の追加コミット）**
+
+1. **透明・タッチ貫通 HUD（C / C2 共通）**
+   - 親 window: `backgroundColor=clearColor`（`0 0 0 0`）、`opaque=NO`、root `layer.opaque=NO` + `layer.backgroundColor=clearColor.CGColor`、`KRECyanideRemoteClickThrough`（`setUserInteractionEnabled:NO` + `_setWindowIgnoresHitTest:` 等 + `AXUIPassiveWindow` の `_ignoresHitTest`）。ログ `[hosted] testC window transparent: backgroundColor=clear opaque=NO layer=0x… layer_clear=1 click-through set (AXUIPassiveWindow _ignoresHitTest)`。
+   - WKWebView: `setOpaque:NO`、`setBackgroundColor:clearColor`、`setUserInteractionEnabled:NO`、`layer.opaque=NO` + `layer.backgroundColor=clearColor.CGColor`。
+   - scrollView: `setOpaque:NO`、`setBackgroundColor:clearColor`、`setUserInteractionEnabled:NO`、`setBounces:NO`、`setScrollEnabled:NO`、`layer.opaque=NO` + `layer.backgroundColor=clearColor.CGColor`。
+   - HTML/CSS: `html,body{margin:0;padding:0;width:100vw;height:100vh;background:transparent !important;...}`。全画面ベタ塗りを廃止し、**小さな半透明の HUD ボックス**（`rgba(4,16,12,.55)` + 緑ボーダー、幅 ~205px、左上 (16,110)）だけを描画。heavy は加えて **透明背景 canvas に小さな緑リング**（`clearRect`、ストロークのみ、右上付近を左右に揺れる）、light は canvas なしの 1 秒カウンタのみ。ラベルは `KRW HUD #N`（heavy） / `KRW LIGHT #N`（light）。下のアプリがそのまま見え、タッチは window のヒットテスト無視 + WebView/scrollView の `userInteractionEnabled=NO` で下へ通る想定。
+   - step5 ログに `webview_opaque`, `scroll_opaque`, `webview_uie`, `win_ignores`, `transparent_pass_through=1`, `base_url`, `http_port` を追加。detail にも `transparent_pass_through=1 http_port=…`。
+   - 白/黒フラッシュ対策: 全ネイティブ層を transparent に統一し、HTML も透明ベースにしたことで、初回描画前の不透明サーフェス/全画面背景による白・黒フラッシュを抑える。held pump 仮説は C2 で検証。C2 後片付け sweep は従来通り `setHidden:YES` + subviews hidden。
+
+2. **HTML → アプリの ready/tick/hide 通知 HTTP サーバ（`app/krw_hud_http_server.{h,m}` 新規、pbxproj 追加）**
+   - アプリ起動時に `KREHUDHTTPServerStart()`（Swift init）で **127.0.0.1:18765..18784** の最初の空きポートに loopback HTTP サーバを起動（`[hudhttp] listening 127.0.0.1:18765 (loopback HUD ready/tick beacons)`）。GET を 1 接続ずつ処理し 200 OK を返すだけの軽量実装。`NSAppTransportSecurity/NSAllowsArbitraryLoads` は既存 info.plist で許可済み。
+   - エンドポイント:
+     - `/ready?t=…&light=<0|1>&auto=<sec>` → `[hudhttp] READY #1 method=GET route=/ready query=… (WebContent JS executed and reached app loopback server)`
+     - `/tick?t=…&n=<N>&up=<sec>` → `[hudhttp] TICK #N … (WebContent JS still running)`（HTML から 5 秒間隔）
+     - `/hide?t=…&n=<N>` → `[hudhttp] HIDE #1 … (HTML auto-clear fired; body transparent)`（auto-clear 時）
+     - その他は `REQUEST`。
+   - HTML は `BASE='http://127.0.0.1:<port>/'` を持ち、`new Image().src=BASE+'ready?...'` のビーコンで通知（CORS/レスポンス不要）。`loadHTMLString:baseURL:` の baseURL も `http://127.0.0.1:<port>/` に設定（同一オリジン）。heavy は RAF ループ内で 5 秒ごとに tick、light は 1 秒 interval 内で 5 秒ごとに tick、auto-clear の `hide()` で `/hide` を送る。
+   - Swift `hudHTTPStatus`（0.6 s timer で更新）+ UI に `HUD HTTP (loopback): port=… ready=… ticks=… hides=… last_tick=…` を表示。C/C2 実行時は **アプリの silent audio keep-alive を自動開始**（Duo session とは無関係）して、背景でもアプリの HTTP サーバとログが生きるようにした。C2 は Duo session/pump を即停止したまま、audio keep-alive + HTTP サーバのみで ready/tick を観測できる。アプリが suspend された場合は HTTP ログは止まるが HUD 自体は SpringBoard/WebContent で動き続ける想定。
+   - 目的: 「WebContent が動いているのに画面が白/黒」なのか「WebContent 自体が動いていない/止まった」のかをログで切り分ける。白/黒時も READY/TICK が来ていればレンダリング/サーフェス合成側、来なければ WebContent 読み込み/プロセス側の問題。
+
+3. **折衷案への準備（次段）**: SpringBoard 側ネイティブ UIView/UILabel HUD（透明・パススルー、v11 実績）＋アプリ側 WebView で H5GG HTML メニュー、という構成の土台。C2 透明・タッチ貫通の実機結果を見て、WKWebView-in-SpringBoard が不安定ならネイティブ HUD へ切替える。
+
+**確認手順（更新）**
+
+1. 新ビルドをインストール → 起動時に `[hudhttp] listening 127.0.0.1:…` を確認。
+2. **C2 heavy**（Light OFF → Test C2 no hold）: 背景が透けて裏のアプリが見えるか、HUD は小さな半透明箱 + 細い緑リングだけか、裏のアプリのスクロール/ボタンが HUD 越しに操作できるか（タッチ貫通）を確認。ログで `[hudhttp] READY` → `TICK` が来るか、Duo 停止後も `TICK` が続くか、白/黒フラッシュが減ったかを確認。auto-clear で HUD が消えて `[hudhttp] HIDE` が出るか確認。
+3. **C2 light**（Light ON → Test C2）: 同様に透明/タッチ貫通、`[hudhttp] READY light=1` → `TICK`、背景の重さを heavy と比較。
+4. **C held**（heavy/light）: 透明/タッチ貫通、`[hudhttp] READY/TICK`、`held heartbeat` ログ、背景の重さを C2 と比較。白/黒の有無も比較。
+5. **Test A** / **Cleanup Old HUD Windows** は §22.3 と同じ。
+6. ログ全文（`[apiscan]`、`[hudhttp]`、`Test C2 begin/end`、`held heartbeat` を含む）と体感（透明か、タッチが通るか、白/黒の頻度、背景の重さ）を共有。
+
+**未検証（追加分）**
+
+- WKWebView の透明化が iOS 27 SpringBoard 内で期待通り効くか（`opaque=NO`/clear/root layer clear で白・黒フラッシュが消えるか、下のアプリが透けるか）。WKWebView が独自に不透明サーフェスを持つ場合の追加対策（`WKWebViewConfiguration` の描画設定、`drawsBackground` 等）は実機結果次第。
+- タッチ貫通: `AXUIPassiveWindow._ignoresHitTest=YES` + `webView.userInteractionEnabled=NO` で下のアプリ操作が通るか（実機確認）。
+- Loopback HTTP ビーコンが SpringBoard 内 WKWebView（`loadHTMLString:baseURL:http://127.0.0.1:port/`）から届くか（ATS/ローカルネットワーク制限、WebContent のネットワーク権限、`new Image()` ビーコンの可否）。届かない場合は `NSAllowsLocalNetworking` や `loadRequest:` でサーバ配信 HTML を読み込む方式を検討。C2 でアプリが背景 suspend された場合 `TICK` が止まる（HUD 自体の描画継続とは別）。
+- 白/黒不安定の原因が held pump か WebContent か opaque 層かの確定（C2/light/heavy/HTTP ログで切り分け）。
+- ネイティブ UIView/UILabel HUD（透明・パススルー）の折衷案実装と、アプリ側 WebView メニューの再構築は次段。
