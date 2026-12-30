@@ -471,17 +471,18 @@ NSString *KREH5GGUIHUDHTML(BOOL light, double autoHideSeconds,
     return [config stringByAppendingString:html];
 }
 
-static NSString *KREH5GGUIIconHTML(unsigned short port) {
+static NSString *KREH5GGUIIconHTML(unsigned short port, int autoHideSeconds) {
     return [NSString stringWithFormat:
         @"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        @"<style>html,body{margin:0;width:100%%;height:100%%;background:transparent !important;overflow:hidden}"
+        @"<style>html,body{margin:0;position:fixed;left:0;top:0;width:100%%;height:100%%;background:transparent !important;overflow:hidden}"
         @"#icon{position:absolute;right:18px;top:120px;width:56px;height:56px;border-radius:28px;"
         @"background:rgba(24,28,34,.82);border:2px solid rgba(46,224,138,.9);color:#eafff2;"
         @"font:bold 12px -apple-system,Menlo,monospace;display:flex;align-items:center;justify-content:center;"
         @"box-shadow:0 4px 14px rgba(0,0,0,.35)}</style></head><body><div id=\"icon\">H5GG</div>"
-        @"<script>(function(){var n=0,B=\"http://127.0.0.1:%u/\";function ping(p,q){try{var i=new Image();i.src=B+p+(q?\"?\"+q:\"\");}catch(e){}}"
-        @"ping(\"ready\",\"page=icon&shim=1\");setInterval(function(){n++;if(n%%5===0)ping(\"tick\",\"page=icon&n=\"+n);},1000);})();</script>"
-        @"</body></html>", (unsigned)port];
+        @"<script>(function(){var n=0,A=%d,B=\"http://127.0.0.1:%u/\";function ping(p,q){try{var i=new Image();i.src=B+p+(q?\"?\"+q:\"\");}catch(e){}}"
+        @"ping(\"ready\",\"page=icon&shim=1\");setInterval(function(){n++;if(n%%5===0)ping(\"tick\",\"page=icon&n=\"+n);},1000);"
+        @"if(A>0)setTimeout(function(){try{document.body.innerHTML='';document.documentElement.style.background='transparent';}catch(e){}ping(\"hide\",\"page=icon&reason=auto_hide&auto=\"+A);},A*1000);})();</script>"
+        @"</body></html>", autoHideSeconds, (unsigned)port];
 }
 
 static NSDictionary<NSString *, id> *KREH5GGUIFailResponse(
@@ -715,7 +716,8 @@ NSData *KREH5GGUIHandleGET(NSString *path, NSString *query, unsigned short port,
     }
 
     if ([path isEqualToString:@"/ui/icon.html"]) {
-        NSString *html = KREH5GGUIIconHTML(port);
+        int autoHide = KREH5GGUIAutoHideValue(query);
+        NSString *html = KREH5GGUIIconHTML(port, autoHide);
         if (contentTypeOut) *contentTypeOut = @"text/html; charset=utf-8";
         return [html dataUsingEncoding:NSUTF8StringEncoding];
     }
@@ -801,6 +803,7 @@ NSString *KREH5GGUIOverlayPath(NSString *page, NSString *name, BOOL light,
         [parts addObject:[NSString stringWithFormat:@"auto=%d", autoInt]];
     } else if ([normalized isEqualToString:@"icon"]) {
         path = @"/ui/icon.html";
+        [parts addObject:[NSString stringWithFormat:@"auto=%d", autoInt]];
     } else {
         if (error) *error = [NSString stringWithFormat:
             @"unknown page '%@' (use index, hud, menu, script, selftest or icon)",
