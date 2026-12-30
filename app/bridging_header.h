@@ -13,3 +13,4 @@
 #import "krw_sandbox.h"
 #import "krw_runtime_diag.h"
 #import "hosted_overlay.h"
+#import "cyanide_bridge.h"

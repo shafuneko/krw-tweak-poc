@@ -203,6 +203,8 @@ struct ContentView: View {
             Divider().padding(.vertical, 4)
             injectSection
             Divider().padding(.vertical, 4)
+            cyanideSection
+            Divider().padding(.vertical, 4)
             hostedSection
             Text("ホームに戻ると画面上にアイコンが出ます。タップで H5GG メニューを開閉、長押し（0.8秒）で Respring / オーバーレイ終了 / キャンセル。ゲームを前面にする場合は Settings → Background keep-alive を ON のままにしてください。")
                 .font(.caption2)
@@ -272,6 +274,80 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 210)
+                .padding(8)
+                .background(Color.black.opacity(0.35))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private var cyanideSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "bolt.horizontal.circle.fill")
+                    .foregroundColor(.yellow)
+                Text("Cyanide beta-7 TaskRop RemoteCall (QuickLoader v11 path)")
+                    .font(.subheadline.bold())
+            }
+            Text("Cyanide beta-7 で実機動作した TaskRop RemoteCall + remote_objc を vendor 取り込み。Inject Tweak もこの経路を使用します。下の Overlay Test は QuickLoader の overlay-poc.js v11 相当（AXUIPassiveWindow 全画面タッチ貫通 + 左上 EXIT ボタン → respring）をネイティブ再現します。")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            HStack(spacing: 8) {
+                Button {
+                    model.cyanideConnect()
+                } label: {
+                    Label("Connect", systemImage: "link")
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy || !model.ready)
+                Button {
+                    model.cyanideBridgeSelfTest()
+                } label: {
+                    Label("Bridge Test", systemImage: "checkmark.seal")
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy || !model.ready)
+                Button(role: .destructive) {
+                    model.cyanideDisconnect()
+                } label: {
+                    Label("Disconnect", systemImage: "xmark.circle")
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy || !model.ready)
+            }
+            .font(.caption)
+            HStack(spacing: 8) {
+                Button {
+                    model.cyanideOverlayTest()
+                } label: {
+                    Label("Test v11 Overlay", systemImage: "rectangle.on.rectangle")
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .disabled(model.busy || !model.ready)
+                Button(role: .destructive) {
+                    model.cyanideOverlayStop()
+                } label: {
+                    Label("Stop Overlay", systemImage: "stop.circle")
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy)
+            }
+            .font(.caption)
+            statusRow("Cyanide", model.cyanideStatus)
+            if !model.cyanideSummary.isEmpty {
+                ScrollView {
+                    Text(model.cyanideSummary)
+                        .font(.system(size: 9, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
                 .padding(8)
                 .background(Color.black.opacity(0.35))
                 .clipShape(RoundedRectangle(cornerRadius: 8))

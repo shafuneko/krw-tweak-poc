@@ -85,6 +85,10 @@ final class EngineModel: ObservableObject {
     @Published var hostedStatus = "Not run"
     @Published var hostedSummary = ""
 
+    // Cyanide beta-7 TaskRop RemoteCall + QuickLoader v11 overlay path
+    @Published var cyanideStatus = "Not connected"
+    @Published var cyanideSummary = ""
+
     // Scripts (Documents/scripts, served to the overlay WebView over HTTP)
     @Published var scripts: [KRWScriptRow] = []
     @Published var scriptError = ""
@@ -881,6 +885,185 @@ final class EngineModel: ObservableObject {
         refreshLogs()
     }
 
+    private static func cyanideSummaryText(_ status: Any,
+                                           overlay: Any) -> String {
+        return prettyJSON(["status": status, "overlay": overlay])
+    }
+
+    private func refreshCyanideStatusText(_ statusText: String) {
+        cyanideStatus = statusText
+        cyanideSummary = EngineModel.cyanideSummaryText(
+            KRECyanideStatus(), overlay: KRECyanideOverlayStatus())
+    }
+
+    func cyanideConnect() {
+        guard ready, !busy else { return }
+        busy = true
+        busyLabel = "cyanide connect"
+        cyanideStatus = "Connecting Cyanide TaskRop RemoteCall to SpringBoard…"
+        workQueue.async { [weak self] in
+            var err: NSString? = nil
+            let ok = KRECyanideEnsureRemoteCall(
+                { line in KRELogWrite(line) }, &err)
+            let statusText: String
+            if ok {
+                statusText = "CONNECTED: Cyanide beta-7 TaskRop session ready"
+            } else {
+                let message = err.map { $0 as String } ?? "unknown error"
+                statusText = "FAILED: \(message)"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.busyLabel = ""
+                self.refreshCyanideStatusText(statusText)
+                self.refreshLogs()
+            }
+        }
+    }
+
+    func cyanideDisconnect() {
+        guard !busy else { return }
+        busy = true
+        busyLabel = "cyanide disconnect"
+        workQueue.async { [weak self] in
+            KRECyanideDisconnect({ line in KRELogWrite(line) })
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.busyLabel = ""
+                self.refreshCyanideStatusText("Disconnected (destroy_remote_call done)")
+                self.refreshLogs()
+            }
+        }
+    }
+
+    func cyanideBridgeSelfTest() {
+        guard ready, !busy else { return }
+        busy = true
+        busyLabel = "cyanide bridge test"
+        cyanideStatus = "Testing function calls / memory / ObjC bridge…"
+        cyanideSummary = ""
+        workQueue.async { [weak self] in
+            var lines: [String] = []
+            var err: NSString? = nil
+            var ok = KRECyanideEnsureRemoteCall(
+                { line in KRELogWrite(line) }, &err)
+            var status = ""
+            if !ok {
+                status = "FAILED: RemoteCall init: \(err.map { $0 as String } ?? "unknown")"
+            } else {
+                var callOK = false
+                var callErr: NSString? = nil
+                let pid = KRECyanideCallNameTimeout(
+                    "getpid", args: [], timeout: 5, &callOK, &callErr)
+                lines.append("getpid() -> \(pid) callOK=\(callOK) err=\(callErr.map { $0 as String } ?? "none")")
+                ok = ok && callOK && pid > 1
+
+                let payload = "KRW-TWEAK CYANIDE BRIDGE OK".data(using: .utf8)!
+                callOK = false
+                let buffer = KRECyanideCallNameTimeout(
+                    "malloc", args: [NSNumber(value: payload.count)],
+                    timeout: 5, &callOK, &callErr)
+                lines.append("malloc(\(payload.count)) -> 0x\(String(buffer, radix: 16)) callOK=\(callOK)")
+                if buffer != 0 {
+                    let wrote = KRECyanideWriteMemory(
+                        buffer, payload, &callErr)
+                    let readBack = KRECyanideReadMemory(
+                        buffer, payload.count, &callErr)
+                    let matches = readBack == payload
+                    lines.append("remote_write=\(wrote) remote_read_match=\(matches)")
+                    let freeOK = KRECyanideCallNameTimeout(
+                        "free", args: [NSNumber(value: buffer)],
+                        timeout: 5, &callOK, &callErr)
+                    lines.append("free() -> 0x\(String(freeOK, radix: 16)) callOK=\(callOK)")
+                    ok = ok && wrote && matches
+                } else {
+                    ok = false
+                }
+
+                let appClass = KRECyanideClass("UIApplication")
+                let app = KRECyanideMsgSend(
+                    appClass, "sharedApplication", 0, 0, 0, 0)
+                let responds = KRECyanideResponds(app, "windows")
+                let windows = KRECyanideMsgSendMain(
+                    app, "windows", 0, 0, 0, 0)
+                let isApp = KRECyanideMsgSend(
+                    app, "isKindOfClass:", appClass, 0, 0, 0)
+                lines.append("r_class(UIApplication)=0x\(String(appClass, radix: 16))")
+                lines.append("sharedApplication=0x\(String(app, radix: 16))")
+                lines.append("r_responds(windows)=\(responds)")
+                lines.append("r_msg2_main(windows)=0x\(String(windows, radix: 16))")
+                lines.append("r_msg2(isKindOfClass:)=0x\(String(isApp, radix: 16))")
+                let sel = KRECyanideSelector("windows")
+                let str = KRECyanideNSString("KERNEL R/W OK", retained: true)
+                lines.append("r_sel(windows)=0x\(String(sel, radix: 16)) r_nsstr=0x\(String(str, radix: 16))")
+                if str != 0 {
+                    _ = KRECyanideMsgSend(str, "release", 0, 0, 0, 0)
+                }
+                ok = ok && appClass != 0 && app != 0 && responds
+                status = ok
+                    ? "PASS: Cyanide TaskRop function/memory/ObjC bridge works"
+                    : "FAILED: one or more bridge checks failed"
+            }
+            let summary = lines.joined(separator: "\n")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.busyLabel = ""
+                self.refreshCyanideStatusText(status)
+                if !summary.isEmpty { self.cyanideSummary = summary }
+                self.refreshLogs()
+            }
+        }
+    }
+
+    func cyanideOverlayTest() {
+        guard ready, !busy else { return }
+        busy = true
+        busyLabel = "cyanide overlay v11"
+        cyanideStatus = "Creating AXUIPassiveWindow overlay via Cyanide TaskRop…"
+        cyanideSummary = ""
+        workQueue.async { [weak self] in
+            var err: NSString? = nil
+            let result = KRECyanideOverlayTest(
+                { line in KRELogWrite(line) }, &err)
+            var status = ""
+            var summary = ""
+            if let result {
+                let cls = result["overlay_class"] as? String ?? "?"
+                let win = result["window"] as? String ?? "?"
+                let exitWin = result["exit_window"] as? String ?? "?"
+                status = "SUCCESS: v11 overlay shown class=\(cls) win=\(win) (Home に戻って確認)"
+                summary = "class=\(cls)\nwindow=\(win)\nexitWindow=\(exitWin)\n"
+                summary += EngineModel.prettyJSON(result)
+            } else {
+                let message = err.map { $0 as String } ?? "unknown error"
+                status = "FAILED: \(message)"
+                summary = "error: \(message)"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.busyLabel = ""
+                self.refreshCyanideStatusText(status)
+                if !summary.isEmpty { self.cyanideSummary = summary }
+                self.refreshLogs()
+            }
+        }
+    }
+
+    func cyanideOverlayStop() {
+        workQueue.async { [weak self] in
+            KRECyanideOverlayStop({ line in KRELogWrite(line) })
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshCyanideStatusText("Overlay stopped")
+                self.refreshLogs()
+            }
+        }
+    }
+
     func injectTweak() {
         guard ready, !busy else { return }
         busy = true
@@ -923,6 +1106,9 @@ final class EngineModel: ObservableObject {
                     lines.append("")
                 }
                 lines.append("variant: \(variant)")
+                if let backend = result["backend"] as? String {
+                    lines.append("backend: \(backend)")
+                }
                 if let pid = result["springboard_pid"] as? NSNumber {
                     lines.append("SpringBoard pid: \(pid.int32Value)")
                 }

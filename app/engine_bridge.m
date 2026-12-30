@@ -6,6 +6,7 @@
 #import "engine_process.h"
 #import "hud_engine.h"
 #import "hosted_overlay.h"
+#import "cyanide_bridge.h"
 #import "krw.h"
 #import "krw_private.h"
 #import "krw_runtime_diag.h"
@@ -196,6 +197,10 @@ BOOL KRERunExploit(KRELogBlock log) {
 
 BOOL KREStopExploit(KRELogBlock log) {
     if (!log) log = ^(NSString *line) {};
+    // Tear down the Cyanide TaskRop session (destroy_remote_call) while KRW
+    // is still alive, then restore any borrowed OSEntitlements pointer and
+    // hide the hosted overlay.
+    KRECyanideShutdown();
     // Restore any borrowed OSEntitlements pointer while KRW is still alive,
     // and hide/stop the hosted overlay window.
     KREHostedOverlayShutdown();

@@ -31,6 +31,7 @@ final class KRWEngineAppDelegate: NSObject, UIApplicationDelegate {
     func applicationWillTerminate(_ application: UIApplication) {
         // Best-effort synchronous cleanup. The normal path restores kernel
         // state when the scene moves to the background.
+        KRECyanideShutdown()
         KREHostedOverlayShutdown()
         if KREExploitReady() {
             _ = KREStopExploit { line in

@@ -53,6 +53,8 @@ app_files = [
     ("krw_runtime_diag.m", "krw_runtime_diag.m", "sourcecode.c.objc"),
     ("hosted_overlay.h", "hosted_overlay.h", "sourcecode.c.h"),
     ("hosted_overlay.m", "hosted_overlay.m", "sourcecode.c.objc"),
+    ("cyanide_bridge.h", "cyanide_bridge.h", "sourcecode.c.h"),
+    ("cyanide_bridge.m", "cyanide_bridge.m", "sourcecode.c.objc"),
     ("h5gg_engine.h", "h5gg_engine.h", "sourcecode.c.h"),
     ("h5gg_engine.m", "h5gg_engine.m", "sourcecode.c.objc"),
     ("web_shell.h", "web_shell.h", "sourcecode.c.h"),
@@ -76,6 +78,7 @@ app_source_keys = [
     "engine_script.m", "pm_walk.c", "hud_stage.c", "hud_engine.m",
     "inject_engine.m", "krw_sandbox.m", "krw_runtime_diag.m",
     "hosted_overlay.m",
+    "cyanide_bridge.m",
     "h5gg_engine.m", "web_shell.m", "mcp_server.m", "demo_target.m",
     "KRWEngineApp.swift", "EngineModel.swift", "ContentView.swift",
 ]
@@ -97,6 +100,21 @@ for key, path, ftype, builds in remotecall_files:
     if builds:
         add_build(("remotecall", key), ("remotecall", key), sources_phase,
                   f"{key} in Sources")
+
+# ---- vendor/cyanide (Cyanide beta-7 TaskRop + remote_objc + compat) ----
+vendor_children = []
+vendor_sources = [
+    "TaskRop/RemoteCall.m", "TaskRop/Exception.m", "TaskRop/PAC.m",
+    "TaskRop/Thread.m", "TaskRop/VM.m", "TaskRop/MigFilterBypassThread.m",
+    "tweaks/remote_objc.m", "cyanide_compat.m",
+]
+for path in vendor_sources:
+    key = path
+    add_file(("vendor", key), os.path.basename(path), path,
+             "sourcecode.c.objc")
+    vendor_children.append(("vendor", key))
+    add_build(("vendor", key), ("vendor", key), sources_phase,
+              f"{os.path.basename(path)} in Sources")
 
 # ---- sources/krw ----
 krw_dir = os.path.join(ROOT, "sources", "krw")
@@ -199,6 +217,8 @@ def add_group(name, path, children):
 
 g_remotecall = add_group("remotecall", "remotecall",
                          [("file", file_refs[("remotecall", k)][0]) for k, _, _, _ in remotecall_files])
+g_vendor = add_group("vendor-cyanide", "vendor/cyanide/Cyanide",
+                     [("file", file_refs[k][0]) for k in vendor_children])
 
 app_children = []
 for key, _, _ in app_files:
@@ -228,6 +248,7 @@ g_products = add_group("Products", None, [("file", product_id)])
 g_main = add_group(None, None,
                    [("group", g_app), ("group", g_krw), ("group", g_kaslr),
                     ("group", g_tp), ("group", g_res), ("group", g_h5gg),
+                    ("group", g_vendor),
                     ("group", g_frameworks), ("group", g_products)])
 
 # ---- phases / target / project ----

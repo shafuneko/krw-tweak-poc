@@ -7,6 +7,7 @@
 #import "hud_engine.h"
 #import "h5gg_engine.h"
 #import "hosted_overlay.h"
+#import "cyanide_bridge.h"
 #import "inject_engine.h"
 #import "krw.h"
 #import "krw_runtime_diag.h"
@@ -20,6 +21,7 @@
 #import <netdb.h>
 #import <pthread.h>
 #import <stdatomic.h>
+#import <stdlib.h>
 #import <string.h>
 #import <sys/socket.h>
 #import <sys/time.h>
@@ -820,6 +822,51 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
         KREMCPTool(@"hosted_overlay_status",
             @"Return entitlement patch and hosted overlay state (patched, donor, contextId, csops XML).",
             @{}, @[]),
+        KREMCPTool(@"cyanide_status",
+            @"Cyanide beta-7 TaskRop RemoteCall + QuickLoader v11 overlay status (connected, target pid, last call ok, overlay state).",
+            @{}, @[]),
+        KREMCPTool(@"cyanide_connect",
+            @"Initialize the vendored Cyanide beta-7 TaskRop RemoteCall session against SpringBoard (same path as Cyanide QuickLoader). Requires the exploit READY.",
+            @{}, @[]),
+        KREMCPTool(@"cyanide_disconnect",
+            @"Tear down the Cyanide TaskRop session (destroy_remote_call) and hide the overlay window.",
+            @{}, @[]),
+        KREMCPTool(@"cyanide_call",
+            @"Call a function in SpringBoard through Cyanide TaskRop RemoteCall (dlsym + up to 8 uint64 args). Examples: getpid, malloc, free, dlopen, dlerror, objc_msgSend.",
+            @{@"name": @{@"type": @"string", @"description": @"Function name"},
+              @"args": @{@"type": @"array", @"description": @"Up to 8 integer/hex-string arguments"},
+              @"timeout": @{@"type": @"integer", @"description": @"Timeout seconds (default 5)"}},
+            @[@"name"]),
+        KREMCPTool(@"cyanide_read",
+            @"Read remote memory from SpringBoard through the Cyanide TaskRop session (address + length, returns hex).",
+            @{@"address": @{@"type": @"string", @"description": @"Remote address (hex or decimal)"},
+              @"length": @{@"type": @"integer", @"description": @"Bytes to read (max 1MB)"}},
+            @[@"address", @"length"]),
+        KREMCPTool(@"cyanide_write",
+            @"Write remote memory in SpringBoard through the Cyanide TaskRop session (address + hex bytes).",
+            @{@"address": @{@"type": @"string", @"description": @"Remote address (hex or decimal)"},
+              @"hex": @{@"type": @"string", @"description": @"Hex bytes to write"}},
+            @[@"address", @"hex"]),
+        KREMCPTool(@"cyanide_objc",
+            @"Objective-C bridge over Cyanide TaskRop: op=class|sel|nsstr|responds|msg|msg_main. Args: class/selector/string/object/retained/a0..a3; returns pointer/boolean as hex.",
+            @{@"op": @{@"type": @"string", @"description": @"class|sel|nsstr|responds|msg|msg_main"},
+              @"class": @{@"type": @"string"},
+              @"selector": @{@"type": @"string"},
+              @"string": @{@"type": @"string"},
+              @"object": @{@"type": @"string"},
+              @"retained": @{@"type": @"boolean"},
+              @"a0": @{@"type": @"string"}, @"a1": @{@"type": @"string"},
+              @"a2": @{@"type": @"string"}, @"a3": @{@"type": @"string"}},
+            @[@"op"]),
+        KREMCPTool(@"cyanide_overlay_test",
+            @"Native equivalent of Cyanide QuickLoader overlay-poc.js v11: AXUIPassiveWindow full-screen pass-through tint + labels + corner EXIT button wired to UIApplication terminateWithSuccess, driven through TaskRop remote_objc.",
+            @{}, @[]),
+        KREMCPTool(@"cyanide_overlay_stop",
+            @"Hide the Cyanide TaskRop overlay (v11 window + corner EXIT window).",
+            @{}, @[]),
+        KREMCPTool(@"cyanide_overlay_status",
+            @"Return the Cyanide TaskRop overlay state (active, window pointers, ticks, summary).",
+            @{}, @[]),
     ];
 }
 
@@ -835,6 +882,61 @@ static NSDictionary *KREMCPText(NSString *text, BOOL isError) {
 static BOOL KREMCPHasArg(NSDictionary *arguments, NSString *key) {
     id value = arguments[key];
     return value != nil && ![value isKindOfClass:NSNull.class];
+}
+
+static uint64_t KREMCPAddressArg(NSDictionary *arguments, NSString *key,
+                                 BOOL *presentOut) {
+    id value = arguments[key];
+    if (presentOut) *presentOut = NO;
+    if (!value || [value isKindOfClass:NSNull.class]) return 0;
+    if ([value isKindOfClass:NSNumber.class]) {
+        if (presentOut) *presentOut = YES;
+        return [value unsignedLongLongValue];
+    }
+    if (![value isKindOfClass:NSString.class] || ![(NSString *)value length])
+        return 0;
+    const char *text = [(NSString *)value UTF8String];
+    if (!text) return 0;
+    char *end = NULL;
+    unsigned long long parsed = strtoull(text, &end, 0);
+    if (end == text || (end && *end != '\0')) {
+        parsed = strtoull(text, NULL, 16);
+    }
+    if (presentOut) *presentOut = YES;
+    return (uint64_t)parsed;
+}
+
+static NSString *KREMCPSHA256Hex(NSData *data) {
+    if (!data.length) return @"";
+    NSMutableString *hex = [NSMutableString stringWithCapacity:
+        data.length * 2];
+    const uint8_t *bytes = data.bytes;
+    for (NSUInteger i = 0; i < data.length; ++i) {
+        [hex appendFormat:@"%02x", bytes[i]];
+    }
+    return hex;
+}
+
+static NSData *KREMCPHexData(NSString *hex) {
+    if (![hex isKindOfClass:NSString.class]) return nil;
+    NSMutableString *clean = [hex mutableCopy];
+    [clean replaceOccurrencesOfString:@" " withString:@""
+                           options:0 range:NSMakeRange(0, clean.length)];
+    [clean replaceOccurrencesOfString:@"0x" withString:@""
+                           options:NSCaseInsensitiveSearch
+                             range:NSMakeRange(0, clean.length)];
+    if (clean.length == 0 || (clean.length % 2) != 0) return nil;
+    NSMutableData *data = [NSMutableData dataWithCapacity:clean.length / 2];
+    const char *bytes = clean.UTF8String;
+    for (NSUInteger i = 0; i < clean.length; i += 2) {
+        char pair[3] = {bytes[i], bytes[i + 1], 0};
+        char *end = NULL;
+        unsigned long value = strtoul(pair, &end, 16);
+        if (end == pair || *end != '\0') return nil;
+        uint8_t byte = (uint8_t)value;
+        [data appendBytes:&byte length:1];
+    }
+    return [data copy];
 }
 
 static double KREMCPDoubleArg(NSDictionary *arguments, NSString *key,
@@ -1465,6 +1567,169 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
     }
     if ([toolName isEqualToString:@"hosted_overlay_status"]) {
         return KREMCPText(KREMCPJSONStringPretty(KREHostedOverlayStatus())
+                              ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"cyanide_status"]) {
+        NSDictionary *reply = @{
+            @"status": KRECyanideStatus(),
+            @"overlay": KRECyanideOverlayStatus(),
+        };
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"cyanide_connect"]) {
+        NSString *error = nil;
+        BOOL ok = KRECyanideEnsureRemoteCall(nil, &error);
+        NSMutableDictionary *reply = [KRECyanideStatus() mutableCopy];
+        reply[@"ok"] = @(ok);
+        if (error) reply[@"error"] = error;
+        if (!ok) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !ok);
+    }
+    if ([toolName isEqualToString:@"cyanide_disconnect"]) {
+        KRECyanideDisconnect(nil);
+        return KREMCPText(KREMCPJSONStringPretty(KRECyanideStatus())
+                              ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"cyanide_call"]) {
+        NSString *name = KREMCPStringArg(arguments, @"name");
+        NSMutableArray<NSNumber *> *args = [NSMutableArray array];
+        id rawArgs = arguments[@"args"];
+        if ([rawArgs isKindOfClass:NSArray.class]) {
+            for (id item in (NSArray *)rawArgs) {
+                if ([item isKindOfClass:NSNumber.class]) {
+                    [args addObject:item];
+                } else if ([item isKindOfClass:NSString.class]) {
+                    [args addObject:@(KREMCPAddressArg(
+                        @{@"v": item}, @"v", NULL))];
+                }
+            }
+        }
+        int timeout = KREMCPHasArg(arguments, @"timeout") ?
+            (int)KREMCPDoubleArg(arguments, @"timeout", 5.0) : 5;
+        BOOL callOK = NO;
+        NSString *error = nil;
+        uint64_t result = KRECyanideCallNameTimeout(name, args, timeout,
+                                                    &callOK, &error);
+        NSMutableDictionary *reply = [@{
+            @"ok": @(callOK),
+            @"name": name ?: @"",
+            @"return": [NSString stringWithFormat:@"0x%016llx", result],
+        } mutableCopy];
+        if (error) reply[@"error"] = error;
+        if (!callOK) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !callOK);
+    }
+    if ([toolName isEqualToString:@"cyanide_read"]) {
+        BOOL haveAddress = NO;
+        uint64_t address = KREMCPAddressArg(arguments, @"address",
+                                            &haveAddress);
+        NSInteger length = (NSInteger)KREMCPDoubleArg(arguments, @"length", 0);
+        if (!haveAddress || length <= 0 || length > (1 << 20)) {
+            *isErrorOut = YES;
+            return KREMCPText(KREMCPJSONStringPretty(@{@"ok": @NO,
+                @"error": @"address and 1...1MB length are required"}), YES);
+        }
+        NSString *error = nil;
+        NSData *data = KRECyanideReadMemory(address, (size_t)length, &error);
+        if (!data) {
+            NSDictionary *reply = @{@"ok": @NO, @"error": error ?: @"read failed"};
+            *isErrorOut = YES;
+            return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", YES);
+        }
+        NSDictionary *reply = @{@"ok": @YES,
+            @"address": [NSString stringWithFormat:@"0x%016llx", address],
+            @"length": @(data.length), @"hex": KREMCPSHA256Hex(data)};
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"cyanide_write"]) {
+        BOOL haveAddress = NO;
+        uint64_t address = KREMCPAddressArg(arguments, @"address",
+                                            &haveAddress);
+        NSData *data = KREMCPHexData(KREMCPStringArg(arguments, @"hex"));
+        if (!haveAddress || !data.length) {
+            *isErrorOut = YES;
+            return KREMCPText(KREMCPJSONStringPretty(@{@"ok": @NO,
+                @"error": @"valid address and hex bytes are required"}), YES);
+        }
+        NSString *error = nil;
+        BOOL ok = KRECyanideWriteMemory(address, data, &error);
+        NSDictionary *reply = @{@"ok": @(ok),
+            @"address": [NSString stringWithFormat:@"0x%016llx", address],
+            @"length": @(data.length),
+            @"error": error ?: @""};
+        if (!ok) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !ok);
+    }
+    if ([toolName isEqualToString:@"cyanide_objc"]) {
+        NSString *op = KREMCPStringArg(arguments, @"op");
+        id reply = nil;
+        BOOL failed = NO;
+        if ([op isEqualToString:@"class"]) {
+            uint64_t value = KRECyanideClass(KREMCPStringArg(arguments, @"class"));
+            reply = @{@"value": [NSString stringWithFormat:@"0x%016llx", value]};
+        } else if ([op isEqualToString:@"sel"]) {
+            uint64_t value = KRECyanideSelector(KREMCPStringArg(arguments, @"selector"));
+            reply = @{@"value": [NSString stringWithFormat:@"0x%016llx", value]};
+        } else if ([op isEqualToString:@"nsstr"]) {
+            BOOL retained = KREMCPHasArg(arguments, @"retained") ?
+                [arguments[@"retained"] boolValue] : YES;
+            uint64_t value = KRECyanideNSString(
+                KREMCPStringArg(arguments, @"string"), retained);
+            reply = @{@"value": [NSString stringWithFormat:@"0x%016llx", value]};
+        } else if ([op isEqualToString:@"responds"]) {
+            BOOL haveObject = NO;
+            uint64_t object = KREMCPAddressArg(arguments, @"object",
+                                               &haveObject);
+            BOOL responds = KRECyanideResponds(object,
+                KREMCPStringArg(arguments, @"selector"));
+            reply = @{@"value": @(responds), @"responds": @(responds)};
+            failed = !haveObject;
+        } else if ([op isEqualToString:@"msg"] || [op isEqualToString:@"msg_main"]) {
+            BOOL haveObject = NO;
+            uint64_t object = KREMCPAddressArg(arguments, @"object",
+                                               &haveObject);
+            NSString *selector = KREMCPStringArg(arguments, @"selector");
+            BOOL a0p = NO, a1p = NO, a2p = NO, a3p = NO;
+            uint64_t a0 = KREMCPAddressArg(arguments, @"a0", &a0p);
+            uint64_t a1 = KREMCPAddressArg(arguments, @"a1", &a1p);
+            uint64_t a2 = KREMCPAddressArg(arguments, @"a2", &a2p);
+            uint64_t a3 = KREMCPAddressArg(arguments, @"a3", &a3p);
+            (void)a1p; (void)a2p; (void)a3p;
+            uint64_t value = [op isEqualToString:@"msg_main"] ?
+                KRECyanideMsgSendMain(object, selector, a0, a1, a2, a3) :
+                KRECyanideMsgSend(object, selector, a0, a1, a2, a3);
+            reply = @{@"value": [NSString stringWithFormat:@"0x%016llx", value]};
+            failed = !haveObject || !selector.length;
+        } else {
+            reply = @{@"error": @"unknown op (use class|sel|nsstr|responds|msg|msg_main)"};
+            failed = YES;
+        }
+        NSMutableDictionary *dict = [reply isKindOfClass:NSDictionary.class] ?
+            [reply mutableCopy] : [NSMutableDictionary dictionary];
+        dict[@"ok"] = @(!failed);
+        if (failed) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(dict) ?: @"{}", failed);
+    }
+    if ([toolName isEqualToString:@"cyanide_overlay_test"]) {
+        NSString *error = nil;
+        NSDictionary *result = KRECyanideOverlayTest(nil, &error);
+        if (!result) {
+            NSDictionary *reply = @{@"ok": @NO,
+                @"error": error ?: @"overlay test failed"};
+            *isErrorOut = YES;
+            return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", YES);
+        }
+        NSMutableDictionary *reply = [result mutableCopy];
+        reply[@"ok"] = @YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"cyanide_overlay_stop"]) {
+        KRECyanideOverlayStop(nil);
+        return KREMCPText(KREMCPJSONStringPretty(KRECyanideOverlayStatus())
+                              ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"cyanide_overlay_status"]) {
+        return KREMCPText(KREMCPJSONStringPretty(KRECyanideOverlayStatus())
                               ?: @"{}", NO);
     }
     *isErrorOut = YES;

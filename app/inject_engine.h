@@ -43,4 +43,9 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable KREInjectTweak(
 /// Last KREInjectTweak result dictionary (for MCP / UI status).
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KREInjectStatus(void);
 
+/// Appends one timestamped line to Documents/krw-tweak-inject.log. Used by the
+/// vendored Cyanide TaskRop compat logger so its printf/log_user output is
+/// chronological with the inject log.
+FOUNDATION_EXPORT void KREInjectAppendExternal(NSString *line);
+
 NS_ASSUME_NONNULL_END

@@ -1,5 +1,6 @@
 #import "inject_engine.h"
 
+#import "cyanide_bridge.h"
 #import "demo_target.h"
 #import "engine_log.h"
 #import "krw.h"
@@ -80,6 +81,10 @@ static void KREInjectEmit(KRELogBlock log, NSString *format, ...) {
     KRELogFormat(@"[inject] %@", line);
     if (log) log(line);
     KREInjectAppendReport(line);
+}
+
+void KREInjectAppendExternal(NSString *line) {
+    if (line.length) KREInjectAppendReport(line);
 }
 
 static NSString *KREInjectHex64(uint64_t value) {
@@ -396,6 +401,64 @@ static void KREInjectAttemptPath(NSString *path,
 
     uint64_t freeArgs[8] = {remoteString, 0, 0, 0, 0, 0, 0, 0};
     (void)krw_duo_general_call_name("free", freeArgs, NULL, NULL);
+}
+
+// Same per-candidate flow as KREInjectAttemptPath, but every remote operation
+// goes through the vendored Cyanide beta-7 TaskRop RemoteCall + remote_objc
+// bridge (the path proven on this device in Cyanide beta-7 QuickLoader).
+static void KREInjectAttemptPathCyanide(
+    NSString *path, NSMutableDictionary<NSString *, id> *record,
+    KRELogBlock log, BOOL verifyReadback) {
+    KREInjectEmit(log, @"dlopen attempt path=%@ backend=cyanide-beta7-taskrop",
+                  path);
+    NSString *dlError = nil;
+    BOOL ok = KRECyanideDlopenPath(path, log, verifyReadback, record, &dlError);
+    if (ok) {
+        record[@"success"] = @YES;
+        return;
+    }
+    NSString *dlerrorText =
+        [record[@"dlerror"] isKindOfClass:NSString.class] ?
+            record[@"dlerror"] : (dlError ?: @"dlopen failed");
+    record[@"dlerror"] = dlerrorText;
+    record[@"classification"] = KREInjectClassifyDlerror(dlerrorText);
+    KREInjectEmit(log, @"dlopen FAILED path=%@ classification=%@ dlerror=%@",
+                  path, record[@"classification"], dlerrorText);
+}
+
+static BOOL KREInjectRunCyanideSession(
+    NSMutableArray<NSMutableDictionary<NSString *, id> *> *attempts,
+    KRELogBlock log, NSString **error) {
+    NSString *initError = nil;
+    if (!KRECyanideEnsureRemoteCall(log, &initError)) {
+        NSString *message = [NSString stringWithFormat:
+            @"Cyanide TaskRop RemoteCall init failed: %@",
+            initError ?: @"unknown error"];
+        KREInjectEmit(log, @"%@", message);
+        if (error) *error = message;
+        return NO;
+    }
+    NSDictionary *status = KRECyanideStatus();
+    KREInjectEmit(log,
+        @"Cyanide TaskRop RemoteCall READY target_pid=%@ total_calls=%@ candidates=%lu",
+        status[@"target_pid"] ?: @"?", status[@"total_calls"] ?: @"?",
+        (unsigned long)attempts.count);
+    NSUInteger attemptIndex = 0;
+    BOOL anySuccess = NO;
+    for (NSMutableDictionary<NSString *, id> *record in attempts) {
+        NSString *path = record[@"path"];
+        if (![path isKindOfClass:NSString.class] || !path.length) continue;
+        KREInjectAttemptPathCyanide(path, record, log, attemptIndex == 0);
+        attemptIndex++;
+        if ([record[@"success"] boolValue]) {
+            anySuccess = YES;
+            break;
+        }
+    }
+    KREInjectEmit(log,
+        @"Cyanide TaskRop session kept open after Inject Tweak (success=%d); use Disconnect / Stop Exploit to destroy_remote_call",
+        anySuccess);
+    return anySuccess;
 }
 
 // Opens the worker I/O + Duo general session, runs every placed candidate
@@ -723,6 +786,7 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
         KREInjectEmit(log, @"FAILED: %@", message);
         NSDictionary *result = @{
             @"success": @NO,
+            @"backend": @"cyanide-beta7-taskrop",
             @"variant": chosenVariant,
             @"springboard_pid": @(springBoardPID),
             @"source": source,
@@ -746,7 +810,7 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
     }
 
     NSString *sessionError = nil;
-    BOOL anySuccess = KREInjectRunGeneralSession(attempts, log, &sessionError);
+    BOOL anySuccess = KREInjectRunCyanideSession(attempts, log, &sessionError);
 
     BOOL successFound = NO;
     for (NSDictionary *record in attempts) {
@@ -767,6 +831,7 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
 
     NSMutableDictionary *result = [@{
         @"success": @(anySuccess),
+        @"backend": @"cyanide-beta7-taskrop",
         @"variant": chosenVariant,
         @"springboard_pid": @(springBoardPID),
         @"source": source,
