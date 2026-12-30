@@ -11,3 +11,4 @@
 #import "mcp_server.h"
 #import "inject_engine.h"
 #import "krw_sandbox.h"
+#import "krw_runtime_diag.h"

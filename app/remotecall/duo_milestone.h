@@ -102,4 +102,13 @@ FOUNDATION_EXPORT BOOL krw_duo_general_read_cstring(
 FOUNDATION_EXPORT BOOL krw_duo_general_write(
     uint64_t address, const void *buffer, size_t size, NSError **error);
 
+/// Detailed PACIA self-test diagnostics for logs / UI. Unlike
+/// krw_duo_pac_self_test() this runs the PACIA instruction unconditionally
+/// (no Duo layout prerequisite) and returns input / modifier / signed value /
+/// low-bits match / pac_present / layout_supported / pass / error. If the
+/// process runs as plain arm64 (for example a guest app loaded by
+/// LiveContainer's LiveProcess extension via dlopen), PACIA is a NOP and the
+/// signed value equals the input.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *krw_duo_pac_diagnostics(void);
+
 NS_ASSUME_NONNULL_END

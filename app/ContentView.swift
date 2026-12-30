@@ -217,6 +217,36 @@ struct ContentView: View {
             Text("Krwtweak.dylib を SpringBoard に dlopen する検証（ゲームには注入しません）")
                 .font(.caption2)
                 .foregroundColor(.secondary)
+            if model.runtimeIsLiveContainer {
+                Text("LiveContainer (LiveProcess) 実行を検出: このプロセスは arm64 (non-PAC) のため PACIA が NOP になり Inject Tweak は失敗します。IPA を LiveContainer を挟まず直接インストール（TrollStore / Feather / Sideloadly / AltStore 等）して起動してください。")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            HStack(spacing: 6) {
+                Text("Runtime diagnostics").font(.caption).foregroundColor(.secondary)
+                Spacer()
+                if model.runtimeIsLiveContainer {
+                    Text("LiveContainer detected")
+                        .font(.caption2.bold())
+                        .foregroundColor(.orange)
+                }
+            }
+            if !model.runtimeSummary.isEmpty {
+                ScrollView {
+                    Text(model.runtimeSummary)
+                        .font(.system(size: 9, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 150)
+                .padding(8)
+                .background(Color.black.opacity(0.35))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
             Picker("Variant", selection: Binding(
                 get: { model.injectVariant },
                 set: { model.setInjectVariant($0) }

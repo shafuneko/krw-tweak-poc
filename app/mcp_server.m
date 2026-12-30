@@ -8,6 +8,7 @@
 #import "h5gg_engine.h"
 #import "inject_engine.h"
 #import "krw.h"
+#import "krw_runtime_diag.h"
 #import "web_shell.h"
 
 #import <arpa/inet.h>
@@ -852,6 +853,7 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
             @"mcpPort": @(server.port),
             @"mcpEndpoint": server.endpointURL ?: @"",
             @"hud": KREHudStatus(),
+            @"runtime": KRERuntimeDiagnostics(),
         };
         return KREMCPText(KREMCPJSONStringPretty(status), NO);
     }

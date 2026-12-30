@@ -5,6 +5,7 @@
 #import "krw.h"
 #import "krw_private.h"
 #import "krw_sandbox.h"
+#import "krw_runtime_diag.h"
 #import "remotecall/duo_milestone.h"
 #import "remotecall/duo_worker_io.h"
 
@@ -525,6 +526,16 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
         @"=== Inject Tweak begin: variant=%@ sandbox_escape=%d grant_platform=%d ===",
         chosenVariant, allowSandboxEscape, grantPlatform);
 
+    // Runtime diagnostics first, so every log (including PAC failures under
+    // LiveContainer) shows process architecture, wrapper detection and the
+    // raw PACIA self-test values.
+    NSDictionary<NSString *, id> *runtimeDiagnostics = KRERuntimeDiagnostics();
+    NSArray<NSString *> *runtimeLines =
+        KRERuntimeDiagnosticsLines(runtimeDiagnostics);
+    for (NSString *line in runtimeLines) {
+        KREInjectEmit(log, @"%@", line);
+    }
+
     if (krw_duo_worker_io_quarantined()) {
         NSString *reason =
             @"a previous RemoteCall retained unsafe kernel state; reboot is required";
@@ -557,6 +568,36 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
         KREInjectEmit(log, @"refused: %@", reason);
         return nil;
     }
+
+    // PACIA must produce a real signature in this process. A guest app
+    // dlopen'ed by LiveContainer's LiveProcess runs in a plain arm64 process,
+    // where PACIA is a NOP; fail fast with a clear message before touching
+    // the worker or kernel again.
+    NSString *pacFailure = KRERuntimePacFailureMessage(runtimeDiagnostics);
+    if (pacFailure.length) {
+        KREInjectEmit(log, @"PAC self-test FAILED (aborting before Duo session): %@",
+                      pacFailure);
+        if (error) *error = pacFailure;
+        NSDictionary *result = @{
+            @"success": @NO,
+            @"pac_failure": @YES,
+            @"message": pacFailure,
+            @"error": pacFailure,
+            @"variant": chosenVariant,
+            @"runtime": runtimeDiagnostics,
+            @"runtime_lines": runtimeLines,
+            @"attempts": @[],
+            @"place_failures": @[],
+            @"log_path": KREInjectLogPath(),
+        };
+        gKRELastInjectStatus = result;
+        return result;
+    }
+    NSDictionary<NSString *, id> *pacInfo = runtimeDiagnostics[@"pac"];
+    KREInjectEmit(log, @"PAC self-test PASS: input=%@ signed=%@ pac_present=%@",
+                  pacInfo[@"input"] ?: @"?",
+                  pacInfo[@"signed"] ?: @"?",
+                  pacInfo[@"pac_present"] ?: @"?");
 
     pid_t springBoardPID = RCDemoPIDForName("SpringBoard");
     if (springBoardPID <= 1) {
@@ -699,6 +740,10 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
             @"sandbox_escape_succeeded": @(sandboxEscapeSucceeded),
             @"sandbox_token_active": @(KRESandboxTokenActive()),
             @"platform_granted": @(platformGranted),
+            @"pac_failure": @NO,
+            @"message": message,
+            @"runtime": runtimeDiagnostics,
+            @"runtime_lines": runtimeLines,
             @"attempts": @[],
             @"place_failures": placeFailures,
             @"error": message,
@@ -738,6 +783,9 @@ NSDictionary<NSString *, id> *KREInjectTweak(NSString *variant,
         @"sandbox_escape_succeeded": @(sandboxEscapeSucceeded),
         @"sandbox_token_active": @(KRESandboxTokenActive()),
         @"platform_granted": @(platformGranted),
+        @"pac_failure": @NO,
+        @"runtime": runtimeDiagnostics,
+        @"runtime_lines": runtimeLines,
         @"attempts": attempts,
         @"place_failures": placeFailures,
         @"log_path": KREInjectLogPath(),

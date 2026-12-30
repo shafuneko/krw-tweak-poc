@@ -262,6 +262,9 @@ krw-engine 側の `proc_ro` は runtime layout の値（実機で 0x18）を使�
 1. GitHub Actions の artifact `KRWTweakPOC-ipa` または Release `main-latest` から
    `KRWTweakPOC.ipa` を取得し、普段の方法（TrollStore 等）で署名・インストールする。
    Bundle ID は `com.shafuneko.krwtweakpoc`、表示名 `KRW Tweak PoC`。
+   **LiveContainer は使わないこと。** LiveContainer のゲスト実行（LiveProcess）は arm64 (non-PAC)
+   プロセスのため `PACIA` が NOP になり、Duo RemoteCall（Inject Tweak / HUD / overlay）は必ず
+   `PACIA produced no signature` で失敗する（§10 参照）。IPA を直接インストールして起動する。
 2. アプリを起動 → **Run Exploit** → READY まで待つ（初回は kernelcache ダウンロードでネット必要）。
 3. メイン画面の「SpringBoard Tweak Injection (PoC)」で:
    - Variant: まず `adhoc` → `codesign-adhoc` → `entitled` → 最後に `unsigned`
@@ -311,3 +314,97 @@ MCP から実行する場合: `inject_tweak` ツール（`variant`, `sandbox_esc
 - 参考リポジトリのライセンス: krw-engine (GPL-3.0、上流 Terminus credits 保持)、
   Hvrizxn / Vesper / TrollStore-Terminus のコードは仕組みを参考にした再実装（一部は krw-engine
   互換へ移植）。H5GG は未変更。
+
+---
+
+## 10. 実機ログ（iPhone18,3 / 27.2.1）と LiveContainer 対応
+
+### 10.1 オーナー実機の結果（第 1 回）
+
+- ペイロード配置と Vesper 方式 sandbox escape は成功:
+  `/private/var/tmp`、`/var/mobile/Library/Caches`、`/var/mobile/Media` に readable=1 で書き込み成功。
+- しかし全バリアント（adhoc / codesign-adhoc / entitled / unsigned）で Duo 開始前に失敗:
+  `general session start failed: PACIA produced no signature in this process: 0x0000000000000401`
+  → `success=0`。
+- ログ内のペイロードパスが
+  `/var/mobile/Containers/Data/Application/88CD.../Documents/Applications/com.shafuneko.krwtweakpoc.app/...`
+  であり、プロセス一覧に `LiveContainer(522)` / `LiveProcess(746)` が存在 → **LiveContainer 経由で実行**。
+- IPA の main binary は thin arm64e（`cputype=0x0100000c`, `cpusubtype=0x80000002` = arm64e ABI v2）。
+  `RCLocalPACIA(0x401, 0x7481000000000000)` の結果が `0x401` のまま（署名ビットが付かない）＝
+  **実行プロセスが arm64 (non-PAC) モードで動いている**。
+
+### 10.2 原因（LiveContainer ソース確認）
+
+LiveContainer の `LiveProcess` は app extension（`.appex`）で、ゲスト IPA はその**プロセス内に
+`dlopen` でロード**される:
+
+- `LiveProcess/main.m`: `LiveProcessMain` → `LiveContainerMain`。
+- `LiveContainer/LCBootstrap.m` の `LCRunGuestExtension`:
+  `NSBundle.mainBundle` / `_NSGetExecutablePath` / `CFGetProcessPath` をゲストの実行ファイルに
+  上書きし、`handle = dlopen_nolock(bundle.executablePath, RTLD_LAZY | RTLD_GLOBAL | RTLD_FIRST)` で
+  ゲストの main executable（本 IPA の arm64e バイナリ）を dylib としてロード、`appMain(argc, argv, envp)`
+  を呼ぶ。`LP_HOME_PATH` / `LC_HOME_PATH` 環境変数も設定される。
+- **arm64e / PAC モードはプロセス単位で、exec 時にカーネルがメインバイナリ（この場合は
+  `LiveProcess.appex/LiveProcess`）の cputype/cpusubtype から決める。** ゲストの arm64e イメージを
+  後から `dlopen` してもプロセスの CPU モードは変わらず、arm64 モードでは `PACIA` は NOP と
+  して実行される（`RCLocalPACIA` が入力をそのまま返す）。これが `0x0000000000000401` の正体。
+
+### 10.3 LiveContainer で arm64e/PAC を有効にできるか
+
+**ゲスト側（本アプリ）からは不可。LiveContainer 側の設定でも切り替え不可**（調査結論）:
+
+- プロセスの CPU/PAC モードは `posix_spawn`/exec 時にメインバイナリのヘッダと署名から
+  カーネルが決めるもので、実行中に変更する API はない。
+- 必要なら `LiveProcess.appex` 自体を arm64e でビルド・署名して直接起動させるしかない。
+  LiveContainer の Xcode プロジェクトは `ONLY_ACTIVE_ARCH = YES` で、通常のビルドは arm64。
+  これを arm64e 化するのは LiveContainer 本体の再ビルド＋署名・entitlements の問題であり、
+  本 PoC の範囲外。
+- したがって本 PoC の検証は **LiveContainer を挟まず IPA を直接インストールして起動**する必要がある。
+
+### 10.4 追加した診断・早期失敗（本コミット）
+
+- `app/krw_runtime_diag.{h,m}` を新設し、`KRERuntimeDiagnostics()` でカーネルに触れずに収集:
+  - process: pid / ppid / 親プロセス名・パス / `proc_pidpath`（カーネル側実行パス）/
+    `_NSGetExecutablePath` / `NSBundle.mainBundle.bundlePath` / `bundleIdentifier` / argv0
+  - arch: `hw.cputype` / `hw.cpusubtype` / `sysctl.proc_cputype` / `sysctl.proc_cpusubtype`、
+    dyld image 0（実プロセスのメインバイナリ）の cputype/subtype/名前、
+    自イメージ（`dladdr`）の cputype/subtype/名前、arm64e 判定、arch mismatch
+  - livecontainer: 検出フラグと理由（bundle path、カーネル実行パス、dyld main image、親プロセス、
+    `LP_HOME_PATH`/`LC_HOME_PATH` 等の環境変数、`_NSGetExecutablePath` 上書き、ロード済みイメージ、
+    arch mismatch）
+  - environment: `LC_*` / `LP_*` / `*LIVECONTAINER*` / `DYLD_*` / `TROLLSTORE*` 等の選択変数
+  - pac: `krw_duo_pac_diagnostics()`
+- `app/remotecall/duo_milestone.{h,m}` に `krw_duo_pac_diagnostics()` を追加:
+  Duo layout 未解決でも PACIA を実行し、`input=0x401` / `signed=0x...` / `low_bits_match` /
+  `pac_present` / 追加テスト `high_input=0x100000000` / `high_signed` / `high_pac_present` /
+  `layout_supported` / `pass` / `error` を返す。
+- `KREInjectTweak`（`app/inject_engine.m`）:
+  - 実行直後に runtime diagnostics 全行をログ・`Documents/krw-tweak-inject.log` へ出力。
+  - 前提確認後、Duo worker/session を開く**前**に PAC 判定。失敗時は `pac_failure=YES` と
+    明確な `message`（LiveContainer 検出時は「LiveContainer ではなく IPA を直接インストール
+    （TrollStore / Feather / Sideloadly / AltStore 等）して起動し直してください」）を返して即終了。
+    戻り値 dict に `runtime` / `runtime_lines` を含める。
+  - 成功・その他失敗時も `runtime` / `runtime_lines` を結果に含める。
+- `KRERunExploit`: 開始時に runtime diagnostics 行と LiveContainer/PAC 警告をログへ出力。
+- MCP `engine_status`: `runtime` フィールドを追加。`inject_tweak` の結果にも `pac_failure` /
+  `message` / `runtime` / `runtime_lines` が入る。
+- UI（`EngineModel.swift` / `ContentView.swift`）:
+  - Ready 画面の Inject セクションに Runtime diagnostics ボックス（arch / main image / self image /
+    LiveContainer 判定理由 / PAC 値）を常時表示。LiveContainer 検出時はオレンジの警告バナー。
+  - Inject 結果カード: PAC 失敗時は「FAILED: PACIA NOP — LiveContainer ではなく IPA を直接
+    インストールして起動してください」＋ `message` 全文＋ runtime 行を表示。
+
+### 10.5 直接インストールでの再テスト（オーナーへ）
+
+1. LiveContainer を使わず、`KRWTweakPOC.ipa` を直接インストール（TrollStore / Feather /
+   Sideloadly / AltStore 等）してホーム画面から起動する。
+2. 起動直後〜Run Exploit のログ先頭に `runtime ...` 行が出る。期待値（直接起動時）:
+   - `runtime main_image (dyld image 0): arm64e ABI-v2(PAC) cputype=0x0100000c subtype=0x80000002 name=.../KRWEngine.app/KRWEngine`
+   - `runtime self_image: arm64e ABI-v2(PAC) ...`
+   - `runtime livecontainer: detected=NO reasons=none`
+   - `runtime pac: input=0x0000000000000401 signed=0x...（0x401 以外） low_bits_match=1 pac_present=1 ... pass=1 error=`
+3. その状態で Run Exploit → READY → Inject Tweak を実行。PAC が通れば general session が開始され、
+   各パスの `dlopen ret` と `dlerror` 分類が記録される。
+4. もし直接起動でも `pac_present=0` の場合、ログの `runtime main_image` / `sysctl.proc_cputype` /
+   `sysctl.proc_cpusubtype` を確認（main image が arm64 になっている、または arm64e でも ABI フラグが
+   無い等）。その場合はインストール方法（署名・スライス選択）を切り分ける。

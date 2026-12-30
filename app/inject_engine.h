@@ -21,6 +21,9 @@ FOUNDATION_EXPORT BOOL KREGrantPlatformToSelf(
     KRELogBlock _Nullable log, NSString *_Nullable *_Nullable error);
 
 /// Injects the bundled Krwtweak-<variant>.dylib into SpringBoard:
+///   0. logs runtime diagnostics (process arch, LiveContainer/LiveProcess
+///      detection, raw PACIA self-test) and aborts early with a clear message
+///      when PACIA produces no signature (e.g. LiveContainer guest process)
 ///   1. places the dylib in the app's Documents and (with sandbox escape when
 ///      needed) /private/var/tmp, /var/mobile/Library/Caches, /var/mobile/Media
 ///   2. optionally grants this app P_PLATFORM

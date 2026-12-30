@@ -7,6 +7,7 @@
 #import "hud_engine.h"
 #import "krw.h"
 #import "krw_private.h"
+#import "krw_runtime_diag.h"
 #import "remotecall/duo_milestone.h"
 #import "remotecall/duo_worker_io.h"
 
@@ -96,6 +97,21 @@ BOOL KRERunExploit(KRELogBlock log) {
     if (!log) log = ^(NSString *line) {};
     NSString *device = KREDeviceSummary();
     KRELogWrite([NSString stringWithFormat:@"=== KRW Engine %@ ===", device]);
+    {
+        NSDictionary<NSString *, id> *runtimeDiagnostics =
+            KRERuntimeDiagnostics();
+        for (NSString *line in KRERuntimeDiagnosticsLines(
+                 runtimeDiagnostics)) {
+            KRELogWrite(line);
+            log(line);
+        }
+        NSString *pacFailure =
+            KRERuntimePacFailureMessage(runtimeDiagnostics);
+        if (pacFailure.length) {
+            KRELogWrite([NSString stringWithFormat:@"[runtime] %@", pacFailure]);
+            log(pacFailure);
+        }
+    }
     if (krw_is_ready()) {
         log(@"KRW is already active; reusing the current session.");
         return KREExploitReady();

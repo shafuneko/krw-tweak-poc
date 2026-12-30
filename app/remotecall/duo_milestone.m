@@ -838,6 +838,42 @@ BOOL krw_duo_pac_self_test(uint64_t *signedValue, NSError **error) {
     return NO;
 }
 
+NSDictionary<NSString *, id> *krw_duo_pac_diagnostics(void) {
+    const uint64_t value = UINT64_C(0x401);
+    const uint64_t modifier = UINT64_C(0x7481000000000000);
+    const uint64_t highValue = UINT64_C(0x0000000100000000);
+    BOOL layoutSupported = krw_duo_remotecall_milestone_is_supported();
+    uint64_t signedPointer = RCLocalPACIA(value, modifier);
+    uint64_t highSigned = RCLocalPACIA(highValue, modifier);
+    BOOL lowMatch = (signedPointer & kDuoUserVAMask) == value;
+    BOOL pacPresent = lowMatch && signedPointer != value;
+    BOOL highLowMatch = (highSigned & kDuoUserVAMask) == highValue;
+    BOOL highPacPresent = highLowMatch && highSigned != highValue;
+    NSString *errorString = @"";
+    if (!layoutSupported) {
+        errorString = @"RemoteCall PAC self-test requires a resolved Duo layout";
+    } else if (!pacPresent) {
+        errorString = [NSString stringWithFormat:
+            @"PACIA produced no signature in this process: 0x%016llx",
+            signedPointer];
+    }
+    return @{
+        @"layout_supported": @(layoutSupported),
+        @"input": [NSString stringWithFormat:@"0x%016llx", value],
+        @"modifier": [NSString stringWithFormat:@"0x%016llx", modifier],
+        @"signed": [NSString stringWithFormat:@"0x%016llx", signedPointer],
+        @"low_bits_match": @(lowMatch),
+        @"pac_present": @(pacPresent),
+        @"high_input": [NSString stringWithFormat:@"0x%016llx", highValue],
+        @"high_modifier": [NSString stringWithFormat:@"0x%016llx", modifier],
+        @"high_signed": [NSString stringWithFormat:@"0x%016llx", highSigned],
+        @"high_low_bits_match": @(highLowMatch),
+        @"high_pac_present": @(highPacPresent),
+        @"pass": @(layoutSupported && pacPresent),
+        @"error": errorString,
+    };
+}
+
 static uint64_t RCBlendDiscriminator(uint32_t flags,
                                      uint64_t discriminator);
 

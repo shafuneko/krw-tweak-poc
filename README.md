@@ -46,6 +46,11 @@ bash _tools/build_tweak.sh --app build/Build/Products/Release-iphoneos/KRWEngine
 ## Device test (owner)
 
 1. Sign & install `KRWTweakPOC.ipa` (TrollStore etc.; bundle id `com.shafuneko.krwtweakpoc`).
+   **Install and launch the IPA directly — do not run it through LiveContainer.**
+   LiveContainer guests execute as an `arm64` (non-PAC) LiveProcess extension, where
+   `PACIA` is a NOP, so Duo RemoteCall / Inject Tweak always fails with
+   `PACIA produced no signature in this process`. The app now detects this and shows a
+   clear warning.
 2. Launch the app → **Run Exploit** → wait for READY.
 3. In "SpringBoard Tweak Injection (PoC)" pick a variant (start with `adhoc`, then `codesign-adhoc`, then `entitled`, then `unsigned`) → **Inject Tweak**.
 4. Read the result card + `Documents/krw-tweak-inject.log` (also mirrored to `Documents/krw-engine.log`):

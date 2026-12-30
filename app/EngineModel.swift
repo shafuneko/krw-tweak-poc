@@ -76,6 +76,8 @@ final class EngineModel: ObservableObject {
     @Published var injectStatus = "Not run (run exploit first)"
     @Published var injectSummary = ""
     @Published var injectLogPath = ""
+    @Published var runtimeSummary = ""
+    @Published var runtimeIsLiveContainer = false
 
     // Scripts (Documents/scripts, served to the overlay WebView over HTTP)
     @Published var scripts: [KRWScriptRow] = []
@@ -105,6 +107,7 @@ final class EngineModel: ObservableObject {
         let defaults = UserDefaults.standard
         deviceSummary = KREDeviceSummary()
         exploitSummary = KREExploitSummary()
+        refreshRuntimeDiagnostics()
 
         if defaults.object(forKey: "KRWKeepAlive") != nil {
             keepAliveEnabled = defaults.bool(forKey: "KRWKeepAlive")
@@ -725,6 +728,13 @@ final class EngineModel: ObservableObject {
 
     // MARK: - SpringBoard dylib injection PoC
 
+    func refreshRuntimeDiagnostics() {
+        let diagnostics = KRERuntimeDiagnostics()
+        runtimeSummary = KRERuntimeDiagnosticsLines(diagnostics)
+            .joined(separator: "\n")
+        runtimeIsLiveContainer = KRERuntimeIsLiveContainer(diagnostics)
+    }
+
     func setInjectVariant(_ value: String) {
         injectVariant = value
         UserDefaults.standard.set(value, forKey: "KRWInjectVariant")
@@ -760,10 +770,27 @@ final class EngineModel: ObservableObject {
             if let result {
                 let success =
                     (result["success"] as? NSNumber)?.boolValue ?? false
-                status = success
-                    ? "SUCCESS: Krwtweak-\(variant).dylib loaded in SpringBoard"
-                    : "FAILED: dlopen rejected (see dlerror below)"
+                let pacFailure =
+                    (result["pac_failure"] as? NSNumber)?.boolValue ?? false
+                let message = result["message"] as? String ?? ""
+                if pacFailure {
+                    if message.contains("LiveContainer") {
+                        status =
+                            "FAILED: PACIA NOP — LiveContainer ではなく IPA を直接インストールして起動してください"
+                    } else {
+                        status =
+                            "FAILED: PACIA NOP — このプロセスは arm64 (non-PAC) で動作しています"
+                    }
+                } else {
+                    status = success
+                        ? "SUCCESS: Krwtweak-\(variant).dylib loaded in SpringBoard"
+                        : "FAILED: dlopen rejected (see dlerror below)"
+                }
                 var lines: [String] = []
+                if pacFailure && !message.isEmpty {
+                    lines.append("!! " + message)
+                    lines.append("")
+                }
                 lines.append("variant: \(variant)")
                 if let pid = result["springboard_pid"] as? NSNumber {
                     lines.append("SpringBoard pid: \(pid.int32Value)")
@@ -798,6 +825,12 @@ final class EngineModel: ObservableObject {
                     ?? false
                 lines.append("sandbox token active: \(escape ? "YES" : "NO")")
                 lines.append("P_PLATFORM granted: \(platform ? "YES" : "NO")")
+                if let runtimeLines =
+                    result["runtime_lines"] as? [String],
+                   !runtimeLines.isEmpty {
+                    lines.append("")
+                    lines.append(contentsOf: runtimeLines)
+                }
                 lines.append("log: \(KREInjectLogPath())")
                 summary = lines.joined(separator: "\n")
             } else {
@@ -813,6 +846,7 @@ final class EngineModel: ObservableObject {
                 self.injectStatus = status
                 self.injectSummary = summary
                 self.injectLogPath = KREInjectLogPath()
+                self.refreshRuntimeDiagnostics()
                 self.refreshLogs()
             }
         }
