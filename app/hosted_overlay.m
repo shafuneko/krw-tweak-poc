@@ -228,6 +228,7 @@ static BOOL KREHORead(uint64_t address, void *buffer, size_t size) {
 }
 
 static BOOL KREHORead64Raw(uint64_t address, uint64_t *value) {
+    if (!value || (address & 7ULL) != 0) return NO;
     return KREHORead(address, value, sizeof(*value));
 }
 
