@@ -6,6 +6,7 @@ on:
       - main
       - shafuneko/bobtail
       - mcp-eval
+      - h5gg-bridge
   pull_request:
   workflow_dispatch:
     inputs:
@@ -49,6 +50,11 @@ jobs:
           set -euo pipefail
           clang -std=c11 -Wall -Wextra -Iapp app/hud_stage.c _tools/hud_stage_test.c -o "$RUNNER_TEMP/hud_stage_test"
           "$RUNNER_TEMP/hud_stage_test"
+
+      - name: Host checks (H5GG bridge assets + project wiring)
+        run: |
+          set -euo pipefail
+          python3 _tools/h5gg_bridge_test.py
 
       - name: Build Krwtweak.dylib variants (unsigned / adhoc / entitled)
         run: |
@@ -97,6 +103,19 @@ jobs:
           echo "== hwx templates =="
           test "$(ls "$APP"/*.hwx | wc -l | tr -d ' ')" = "12"
 
+          echo "== H5GG assets / bridge resources =="
+          for f in Index-ja.html Index-en.html Index.html jquery.min.js initial.js \
+                   h5gg-js-doc-ja.js h5gg-js-doc-en.js h5gg-js-doc.js \
+                   h5gg_shim.js h5gg_hud.html h5gg_hud.js \
+                   h5gg_selftest.html h5gg_selftest.js; do
+            test -f "$APP/$f" || { echo "missing $APP/$f"; exit 1; }
+          done
+          test -d "$APP/default_scripts"
+          test -f "$APP/default_scripts/esp_default.html"
+          test -f "$APP/default_scripts/esp_default_core.js"
+          test -f "$APP/default_scripts/esp_default_overlay.js"
+          ls -l "$APP/default_scripts"
+
           rm -rf "$RUNNER_TEMP/ipa"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
@@ -137,7 +156,7 @@ jobs:
           retention-days: 30
 
       - name: Publish or update latest Release (main / hosted-cyanide test tag)
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/shafuneko/bobtail' || github.ref == 'refs/heads/mcp-eval')
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/shafuneko/bobtail' || github.ref == 'refs/heads/mcp-eval' || github.ref == 'refs/heads/h5gg-bridge')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -145,6 +164,7 @@ jobs:
           sha256="$(cut -d' ' -f1 KRWTweakPOC.ipa.sha256)"
           hosted_notes="Hosted Window Test: Run Exploit -> READY -> Hosted Window Test (local UIWindow with bright green 140x140 KRW HOSTED #N panel + 1 s timer + silent-audio keep-alive; its _contextId is registered from inside SpringBoard by SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:10000010.0 over one Cyanide Duo session with live pump 25 ms) -> Home/other app to check the panel and ticks -> Stop Hosted Window. Keep-session toggle keeps the Duo session alive until Stop (which calls unregisterWindowWithContextID: + pump OFF + stop). Logs: Documents/krw-engine.log (fsync per line)."
           mcp_notes="MCP server + eval_js bridge: on app launch the app starts a LAN Streamable HTTP MCP server on 0.0.0.0:8765 (falls back to an ephemeral port if busy) with a random per-launch Bearer / X-API-Key token; the endpoint URL and token are shown in a cyan card at the top of the app UI and logged to Documents/krw-engine.log as [mcp] server listening ... token=... . Tools: engine_status, get_logs, run_exploit, stop_exploit, duo_init_hold, duo_stop, duo_status, hosted_window_start, hosted_window_stop, test_a, test_b, test_c, test_c2, cleanup_old_hud, hud_http_status, eval_js. test_c/test_c2 drive the transparent SpringBoard WKWebView HUD (light/heavy HTML, keep_session/auto_hide_sec; C2 stops Duo immediately and leaves HUD alive with loopback hudhttp ready/tick/hide beacons); cleanup_old_hud hides stale KRW-tagged SpringBoard HUD windows (one fresh Duo session). eval_js runs JavaScriptCore with synchronous krw.* (kernel R/W), app.* (local ObjC runtime/dlopen/msg; platform-only daemons such as SpringBoard.framework are blocked) and sb.* (SpringBoard via a held Duo session: class/sel/msg/msgMain/callName/dlopen/malloc/free/read/write/classList/findClasses fast candidate probe/probeClasses/images/fullClassList/makeWindow/nsvalueRect) bridges. Workflow: run_exploit -> duo_init_hold -> eval_js sb.* -> get_logs -> duo_stop -> stop_exploit; one Duo session per app process (force-quit and reopen for a fresh one). Silent-audio keep-alive auto-starts so MCP stays reachable in foreground and background. Docs: README MCP section + REPORT.md."
+          h5gg_notes="H5GG bridge (G1/G2): the app loopback HTTP server on 127.0.0.1:18765..18784 now also serves /ui/index.html (bundled Japanese H5GG Index-ja.html with inlined jQuery + injected h5gg sync-XHR shim), /ui/scripts (JSON catalog of Documents/scripts + bundled default_scripts incl. esp_default.html/core/overlay ESP sample), /ui/menu?name=..., /ui/script?name=..., /ui/selftest.html, /ui/hud.html, /ui/assets/*, /ui/fetch?url=... and POST /h5gg (H5GG-compatible commands: getProcList, setTargetProc (pid or name), getRangesList, searchNumber, next, searchNearby, getResults/Count, clearResults, getValue, setValue/editAll (write-gated OFF by default), setFloatTolerance, getVmRegions, getLocalScripts, krw.status/lastError/pmSelfTest). Engine runs on Cyanide KRW (krw_kreadbuf/krw_kwritebuf, proc_find/proc_task/task_get_vm_map, KRWContext aperture globals, iOS 27 xnu-13432 vm_map layout). New MCP tools: h5gg_bridge_call, h5gg_script_put, h5gg_script_list, h5gg_overlay_start (transparent SpringBoard AXUIPassiveWindow + WKWebView loadRequest of index/menu/selftest/hud; C2 no-hold default, keep_session optional), h5gg_overlay_stop, h5gg_write_gate. Logs: [h5gg], [selftest], [hudhttp] fsynced to Documents/krw-engine.log."
           if [ "$GITHUB_REF" = "refs/heads/shafuneko/bobtail" ]; then
             tag="hosted-cyanide-latest"
             title="Latest Cyanide-wholesale Hosted Window Test build"
@@ -153,10 +173,14 @@ jobs:
             tag="hosted-cyanide-mcp"
             title="Latest Cyanide MCP + eval_js build (hosted-cyanide-mcp)"
             notes="Unsigned KRWTweakPOC.ipa built from mcp-eval commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) (branched from shafuneko/bobtail). IPA SHA256: \`$sha256\`. $mcp_notes Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          elif [ "$GITHUB_REF" = "refs/heads/h5gg-bridge" ]; then
+            tag="hosted-cyanide-h5gg"
+            title="Latest Cyanide H5GG bridge + overlay build (hosted-cyanide-h5gg)"
+            notes="Unsigned KRWTweakPOC.ipa built from h5gg-bridge commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) (branched from mcp-eval). IPA SHA256: \`$sha256\`. $h5gg_notes $mcp_notes Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           else
             tag="main-latest"
             title="Latest main build"
-            notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. $hosted_notes $mcp_notes Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. $hosted_notes $mcp_notes $h5gg_notes Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
 
           if gh release view "$tag" >/dev/null 2>&1; then

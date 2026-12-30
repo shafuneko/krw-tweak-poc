@@ -4,10 +4,9 @@
 #import "engine_log.h"
 #import "engine_mem.h"
 #import "engine_process.h"
-#import "hud_engine.h"
-#import "krw.h"
+#import "h5gg_ui.h"
 
-#import <UIKit/UIKit.h>
+#import "../vendor/cyanide/Cyanide/terminus/sources/krw/krw.h"
 
 #import <errno.h>
 #import <mach-o/loader.h>
@@ -59,6 +58,7 @@ static float gH5FloatTolerance = 0.0f;
 static uint64_t gH5ScanBudget = kKREH5GGDefaultScanBudget;
 static NSArray<NSDictionary<NSString *, id> *> *gH5RangesCache = nil;
 static pid_t gH5RangesPid = 0;
+static NSString *gH5LastError = @"";
 
 static NSRecursiveLock *KREH5GGLock(void) {
     static dispatch_once_t once;
@@ -72,6 +72,20 @@ static NSRecursiveLock *KREH5GGLock(void) {
 static BOOL KREH5GGFail(NSString **error, NSString *message) {
     if (error) *error = message;
     return NO;
+}
+
+static void KREH5GGSetLastErrorLocked(NSString *message) {
+    gH5LastError = [message copy] ?: @"";
+}
+
+NSString *KREH5GGLatestError(void) {
+    NSRecursiveLock *lock = KREH5GGLock();
+    [lock lock];
+    @try {
+        return gH5LastError ?: @"";
+    } @finally {
+        [lock unlock];
+    }
 }
 
 double KREH5GGVersion(void) {
@@ -751,7 +765,7 @@ static NSDictionary<NSString *, id> *KREH5GGNextScanLocked(
     };
 }
 
-static NSDictionary<NSString *, id> *KREH5GGBuildModulesLocked(
+static NSArray<NSDictionary<NSString *, id> *> *KREH5GGBuildModulesLocked(
     pid_t pid, NSString **error) {
     if (!KREExploitReady()) {
         KREH5GGFail(error, @"KRW is not ready; run the exploit first");
@@ -879,6 +893,15 @@ static NSDictionary<NSString *, id> *KREH5GGBuildModulesLocked(
     return [modules copy];
 }
 
+static NSDictionary<NSString *, id> *KREH5GGAnnotateStats(
+    NSDictionary<NSString *, id> *stats, const KREH5GGMatch *match,
+    NSString *value) {
+    NSMutableDictionary<NSString *, id> *out = [stats mutableCopy];
+    out[@"type"] = KREH5GGTypeName(match->type);
+    out[@"value"] = value ?: @"";
+    return [out copy];
+}
+
 static NSDictionary<NSString *, id> *KREH5GGSearchNumberLocked(
     NSString *value, NSString *type, NSString *memoryFrom, NSString *memoryTo,
     uint64_t maxBytes, NSString **error) {
@@ -901,10 +924,15 @@ static NSDictionary<NSString *, id> *KREH5GGSearchNumberLocked(
     NSDictionary<NSString *, id> *stats = nil;
     if (!gH5FirstSearchDone) {
         uint64_t from = 0, to = 0;
-        if (!KREH5GGParseAddress(memoryFrom ?: @"", &from) ||
-            !KREH5GGParseAddress(memoryTo ?: @"", &to) || to == 0) {
-            if (error) *error = @"invalid search range (hex 0x...)";
-            KRELogWrite(@"[h5gg] searchNumber: invalid range");
+        NSString *fromText = KREH5GGTrim(memoryFrom);
+        NSString *toText = KREH5GGTrim(memoryTo);
+        if (fromText.length == 0) fromText = @"0x0";
+        if (toText.length == 0) toText = @"0x8000000000";
+        if (!KREH5GGParseAddress(fromText, &from) ||
+            !KREH5GGParseAddress(toText, &to) || to <= from) {
+            NSString *message = @"invalid search range (hex 0x...)";
+            if (error) *error = message;
+            KRELogFormat(@"[h5gg] searchNumber: %@", message);
             return nil;
         }
         stats = KREH5GGFirstScanLocked(pid, &match, from, to, maxBytes,
@@ -917,6 +945,7 @@ static NSDictionary<NSString *, id> *KREH5GGSearchNumberLocked(
         KRELogFormat(@"[h5gg] search failed: %@", reason ?: @"unknown");
         return nil;
     }
+    stats = KREH5GGAnnotateStats(stats, &match, value);
     KRELogFormat(@"[h5gg] searchNumber %@=%@ [%@..%@] -> %@ hit(s)%@",
         type, value, memoryFrom, memoryTo, stats[@"count"],
         [stats[@"truncated"] boolValue] ? @" (incomplete: budget/time/cap)" : @"");
@@ -932,6 +961,47 @@ NSDictionary<NSString *, id> *KREH5GGSearchNumber(
     @try {
         return KREH5GGSearchNumberLocked(value, type, memoryFrom, memoryTo,
                                          maxBytes, error);
+    } @finally {
+        [lock unlock];
+    }
+}
+
+NSDictionary<NSString *, id> *KREH5GGNext(NSString *value, NSString *type,
+                                          NSString **error) {
+    if (error) *error = nil;
+    NSRecursiveLock *lock = KREH5GGLock();
+    [lock lock];
+    @try {
+        if (!KREExploitReady()) {
+            KREH5GGFail(error, @"KRW is not ready; run the exploit first");
+            return nil;
+        }
+        pid_t pid = KREAttachedPID();
+        if (pid <= 0) {
+            KREH5GGFail(error, @"no target process attached");
+            return nil;
+        }
+        if (!gH5FirstSearchDone) {
+            KREH5GGFail(error, @"no previous search; call searchNumber first");
+            return nil;
+        }
+        KREH5GGMatch match;
+        NSString *reason = nil;
+        if (!KREH5GGParseTarget(value, type, &match, &reason)) {
+            if (error) *error = reason ?: @"invalid value or type";
+            return nil;
+        }
+        NSDictionary<NSString *, id> *stats =
+            KREH5GGNextScanLocked(pid, &match, &reason);
+        if (!stats) {
+            if (error) *error = reason ?: @"next scan failed";
+            return nil;
+        }
+        stats = KREH5GGAnnotateStats(stats, &match, value);
+        KRELogFormat(@"[h5gg] next %@=%@ -> %@ hit(s)%@",
+            type, value, stats[@"count"],
+            [stats[@"truncated"] boolValue] ? @" (time limit)" : @"");
+        return stats;
     } @finally {
         [lock unlock];
     }
@@ -1176,7 +1246,7 @@ BOOL KREH5GGSetValue(pid_t pid, NSString *address, NSString *value,
     @try {
         if (!KREWriteAccessEnabled()) {
             KREH5GGFail(error,
-                @"read-only mode: write access is disabled (opt-in in KRW Engine)");
+                @"read-only mode: write access is disabled (enable via MCP h5gg_write_gate)");
             return NO;
         }
         if (!KREExploitReady()) {
@@ -1224,7 +1294,7 @@ NSInteger KREH5GGEditAll(NSString *value, NSString *typeText,
     @try {
         if (!KREWriteAccessEnabled()) {
             KREH5GGFail(error,
-                @"read-only mode: write access is disabled (opt-in in KRW Engine)");
+                @"read-only mode: write access is disabled (enable via MCP h5gg_write_gate)");
             return 0;
         }
         if (!KREExploitReady()) {
@@ -1254,7 +1324,8 @@ NSInteger KREH5GGEditAll(NSString *value, NSString *typeText,
         for (NSUInteger index = 0; index < gH5ResultCount; ++index) {
             if (KREPMWrite(pid, gH5Results[index], data, NULL)) written++;
         }
-        KRELogFormat(@"[h5gg] editAll %@=%@ -> %ld/%lu written", type, value,
+        KRELogFormat(@"[h5gg] editAll %@=%@ -> %ld/%lu written",
+            KREH5GGTypeName(type), value,
             (long)written, (unsigned long)gH5ResultCount);
         return written;
     } @finally {
@@ -1357,34 +1428,9 @@ NSArray<NSDictionary<NSString *, id> *> *KREH5GGLocalScripts(void) {
     NSRecursiveLock *lock = KREH5GGLock();
     [lock lock];
     @try {
-        NSFileManager *manager = [NSFileManager defaultManager];
-        NSString *documents = [NSHomeDirectory()
-            stringByAppendingPathComponent:@"Documents"];
-        NSMutableArray<NSDictionary<NSString *, id> *> *results =
-            [NSMutableArray array];
-        NSMutableSet<NSString *> *seen = [NSMutableSet set];
-        NSArray<NSString *> *directories = @[
-            [documents stringByAppendingPathComponent:@"scripts"],
-            [documents stringByAppendingPathComponent:@"www"],
-            documents,
-        ];
-        for (NSString *directory in directories) {
-            NSArray<NSString *> *files =
-                [manager contentsOfDirectoryAtPath:directory error:nil];
-            for (NSString *file in [files sortedArrayUsingSelector:
-                                    @selector(compare:)]) {
-                if ([file hasPrefix:@"_"]) continue;
-                NSString *lower = file.lowercaseString;
-                if (![lower hasSuffix:@".js"] && ![lower hasSuffix:@".html"]) {
-                    continue;
-                }
-                NSString *path = [directory stringByAppendingPathComponent:file];
-                if ([seen containsObject:path]) continue;
-                [seen addObject:path];
-                [results addObject:@{@"name": file, @"path": path}];
-            }
-        }
-        return results;
+        // Documents/scripts (+ www/Documents) AND the bundled default_scripts
+        // directory; /ui/scripts returns the same catalog with loopback URLs.
+        return KREH5GGUIListScripts();
     } @finally {
         [lock unlock];
     }
@@ -1408,12 +1454,111 @@ static double KREH5GGNumberArg(NSArray *args, NSUInteger index) {
     return 0;
 }
 
-static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
+static NSString *KREH5GGNormalizeCommand(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class]) return @"";
+    NSString *cmd = KREH5GGTrim(raw);
+    if (!cmd.length) return @"";
+    if ([cmd hasPrefix:@"h5gg."] || [cmd hasPrefix:@"krw."]) return cmd;
+    return [@"h5gg." stringByAppendingString:cmd];
+}
+
+static id KREH5GGDictValue(NSDictionary *dict, NSArray<NSString *> *keys) {
+    for (NSString *key in keys) {
+        id value = dict[key];
+        if (value && ![value isKindOfClass:NSNull.class]) return value;
+    }
+    return nil;
+}
+
+// Accepts H5GG-style positional arrays ("args":[...]) as well as named
+// objects ({"value":"100","type":"I32","low":"0x0","high":"0x80000000"}) or
+// top-level request fields, and maps them to the positional array that the
+// command handlers below expect.
+static NSArray *KREH5GGNormalizeArgs(NSString *cmd, id rawArgs) {
+    if ([rawArgs isKindOfClass:NSArray.class]) return rawArgs;
+    if ([rawArgs isKindOfClass:NSDictionary.class]) {
+        NSDictionary *d = rawArgs;
+        if ([cmd isEqualToString:@"h5gg.searchNumber"] ||
+            [cmd isEqualToString:@"h5gg.searchExact"]) {
+            return @[
+                KREH5GGDictValue(d, @[@"value", @"val", @"number"]) ?: @"",
+                KREH5GGDictValue(d, @[@"type", @"datatype"]) ?: @"",
+                KREH5GGDictValue(d, @[@"low", @"from", @"memoryFrom", @"start"]) ?: @"",
+                KREH5GGDictValue(d, @[@"high", @"to", @"memoryTo", @"end"]) ?: @"",
+            ];
+        }
+        if ([cmd isEqualToString:@"h5gg.next"] ||
+            [cmd isEqualToString:@"h5gg.searchNearby"]) {
+            NSMutableArray *out = [NSMutableArray array];
+            [out addObject:KREH5GGDictValue(d, @[@"value", @"val"]) ?: @""];
+            [out addObject:KREH5GGDictValue(d, @[@"type", @"datatype"]) ?: @""];
+            if ([cmd isEqualToString:@"h5gg.searchNearby"]) {
+                [out addObject:KREH5GGDictValue(d, @[@"range", @"rangeHex", @"nearbyRange"]) ?: @""];
+            }
+            return out;
+        }
+        if ([cmd isEqualToString:@"h5gg.getValue"]) {
+            return @[
+                KREH5GGDictValue(d, @[@"addr", @"address"]) ?: @"",
+                KREH5GGDictValue(d, @[@"type", @"datatype"]) ?: @"",
+            ];
+        }
+        if ([cmd isEqualToString:@"h5gg.setValue"]) {
+            return @[
+                KREH5GGDictValue(d, @[@"addr", @"address"]) ?: @"",
+                KREH5GGDictValue(d, @[@"value", @"val"]) ?: @"",
+                KREH5GGDictValue(d, @[@"type", @"datatype"]) ?: @"",
+            ];
+        }
+        if ([cmd isEqualToString:@"h5gg.editAll"]) {
+            return @[
+                KREH5GGDictValue(d, @[@"value", @"val"]) ?: @"",
+                KREH5GGDictValue(d, @[@"type", @"datatype"]) ?: @"",
+            ];
+        }
+        if ([cmd isEqualToString:@"h5gg.getResults"]) {
+            return @[
+                KREH5GGDictValue(d, @[@"count", @"maxCount", @"max"]) ?: @0,
+                KREH5GGDictValue(d, @[@"skip", @"skipCount"]) ?: @0,
+            ];
+        }
+        if ([cmd isEqualToString:@"h5gg.getRangesList"]) {
+            return @[KREH5GGDictValue(d, @[@"filter", @"module", @"name"]) ?: @""];
+        }
+        if ([cmd isEqualToString:@"h5gg.getProcList"]) {
+            return @[KREH5GGDictValue(d, @[@"filter", @"name", @"search"]) ?: @""];
+        }
+        if ([cmd isEqualToString:@"h5gg.setTargetProc"]) {
+            id value = KREH5GGDictValue(d, @[@"pid", @"name", @"process", @"target"]);
+            return value ? @[value] : @[];
+        }
+        if ([cmd isEqualToString:@"h5gg.setFloatTolerance"]) {
+            return @[KREH5GGDictValue(d, @[@"tolerance", @"value"]) ?: @""];
+        }
+        if ([cmd isEqualToString:@"h5gg.require"]) {
+            return @[KREH5GGDictValue(d, @[@"minver", @"version", @"min"]) ?: @0];
+        }
+        if ([cmd isEqualToString:@"h5gg.overlayLog"]) {
+            return @[KREH5GGDictValue(d, @[@"message", @"msg"]) ?: @""];
+        }
+        return @[];
+    }
+    if (rawArgs && ![rawArgs isKindOfClass:NSNull.class]) return @[rawArgs];
+    return @[];
+}
+
+static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
+    if (![cmd isKindOfClass:NSString.class]) return NSNull.null;
+    KREH5GGSetLastErrorLocked(@"");
+
     if ([cmd isEqualToString:@"h5gg.require"]) {
         double minimum = KREH5GGNumberArg(args, 0);
         if (kKREH5GGVersionNumber < minimum) {
-            KRELogFormat(@"[h5gg] require(%g) failed: engine version is %g",
-                minimum, kKREH5GGVersionNumber);
+            NSString *message = [NSString stringWithFormat:
+                @"require(%g) failed: engine version is %g",
+                minimum, kKREH5GGVersionNumber];
+            KREH5GGSetLastErrorLocked(message);
+            KRELogFormat(@"[h5gg] %@", message);
             return @NO;
         }
         return @YES;
@@ -1423,41 +1568,73 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
         float tolerance = 0;
         if (!KREH5GGParseFloat(text, &tolerance) || !(tolerance >= 0) ||
             isinf(tolerance)) {
+            KREH5GGSetLastErrorLocked(@"invalid float tolerance");
             KRELogWrite(@"[h5gg] setFloatTolerance: invalid value");
             return NSNull.null;
         }
         gH5FloatTolerance = tolerance;
         return NSNull.null;
     }
-    if ([cmd isEqualToString:@"h5gg.searchNumber"]) {
+    if ([cmd isEqualToString:@"h5gg.searchNumber"] ||
+        [cmd isEqualToString:@"h5gg.searchExact"]) {
         NSString *error = nil;
-        KREH5GGSearchNumberLocked(KREH5GGStringArg(args, 0),
-                                  KREH5GGStringArg(args, 1),
-                                  KREH5GGStringArg(args, 2),
-                                  KREH5GGStringArg(args, 3), 0, &error);
-        return NSNull.null;
+        NSDictionary<NSString *, id> *stats = KREH5GGSearchNumberLocked(
+            KREH5GGStringArg(args, 0), KREH5GGStringArg(args, 1),
+            KREH5GGStringArg(args, 2), KREH5GGStringArg(args, 3), 0, &error);
+        if (!stats) {
+            KREH5GGSetLastErrorLocked(error ?: @"scan failed");
+            return NSNull.null;
+        }
+        return stats;
+    }
+    if ([cmd isEqualToString:@"h5gg.next"]) {
+        NSString *error = nil;
+        NSDictionary<NSString *, id> *stats = KREH5GGNext(
+            KREH5GGStringArg(args, 0), KREH5GGStringArg(args, 1), &error);
+        if (!stats) {
+            KREH5GGSetLastErrorLocked(error ?: @"next scan failed");
+            return NSNull.null;
+        }
+        return stats;
     }
     if ([cmd isEqualToString:@"h5gg.searchNearby"]) {
         NSString *error = nil;
-        KREH5GGSearchNearby(KREH5GGStringArg(args, 0),
-                            KREH5GGStringArg(args, 1),
-                            KREH5GGStringArg(args, 2), &error);
-        return NSNull.null;
+        NSDictionary<NSString *, id> *stats = KREH5GGSearchNearby(
+            KREH5GGStringArg(args, 0), KREH5GGStringArg(args, 1),
+            KREH5GGStringArg(args, 2), &error);
+        if (!stats) {
+            KREH5GGSetLastErrorLocked(error ?: @"nearby scan failed");
+            return NSNull.null;
+        }
+        return stats;
     }
     if ([cmd isEqualToString:@"h5gg.getValue"]) {
+        NSString *error = nil;
         NSString *value = KREH5GGGetValue(0, KREH5GGStringArg(args, 0),
-                                          KREH5GGStringArg(args, 1), NULL);
+                                          KREH5GGStringArg(args, 1), &error);
+        if (error.length) {
+            KREH5GGSetLastErrorLocked(error);
+            return @"";
+        }
         return value ?: @"";
     }
     if ([cmd isEqualToString:@"h5gg.setValue"]) {
+        NSString *error = nil;
         BOOL ok = KREH5GGSetValue(0, KREH5GGStringArg(args, 0),
                                   KREH5GGStringArg(args, 1),
-                                  KREH5GGStringArg(args, 2), NULL);
+                                  KREH5GGStringArg(args, 2), &error);
+        if (!ok) {
+            KREH5GGSetLastErrorLocked(error ?: @"setValue failed");
+        }
         return @(ok);
     }
     if ([cmd isEqualToString:@"h5gg.editAll"]) {
+        NSString *error = nil;
         NSInteger count = KREH5GGEditAll(KREH5GGStringArg(args, 0),
-                                         KREH5GGStringArg(args, 1), NULL);
+                                         KREH5GGStringArg(args, 1), &error);
+        if (error.length) {
+            KREH5GGSetLastErrorLocked(error);
+        }
         return @(count);
     }
     if ([cmd isEqualToString:@"h5gg.getResults"]) {
@@ -1466,10 +1643,12 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
         return KREH5GGGetResults(maxCount, skipCount) ?: @[];
     }
     if ([cmd isEqualToString:@"h5gg.getResultsCount"]) {
-        return @(KREH5GGResultsCount());
+        return @(gH5ResultCount);
     }
     if ([cmd isEqualToString:@"h5gg.clearResults"]) {
-        KREH5GGClearResults();
+        KREH5GGResetResultsLocked();
+        gH5RangesCache = nil;
+        gH5RangesPid = 0;
         return NSNull.null;
     }
     if ([cmd isEqualToString:@"h5gg.getRangesList"]) {
@@ -1477,7 +1656,9 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
         NSArray<NSDictionary<NSString *, id> *> *rows =
             KREH5GGRangesList(0, KREH5GGStringArg(args, 0), &error);
         if (!rows) {
-            KRELogFormat(@"[h5gg] getRangesList failed: %@", error ?: @"unknown");
+            KREH5GGSetLastErrorLocked(error ?: @"getRangesList failed");
+            KRELogFormat(@"[h5gg] getRangesList failed: %@",
+                         error ?: @"unknown");
             return @[];
         }
         return rows;
@@ -1485,229 +1666,194 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
     if ([cmd isEqualToString:@"h5gg.getLocalScripts"]) {
         return KREH5GGLocalScripts() ?: @[];
     }
+    if ([cmd isEqualToString:@"h5gg.getVmRegions"]) {
+        if (!KREExploitReady()) {
+            KREH5GGSetLastErrorLocked(@"KRW is not ready; run run_exploit first");
+            return @[];
+        }
+        pid_t pid = KREAttachedPID();
+        if (pid <= 0) {
+            KREH5GGSetLastErrorLocked(@"no target process attached");
+            return @[];
+        }
+        NSString *error = nil;
+        NSArray<NSDictionary<NSString *, id> *> *regions =
+            KRERegions(pid, &error);
+        if (!regions) {
+            KREH5GGSetLastErrorLocked(error ?: @"region listing failed");
+            KRELogFormat(@"[h5gg] getVmRegions failed: %@",
+                         error ?: @"unknown");
+            return @[];
+        }
+        NSMutableArray<NSDictionary<NSString *, id> *> *rows =
+            [NSMutableArray arrayWithCapacity:regions.count];
+        for (NSDictionary<NSString *, id> *region in regions) {
+            uint64_t start = [region[@"start"] unsignedLongLongValue];
+            uint64_t end = [region[@"end"] unsignedLongLongValue];
+            [rows addObject:@{
+                @"start": [NSString stringWithFormat:@"0x%llX", start],
+                @"end": [NSString stringWithFormat:@"0x%llX", end],
+                @"size": region[@"size"] ?: @0,
+                @"prot": region[@"prot"] ?: @0,
+                @"protString": region[@"protString"] ?: @"---",
+                @"isSubMap": region[@"isSubMap"] ?: @NO,
+            }];
+        }
+        return rows;
+    }
     if ([cmd isEqualToString:@"h5gg.pickScriptFile"]) {
-        KRELogWrite(@"[h5gg] pickScriptFile is not supported in KRW Engine; use Documents/scripts or MCP load_js");
+        KREH5GGSetLastErrorLocked(@"pickScriptFile is not supported; use MCP load_js/save_script or Documents/scripts");
+        KRELogWrite(@"[h5gg] pickScriptFile is not supported; use Documents/scripts or MCP load_js");
         return NSNull.null;
     }
     if ([cmd isEqualToString:@"h5gg.getProcList"]) {
-        if (!KREExploitReady()) return NSNull.null;
+        if (!KREExploitReady()) {
+            KREH5GGSetLastErrorLocked(@"KRW is not ready; run the exploit first");
+            return NSNull.null;
+        }
         NSString *error = nil;
+        NSString *filter = KREH5GGTrim(KREH5GGStringArg(args, 0));
         NSArray<NSDictionary<NSString *, id> *> *list =
-            KRESnapshotProcesses(&error);
+            KRESnapshotProcessesMatching(filter.length ? filter : nil, &error);
         if (!list) {
+            KREH5GGSetLastErrorLocked(error ?: @"process listing failed");
             KRELogFormat(@"[h5gg] getProcList failed: %@", error ?: @"unknown");
             return NSNull.null;
         }
-        NSString *filter = KREH5GGTrim(KREH5GGStringArg(args, 0));
         NSMutableArray<NSDictionary<NSString *, id> *> *rows =
             [NSMutableArray arrayWithCapacity:list.count];
         for (NSDictionary<NSString *, id> *process in list) {
             NSString *name = process[@"name"] ?: @"?";
             NSNumber *pid = process[@"pid"] ?: @0;
-            // kernel_task (pid 0) has no user pmap and is never a valid target.
             if ([pid intValue] <= 0) continue;
-            if (filter.length &&
-                ![name isEqualToString:filter] &&
-                ![name localizedCaseInsensitiveContainsString:filter]) {
-                continue;
-            }
-            [rows addObject:@{@"pid": pid, @"name": name}];
+            [rows addObject:@{
+                @"pid": pid,
+                @"name": name,
+                @"uid": process[@"uid"] ?: @0,
+                @"gid": process[@"gid"] ?: @0,
+                @"kaddr": process[@"proc"] ?: @"0x0",
+            }];
         }
         return rows;
     }
     if ([cmd isEqualToString:@"h5gg.setTargetProc"]) {
-        if (!KREExploitReady()) return @NO;
-        NSInteger pid = (NSInteger)KREH5GGNumberArg(args, 0);
-        if (pid <= 0) {
-            KRELogWrite(@"[h5gg] kernel_task (pid 0) is not supported; select an app process such as SpringBoard or the game");
+        if (!KREExploitReady()) {
+            KREH5GGSetLastErrorLocked(@"KRW is not ready; run the exploit first");
+            return @NO;
+        }
+        NSString *argText = KREH5GGTrim(KREH5GGStringArg(args, 0));
+        if (!argText.length) {
+            KREH5GGSetLastErrorLocked(@"missing pid or process name");
+            return @NO;
+        }
+        long long numericPid = 0;
+        BOOL numeric = NO;
+        {
+            const char *text = argText.UTF8String;
+            int base = ([argText hasPrefix:@"0x"] || [argText hasPrefix:@"0X"])
+                ? 16 : 10;
+            errno = 0;
+            char *end = NULL;
+            numericPid = strtoll(text, &end, base);
+            if (errno == 0 && end && end != text && *end == '\0') {
+                numeric = YES;
+            }
+        }
+        if (numeric && numericPid <= 0) {
+            NSString *message = @"kernel_task (pid 0) is not supported; select an app process";
+            KREH5GGSetLastErrorLocked(message);
+            KRELogFormat(@"[h5gg] %@", message);
             return @NO;
         }
         NSString *error = nil;
         NSArray<NSDictionary<NSString *, id> *> *list =
-            KRESnapshotProcesses(&error);
-        if (!list) return @NO;
-        NSString *foundName = nil;
-        for (NSDictionary<NSString *, id> *process in list) {
-            if ([process[@"pid"] intValue] == (int)pid) {
-                foundName = process[@"name"] ?: @"?";
-                break;
+            KRESnapshotProcessesMatching(nil, &error);
+        if (!list) {
+            KREH5GGSetLastErrorLocked(error ?: @"process listing failed");
+            return @NO;
+        }
+        NSDictionary<NSString *, id> *chosen = nil;
+        if (numeric) {
+            for (NSDictionary<NSString *, id> *process in list) {
+                if ([process[@"pid"] longLongValue] == numericPid) {
+                    chosen = process;
+                    break;
+                }
+            }
+        } else {
+            // Name lookup: exact match first, then case-insensitive exact,
+            // then case-insensitive substring (first pid-sorted match).
+            for (int pass = 0; pass < 3 && !chosen; ++pass) {
+                for (NSDictionary<NSString *, id> *process in list) {
+                    NSString *name = [process[@"name"] isKindOfClass:NSString.class]
+                        ? process[@"name"] : @"";
+                    if (pass == 0 && [name isEqualToString:argText]) {
+                        chosen = process;
+                        break;
+                    }
+                    if (pass == 1 &&
+                        [name caseInsensitiveCompare:argText] == NSOrderedSame) {
+                        chosen = process;
+                        break;
+                    }
+                    if (pass == 2 &&
+                        [name localizedCaseInsensitiveContainsString:argText]) {
+                        chosen = process;
+                        break;
+                    }
+                }
             }
         }
-        if (!foundName) return @NO;
+        if (!chosen) {
+            NSString *message = [NSString stringWithFormat:
+                @"process not found: %@", argText];
+            KREH5GGSetLastErrorLocked(message);
+            KRELogFormat(@"[h5gg] setTargetProc %@", message);
+            return @NO;
+        }
+        pid_t pid = (pid_t)[chosen[@"pid"] intValue];
+        if (pid <= 0) {
+            KREH5GGSetLastErrorLocked(@"invalid target pid");
+            return @NO;
+        }
+        NSString *foundName = chosen[@"name"] ?: @"?";
+        NSNumber *foundUID = chosen[@"uid"] ?: @0;
+        NSNumber *foundGID = chosen[@"gid"] ?: @0;
+        uint64_t foundKaddr = 0;
+        {
+            NSString *kaddrText = chosen[@"proc"];
+            if ([kaddrText isKindOfClass:NSString.class]) {
+                KREParseHexUInt64(kaddrText, &foundKaddr);
+            }
+        }
         KREH5GGResetResultsLocked();
         gH5RangesCache = nil;
         gH5RangesPid = 0;
-        KRESetAttachedProcess((pid_t)pid, foundName);
+        KRESetAttachedProcessInfo(pid, foundName,
+                                  foundUID.unsignedIntValue,
+                                  foundGID.unsignedIntValue, foundKaddr);
+        KRELogFormat(@"[h5gg] setTargetProc pid=%d name=%@ (arg=%@)",
+            (int)pid, foundName, argText);
         return @YES;
     }
     if ([cmd isEqualToString:@"h5gg.makeTweak"]) {
-        return @"KRW Engine is a non-jailbreak external engine and cannot build dylib tweaks. Use Documents/scripts or the MCP load_html/load_js tools instead.";
+        return @"KRW Engine is a non-jailbreak external engine and cannot build dylib tweaks. Use Documents/scripts or MCP load_js/save_script.";
     }
     if ([cmd isEqualToString:@"h5gg.loadPlugin"]) {
-        KRELogWrite(@"[h5gg] loadPlugin is not supported in KRW Engine");
+        KREH5GGSetLastErrorLocked(@"loadPlugin is not supported");
+        KRELogWrite(@"[h5gg] loadPlugin is not supported");
         return NSNull.null;
     }
     if ([cmd isEqualToString:@"h5gg.setWindowVisible"]) {
         return NSNull.null;
-    }
-    if ([cmd isEqualToString:@"h5gg.overlay.toggleMenu"]) {
-        NSString *error = nil;
-        BOOL ok = KREHudToggleMenu(&error);
-        if (!ok) {
-            KRELogFormat(@"[overlay-ui] toggleMenu failed: %@",
-                         error ?: @"unknown error");
-        }
-        return @(ok);
-    }
-    if ([cmd isEqualToString:@"h5gg.overlay.setMenuVisible"]) {
-        BOOL visible = args.count > 0 && [args[0] isKindOfClass:NSNumber.class]
-            ? [args[0] boolValue] : NO;
-        if (args.count > 0 && [args[0] isKindOfClass:NSString.class]) {
-            visible = [args[0] boolValue] ||
-                [args[0] caseInsensitiveCompare:@"true"] == NSOrderedSame;
-        }
-        NSString *error = nil;
-        BOOL ok = KREHudSetMenuVisible(visible, &error);
-        if (!ok) {
-            KRELogFormat(@"[overlay-ui] setMenuVisible(%d) failed: %@",
-                         visible ? 1 : 0, error ?: @"unknown error");
-        }
-        return @(ok);
-    }
-    if ([cmd isEqualToString:@"h5gg.overlay.setIconVisible"]) {
-        BOOL visible = args.count > 0 && [args[0] isKindOfClass:NSNumber.class]
-            ? [args[0] boolValue] : NO;
-        if (args.count > 0 && [args[0] isKindOfClass:NSString.class]) {
-            visible = [args[0] boolValue] ||
-                [args[0] caseInsensitiveCompare:@"true"] == NSOrderedSame;
-        }
-        NSString *error = nil;
-        BOOL ok = KREHudShowLauncherIcon(visible, &error);
-        if (!ok) {
-            KRELogFormat(@"[overlay-ui] setIconVisible(%d) failed: %@",
-                         visible ? 1 : 0, error ?: @"unknown error");
-        }
-        return @(ok);
-    }
-    if ([cmd isEqualToString:@"h5gg.overlay.status"]) {
-        return KREHudStatus();
-    }
-    if ([cmd isEqualToString:@"h5gg.overlay.showConfirm"]) {
-        NSString *error = nil;
-        BOOL ok = KREHudShowConfirmMenu(&error);
-        if (!ok) {
-            KRELogFormat(@"[overlay-ui] showConfirm failed: %@",
-                         error ?: @"unknown error");
-        }
-        return @(ok);
-    }
-    if ([cmd isEqualToString:@"h5gg.overlay.confirm"]) {
-        NSString *action = KREH5GGStringArg(args, 0);
-        NSString *error = nil;
-        BOOL ok = KREHudConfirmAction(action, &error);
-        if (!ok) {
-            KRELogFormat(@"[overlay-ui] confirm(%@) failed: %@",
-                         action ?: @"", error ?: @"unknown error");
-        }
-        return @(ok);
     }
     if ([cmd isEqualToString:@"h5gg.overlayLog"]) {
         NSString *message = KREH5GGStringArg(args, 0);
         if (message.length > 1024) {
             message = [message substringToIndex:1024];
         }
-        KRELogFormat(@"[overlay-ui] %@", message ?: @"");
+        KRELogFormat(@"[h5gg] ui: %@", message ?: @"");
         return @YES;
-    }
-    if ([cmd isEqualToString:@"h5gg.overlay.setMenuRect"]) {
-        KRELogFormat(@"[overlay-ui] setMenuRect(%g,%g,%g,%g) accepted (fixed layout in v0.5)",
-            KREH5GGNumberArg(args, 0), KREH5GGNumberArg(args, 1),
-            KREH5GGNumberArg(args, 2), KREH5GGNumberArg(args, 3));
-        return @YES;
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.enable"]) {
-        BOOL enable = NO;
-        if (args.count > 0) {
-            id value = args[0];
-            if ([value isKindOfClass:NSNumber.class]) enable = [value boolValue];
-            else if ([value isKindOfClass:NSString.class])
-                enable = [value boolValue] ||
-                    [value caseInsensitiveCompare:@"true"] == NSOrderedSame;
-        }
-        NSString *error = nil;
-        if (!KREHudEnable(enable, &error)) {
-            KRELogFormat(@"[h5gg] hud.enable(%d) failed: %@", enable ? 1 : 0,
-                         error ?: @"unknown error");
-        }
-        return @(KREHudEnabled());
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.ready"]) {
-        return @(KREHudReady());
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.clear"]) {
-        KREHudClearStaging();
-        return NSNull.null;
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.box"]) {
-        double x = KREH5GGNumberArg(args, 0);
-        double y = KREH5GGNumberArg(args, 1);
-        double w = KREH5GGNumberArg(args, 2);
-        double h = KREH5GGNumberArg(args, 3);
-        NSString *color = KREH5GGStringArg(args, 4);
-        BOOL hasThickness = args.count > 5 &&
-            ![args[5] isKindOfClass:NSNull.class];
-        double thickness = hasThickness ? KREH5GGNumberArg(args, 5) : 0;
-        return @(KREHudStageBox(x, y, w, h, color, thickness,
-                                hasThickness));
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.text"]) {
-        double x = KREH5GGNumberArg(args, 0);
-        double y = KREH5GGNumberArg(args, 1);
-        NSString *text = KREH5GGStringArg(args, 2);
-        NSString *color = KREH5GGStringArg(args, 3);
-        BOOL hasSize = args.count > 4 &&
-            ![args[4] isKindOfClass:NSNull.class];
-        double size = hasSize ? KREH5GGNumberArg(args, 4) : 0;
-        return @(KREHudStageText(x, y, text, color, size, hasSize));
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.line"]) {
-        double x1 = KREH5GGNumberArg(args, 0);
-        double y1 = KREH5GGNumberArg(args, 1);
-        double x2 = KREH5GGNumberArg(args, 2);
-        double y2 = KREH5GGNumberArg(args, 3);
-        NSString *color = KREH5GGStringArg(args, 4);
-        BOOL hasThickness = args.count > 5 &&
-            ![args[5] isKindOfClass:NSNull.class];
-        double thickness = hasThickness ? KREH5GGNumberArg(args, 5) : 0;
-        return @(KREHudStageLine(x1, y1, x2, y2, color, thickness,
-                                 hasThickness));
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.commit"]) {
-        NSString *error = nil;
-        BOOL ok = KREHudCommit(&error);
-        if (!ok) {
-            KRELogFormat(@"[h5gg] hud.commit failed: %@",
-                         error ?: @"unknown error");
-        }
-        return @(ok);
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.startLoop"]) {
-        NSString *loopId = KREH5GGStringArg(args, 0);
-        double ms = KREH5GGNumberArg(args, 1);
-        NSString *error = nil;
-        BOOL ok = KREHudStartJSLoop(loopId, ms, &error);
-        if (!ok) {
-            KRELogFormat(@"[h5gg] hud.startLoop failed: %@",
-                         error ?: @"unknown error");
-        }
-        return @(ok);
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.stopLoop"]) {
-        return @(KREHudStopLoop(KREH5GGStringArg(args, 0)));
-    }
-    if ([cmd isEqualToString:@"h5gg.hud.getSize"]) {
-        CGSize size = UIScreen.mainScreen.bounds.size;
-        return @{@"width": @(size.width), @"height": @(size.height)};
     }
     if ([cmd isEqualToString:@"krw.status"]) {
         KRWInfo info = krw_info();
@@ -1719,46 +1865,114 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
             @"writeEnabled": @(KREWriteAccessEnabled()),
             @"attachedPid": @(KREAttachedPID()),
             @"attachedName": KREAttachedName() ?: @"",
+            @"attachedUid": @(KREAttachedUID()),
+            @"attachedGid": @(KREAttachedGID()),
+            @"attachedKaddr": [NSString stringWithFormat:@"0x%llx",
+                KREAttachedKaddr()],
             @"kernelBase": @(info.kernelBase),
             @"kernelSlide": @(info.kernelSlide),
-            @"resultCount": @(KREH5GGResultsCount()),
-            @"scanBudget": @(KREH5GGScanBudget()),
+            @"resultCount": @(gH5ResultCount),
+            @"scanBudget": @(gH5ScanBudget),
+            @"lastError": gH5LastError ?: @"",
         };
     }
     if ([cmd isEqualToString:@"krw.setScanBudget"]) {
         uint64_t bytes = (uint64_t)KREH5GGNumberArg(args, 0);
-        KREH5GGSetScanBudget(bytes);
-        return @(KREH5GGScanBudget());
+        if (bytes == 0) bytes = kKREH5GGDefaultScanBudget;
+        if (bytes > kKREH5GGMaxScanBudget) bytes = kKREH5GGMaxScanBudget;
+        if (bytes < kKREH5GGPageSize) bytes = kKREH5GGPageSize;
+        gH5ScanBudget = bytes & ~(kKREH5GGPageSize - 1);
+        return @(gH5ScanBudget);
     }
+    if ([cmd isEqualToString:@"krw.scanBudget"]) {
+        return @(gH5ScanBudget);
+    }
+    if ([cmd isEqualToString:@"krw.lastError"]) {
+        return gH5LastError ?: @"";
+    }
+    if ([cmd isEqualToString:@"krw.pmSelfTest"]) {
+        NSString *error = nil;
+        BOOL passed = KREPMSelfTest(&error);
+        if (!passed) {
+            KREH5GGSetLastErrorLocked(error ?: @"pm self-test failed");
+        }
+        return @{
+            @"ok": @(passed),
+            @"error": error ?: @"",
+            @"writeEnabled": @(KREWriteAccessEnabled()),
+            @"attachedPid": @(KREAttachedPID()),
+            @"attachedName": KREAttachedName() ?: @"",
+        };
+    }
+    KREH5GGSetLastErrorLocked([NSString stringWithFormat:@"unknown command: %@", cmd]);
     KRELogFormat(@"[h5gg] unknown command: %@", cmd);
     return NSNull.null;
 }
 
-NSString *KREH5GGHandlePrompt(NSString *payload) {
+id KREH5GGDispatchCommand(NSString *cmd, id args) {
     NSRecursiveLock *lock = KREH5GGLock();
     [lock lock];
     @try {
-        id result = NSNull.null;
-        NSData *data = [payload dataUsingEncoding:NSUTF8StringEncoding];
-        id object = data ? [NSJSONSerialization JSONObjectWithData:data
-                                                          options:0
-                                                            error:NULL] : nil;
-        if ([object isKindOfClass:NSDictionary.class]) {
-            NSString *cmd = object[@"cmd"];
-            NSArray *args = [object[@"args"] isKindOfClass:NSArray.class] ?
-                object[@"args"] : @[];
-            if ([cmd isKindOfClass:NSString.class]) {
-                result = KREH5GGDispatchCommand(cmd, args) ?: NSNull.null;
-            }
-        }
-        NSError *jsonError = nil;
-        NSData *output = [NSJSONSerialization dataWithJSONObject:result
-                                                         options:NSJSONWritingFragmentsAllowed
-                                                           error:&jsonError];
-        if (!output) return @"null";
-        return [[NSString alloc] initWithData:output
-                                     encoding:NSUTF8StringEncoding] ?: @"null";
+        NSString *normalized = KREH5GGNormalizeCommand(cmd);
+        if (!normalized.length) return NSNull.null;
+        NSArray *array = KREH5GGNormalizeArgs(normalized, args);
+        return KREH5GGDispatchCommandLocked(normalized, array) ?: NSNull.null;
     } @finally {
         [lock unlock];
     }
+}
+
+id KREH5GGCall(NSString *cmd, id args) {
+    return KREH5GGDispatchCommand(cmd, args) ?: NSNull.null;
+}
+
+void KREH5GGResetEngineState(void) {
+    NSRecursiveLock *lock = KREH5GGLock();
+    [lock lock];
+    @try {
+        KREH5GGResetResultsLocked();
+        gH5RangesCache = nil;
+        gH5RangesPid = 0;
+        gH5FloatTolerance = 0.0f;
+        gH5ScanBudget = kKREH5GGDefaultScanBudget;
+        KREH5GGSetLastErrorLocked(@"");
+    } @finally {
+        [lock unlock];
+    }
+    KRESetWriteAccess(NO);
+    KRESetAttachedProcess(0, nil);
+}
+
+NSString *KREH5GGHandlePrompt(NSString *payload) {
+    id result = NSNull.null;
+    NSData *data = [payload dataUsingEncoding:NSUTF8StringEncoding];
+    id object = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                       options:0
+                                                         error:NULL] : nil;
+    if ([object isKindOfClass:NSDictionary.class]) {
+        NSDictionary *request = object;
+        NSString *cmd = [request[@"cmd"] isKindOfClass:NSString.class] ?
+            request[@"cmd"] : nil;
+        if (cmd.length) {
+            id args = request[@"args"];
+            if (!args) {
+                NSMutableDictionary *rest = [request mutableCopy];
+                [rest removeObjectForKey:@"cmd"];
+                [rest removeObjectForKey:@"args"];
+                args = rest.count ? rest : nil;
+            }
+            result = KREH5GGCall(cmd, args) ?: NSNull.null;
+        } else {
+            KRELogWrite(@"[h5gg] invalid prompt command payload");
+        }
+    } else if (object) {
+        KRELogWrite(@"[h5gg] invalid prompt command payload (not a JSON object)");
+    }
+    NSError *jsonError = nil;
+    NSData *output = [NSJSONSerialization dataWithJSONObject:result
+                                                     options:NSJSONWritingFragmentsAllowed
+                                                       error:&jsonError];
+    if (!output) return @"null";
+    return [[NSString alloc] initWithData:output
+                                 encoding:NSUTF8StringEncoding] ?: @"null";
 }

@@ -1749,3 +1749,124 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - Loopback HTTP ビーコンが SpringBoard 内 WKWebView（`loadHTMLString:baseURL:http://127.0.0.1:port/`）から届くか（ATS/ローカルネットワーク制限、WebContent のネットワーク権限、`new Image()` ビーコンの可否）。届かない場合は `NSAllowsLocalNetworking` や `loadRequest:` でサーバ配信 HTML を読み込む方式を検討。C2 でアプリが背景 suspend された場合 `TICK` が止まる（HUD 自体の描画継続とは別）。
 - 白/黒不安定の原因が held pump か WebContent か opaque 層かの確定（C2/light/heavy/HTTP ログで切り分け）。
 - ネイティブ UIView/UILabel HUD（透明・パススルー）の折衷案実装と、アプリ側 WebView メニューの再構築は次段。
+
+## 24. H5GG 互換フロントエンド + `/h5gg` ブリッジ + エンジン接続 + オーバーレイ配信（G1/G2, branch `h5gg-bridge`）
+
+### 24.1 目的と構成（オーナー決定）
+
+- フロントは **H5GG のような JS API（`h5gg.*`）を使い、アプリ内ブリッジを叩く機構**。H5GG の HTML/JS UI（日本語 `Index-ja.html`）を改造して同梱する。
+- H5GG の JS は WebContent サンドボックス内で直接メモリを読めないため、**ブリッジ = アプリ内ループバック HTTP サーバ（127.0.0.1:18765..18784）+ アプリ内エンジン（Cyanide KRW）**。JS shim が sync XHR で `http://127.0.0.1:<port>/h5gg` に `{"cmd":"...","args":[...]}` を POST し、アプリが実行して JSON を返す。
+- ゲームプロセスには注入しない（kernel R/W のみ）。既存の MCP サーバ（0.0.0.0:8765）と既存 16 ツール（`test_c2` 等）は維持。
+- ベース: `origin/mcp-eval` 最新（`9b1e93f`）から `h5gg-bridge` ブランチを切る（`mcp-eval` / `bobtail` は未変更）。目標 Release は新タグ **`hosted-cyanide-h5gg`**。
+
+### 24.2 エンジン接続（Cyanide KRW と整合、混成なし）
+
+旧 `engine_mem.m` / `engine_process.m` / `h5gg_engine.m` / `engine_bridge.m` は旧 krw-engine 前提（`krw_physical_aperture_globals`、`RCDemoLayout` / `demo_target`）で Xcode target に入っていなかった。今回は **krw-engine-v2 の実装（iOS 27 xnu-13432 vm_map レイアウト + 42-bit pmap walk + H5GG エンジン）を Cyanide のベンダー KRW スタックへ移植**し、target に追加した。`sources/krw`（旧 krw-engine）はコンパイルしていない。
+
+- `app/engine_mem.{h,m}`:
+  - 読み書きは Cyanide `krw_kreadbuf` / `krw_kwritebuf`（`vendor/cyanide/Cyanide/terminus/sources/krw/krw.h`）。
+  - プロセス解決は Cyanide `kutils` の `proc_find` → `proc_task` → `task_get_vm_map`（PID hash / allproc walk、`kutils_decode_kernel_ptr`）。
+  - 物理 aperture の count/table グローバルは **`KRWContext` の `_target.socketApertureCountPointer` / `socketApertureTablePointer` + `slide`**（`KRWAPILock` + `KRWAPIContext` + ObjC runtime で `_target` ivar を読む。`app/krw_entitlement.m` と同じ手法）。
+  - pmap root 候補（root VA の 42-bit 正規化 + MTE tag 保持、root PA の aperture alias、16 KiB 整列 root PA の alias）→ `app/pm_walk.c` の 3 レベル walk（42-bit、L1 mask 0x3f/0x07、L2 32 MiB block、16 KiB page）。
+  - `vm_map` 領域は xnu-13432 レイアウト: `vm_map` header +0、hdr.links.next +0、nentries +0x28、pmap +0x58。entry は links.next +0x8、start +0x10、end +0x18、object word +0x28（低 2 bit 3 = submap）、flags +0x38（protection bits 4..6）。
+  - 書き込みは `KREWriteAccessEnabled()` ゲート（`_Atomic BOOL`、起動時 NO）で、閉じているときは `setValue`/`editAll`/`write_memory`/`set_value` を拒否。`KREPMSelfTest` は自プロセスのマーカーを pm path で読む read-only 自己テスト（`krw.pmSelfTest` コマンドで実機確認可能）。
+- `app/engine_process.{h,m}`:
+  - `terminus_backend_allproc()` を起点に `off_proc_p_list_le_next` / `off_proc_p_pid` / `off_proc_p_name`（iPhone18,3/24B156 は p_comm 0x55c、17 bytes、p_name フォールバック）を `krw_kreadbuf` + `kutils_decode_kernel_ptr` で走査。PID 0（kernel_task）除外、重複除外、pid 昇順、最大 2048 件。allproc が空のときのみ `sysctl(KERN_PROC_ALL)` にフォールバック（`source=sysctl`、`setTargetProc` は pid 指定で `proc_find` によりアタッチ可能）。
+- `app/h5gg_engine.{h,m}`: H5GG 互換コマンドディスパッチャ。型は I8/U8/I16/U16/I32/U32/I64/U64/F32/F64、完全一致または範囲 `a~b` / `a～b`、float tolerance、`searchNumber`（初回スキャン→再検索）、`next`、`searchNearby`、`getValue`/`setValue`/`editAll`、`getResults`/`getResultsCount`/`clearResults`、`setFloatTolerance`、`getRangesList`（Mach-O ヘッダ走査。`0` は main module）、`getProcList`、`setTargetProc`（**pid またはプロセス名**、完全一致→大小文字無視→部分一致）、`getVmRegions`（全 vm_map region、本機構拡張）、`getLocalScripts`、`krw.status`/`krw.lastError`/`krw.pmSelfTest`/`krw.scanBudget`。スキャン予算 16 MiB 既定 / 256 MiB 上限、90 s 制限、候補 200k 上限、`getResults` 10k 上限。
+  - 入力正規化: `cmd` は `h5gg.` 接頭辞の有無どちらも可（`searchNumber` / `h5gg.searchNumber`）。`args` は位置配列・名前付き辞書（`value/type/low/high/addr/val/count/skip/name/pid/filter` 等）・トップレベルフィールドのいずれも可。
+- `app/engine_bridge.{h,m}` / `app/engine_log.{h,m}`: アタッチ中プロセス状態、`KREExploitReady()`（Cyanide `terminus_backend_is_active()` + `g_kernel_base` + `krw_is_ready()`）、メモリ API ラッパー、hex パーサ/ダンプ。ログは `KRECyanideMinimalLogLine`（write + fsync）へ集約。
+
+### 24.3 ループバック HTTP サーバ拡張（`app/krw_hud_http_server.{h,m}`, `app/h5gg_ui.{h,m}`）
+
+既存 `127.0.0.1:18765..18784` サーバを拡張（HTTP/1.1、Content-Length 対応、同時接続を global concurrent queue で処理、既存 `/ready` `/tick` `/hide` のログ形式・カウンタは維持）。追加ルート:
+
+- `GET /ui/index.html`（既定 ja、`?lang=en|zh`）: 同梱 `Index-ja.html` に `jquery.min.js` をインライン化（`var h5gg_jquery_stub;` 置換）、パネル CSS と `h5gg` shim（`<script id="h5gg-config">` + `<script id="h5gg-shim">`）を `</head>` 直前に注入。
+- `GET /ui/assets/<file>`: bundle アセット（`h5gg_shim.js`, `h5gg_hud.js`, `h5gg_selftest.js`, `h5gg-js-doc-ja.js`, etc.）。Documents/www 上書き可、拡張子制限・パストラバーサル禁止。
+- `GET /ui/scripts`: スクリプトカタログ JSON（bundle `default_scripts/` + `Documents/scripts` + `Documents/www` + `Documents`、`.js/.html/.htm`、先頭 `_` 除外）。各要素 `{name, source:"default"|"documents", default:bool, kind:"html"|"js", size, url_path, url}`、`default_scripts` / `local_scripts` 名一覧、件数、ディレクトリ。MCP `h5gg_script_list` と同一内容。
+- `GET /ui/menu?name=<file>`: 保存済み/同梱 HTML モッドメニューを返す（`h5gg` shim を注入。`&raw=1` で無注入）。`default_scripts/esp_default.html` も `name=esp_default.html` で直接ロード可能。
+- `GET /ui/script?name=<file>`: `.js` は生のまま、`.html` は shim 注入して返す。
+- `PUT /ui/script?name=<file>`: UTF-8 ボディを `Documents/scripts/<name>` に原子的書き込み（MCP `h5gg_script_put` と共通関数 `KREH5GGUIPutScript`）。8 MiB 上限。
+- `GET /ui/selftest.html`: G2 デモページ（`h5gg_selftest.html` + shim + `h5gg_selftest.js`）。読み込み時に `h5gg.require` → `getProcList` → 対象選択 → `setTargetProc` → write gate 確認 → `getRangesList` → `getVmRegions` + `getValue` → `searchNumber` → `getResultsCount`/`getResults` → `getValue` readback → `clearResults` を実行し、各ステップを `GET /selftest?step=...&ok=0|1&...` ビーコンで通知。
+- `GET /ui/hud.html?light=0|1&auto=<sec>`: 透明 HUD（旧 C2 light/heavy HTML 相当）を `loadRequest:` 用にページ化。`/ready` `/tick` `/hide` ビーコン。
+- `GET /ui/icon.html`: 小さな透明 H5GG アイコン（ready/tick）。
+- `GET /ui/fetch?url=<http(s)>&type=js|h5`: 外部 URL をアプリ側 `NSURLSession`（15 s timeout、4 MiB 上限）で取得。HTML は shim 注入して返し、JS はそのまま返す（Index のネットワークタブから利用）。
+- `POST /h5gg`: `{"cmd":"...", "args":[...]}`（JSON）、form（`cmd=...&args=...` or named fields）、GET `?cmd=&args=` を受けて `KREH5GGCall` → 生の JSON 値（H5GG 互換）を返す。全リクエストを `[h5gg] http cmd=... args=... -> ok=... ms=... result=... lastError=...` で fsync ログ。`h5gg_count` / `h5gg_last_cmd` / `h5gg_last_ok` / `h5gg_last_error` をステータスに記録。
+- `GET /selftest?step=...&ok=...`: `[selftest] STEP <step> ok=<0|1> query=...` を fsync ログ。`selftest_count` / `ok_count` / `fail_count` / `last_step` / `last_ok` / `last_query` / `last_time` をステータスに記録。
+- `hud_http_status` MCP は `recent_hudhttp` に加え `recent_selftest`（最大 60 行）、`recent_h5gg`（最大 60 行）、`write_enabled`、`attached_pid`/`attached_name`、`results_count` を返す。`engine_status` は `h5gg` / `target` / `scan` ブロックを追加。
+- `[h5gg]` / `[selftest]` / `[hudhttp]` 行は `Documents/krw-engine.log`（+ `krw-tweak-inject.log`、および `krw-hosted.log` にミラー）へ即 fsync。
+
+### 24.4 H5GG フロントエンド改造（上流 pin は `third_party/H5GG/UPSTREAM.md`）
+
+- 同梱: `Index-ja.html` / `h5gg-js-doc-ja.js`（krw-engine-v2 main から取得）、`Index-en.html` / `Index.html` / `h5gg-js-doc-en.js` / `h5gg-js-doc.js` / `jquery.min.js`（v2.1.4）/ `initial.js`（日本語ロケール分岐付き）。上流は H5GG/H5GG main のコミット `b47b56676c89124362bd11aa3aaf95b02c07ca22`（2023-10-22、タグ/リリースなし、MIT）。
+- `app/h5gg_shim.js`: 同期 XHR（`open('POST', BASE + '/h5gg', false)`）でネイティブ JSExport の `h5gg` を置換。H5GG API の戻り値仕様に合わせる（`getResults` 配列、`getValue` 文字列、`setValue` bool、`editAll` 件数、`getResultsCount` 数値、`getRangesList` 配列、`getProcList` 配列/null、`setTargetProc` bool、`searchNumber`/`searchNearby`/`clearResults`/`setFloatTolerance` undefined）。`h5gg.require` はバージョン無視で true、`window.h5gg_internel_version = 7.9`。`window.h5ggBridge` で raw 呼び出し/`status`/`lastError`/`scripts` を提供。
+- UI 関数: `setWindowVisible` = body 表示/非表示、`setWindowRect` = Index ページの `body` を `position:fixed` のフロート窓として位置・サイズ変更、`setLayoutAction` = コールバックに `(innerWidth, innerHeight)` を渡し resize/orientationchange で再実行、`setWindowDrag`/`setWindowTouch`/`setButtonImage`/`setButtonAction`/`closeMenu`/`h5gg.hud.*` = ログ付き簡易/no-op。`alert`/`confirm`/`prompt` はページ内トースト + `[h5gg] ui:` ログ。ページ読み込み時に `/ready?page=<page>&shim=1` ビーコンと `[h5gg] ui: [...] h5gg shim loaded ...` を送信。
+- `Index-ja.html` 改造点:
+  - スクリプトポップアップに **「デフォルト（同梱）」**（`#defaultjslist`）と **「ローカル（Documents/scripts）」**（`#localjslist`）の 2 セクションを追加。`refreshLocalSrcipts()` は `h5gg.getLocalScripts()`（= `/ui/scripts`）を取得し、`default:true` / `source=="default"` を同梱セクションへ、それ以外をローカルへ描画（`[同梱]` / `[ローカル]` バッジ、0 件時メッセージ、Documents/scripts への追加方法ヒント、既存の「ファイル」App 参照行も維持）。
+  - `onClickLoadScript`: 同一オリジン外の `http(s)://` URL は `/ui/fetch?url=...` 経由に変換（HTML は shim 付きで遷移、JS はループバック origin の script として実行）。ローカル一覧の `/ui/menu?...` `/ui/script?...` は直接読み込み。ネットワークタブ（JS を読み込む / HTML を読み込む）を維持。
+- 同梱デフォルト ESP（`app/default_scripts/`、bundle の `default_scripts/` にフォルダ参照でコピー）:
+  - `esp_default.html`: 日本語サンプル ESP モッドメニュー（対象プロセス選択/自動アタッチ、サンプルスキャン、ESP 表示切替、閉じる、透明 canvas + 半透明パネル）。
+  - `esp_default_core.js`: `h5gg.getProcList` / `setTargetProc` / `getRangesList` / `getVmRegions` / `getValue` / `searchNumber` / `getResults` / `clearResults` を使うメモリ操作コア（差し替え可能）。
+  - `esp_default_overlay.js`: canvas ESP 描画。仮エンティティ（画面内をゆっくり動くサンプル）を描画し、`ESPDefaultOverlay.setEntities([...])` で実データに差し替え可能。Knives ESP の core/overlay 分割を参考にした構成。
+  - 第三者の H5GG モッドメニューは `Documents/scripts` に置くと `/ui/scripts` と Index UI に自動反映され、`/ui/menu?name=...`（HTML）または `/ui/script?name=...`（JS）でロード可能。shim により `h5gg.*` 互換 API をそのまま利用できる。
+
+### 24.5 オーバーレイ表示（G1: C2 方式 + `loadRequest:`）
+
+- `cyanide_minimal_bridge.m` に新ステップ `KRECyanideOneShotStepSpringBoardH5GGOverlay` と `KRECyanideMinimalSpringBoardH5GGOverlay(pathAndQuery, pageName, lightHTML, holdSession, autoHideSeconds)` を追加。既存 Test C/C2 の `KRECyanideRunSpringBoardWebViewOp` を `gKRWSBWebViewOverlayPath` の有無で分岐させ、H5GG overlay では `loadHTMLString:` ではなく:
+  1. `KREHUDHTTPServerPort()` 取得（未起動なら `KREHUDHTTPServerStart()`）
+  2. `NSURL URLWithString:@"http://127.0.0.1:<port><pathAndQuery>"`
+  3. `NSURLRequest requestWithURL:`
+  4. SpringBoard 内 `WKWebView` に `loadRequest:`（`r_msg2_main`）
+  を実行。窓・WebView・scrollView の透明化、`_ignoresHitTest`/click-through、`userInteractionEnabled=NO`、`AXUIPassiveWindow` + `setHidden:NO` は C2 と同一。Duo は既定で即 stop（no-hold, C2 方式）。`keep_session=true` の場合のみ live pump + Duo セッションを保持し、`h5gg_overlay_stop` / `hosted_window_stop` / `duo_stop` で `KRECyanideCleanupSpringBoardTestWindows`（window/webview の hide + release）+ unregister + stop を行う。
+- 既存タグ（`KRWH` tag / `KRW` accessibilityIdentifier prefix）をそのまま付与するため、`cleanup_old_hud` / `h5gg_overlay_stop`（fresh Duo session）で `KRECyanideHideStaleSpringBoardHUDWindows` により非表示にできる。
+- `Info.plist` は既存の `NSAllowsArbitraryLoads` に加え `NSAllowsLocalNetworking=true` を追加（SpringBoard 側 WKWebView の ATS は SpringBoard 自身の設定に従うため実機確認項目）。
+- この段階では**表示専用**（AXUIPassiveWindow + `userInteractionEnabled=NO` でタッチは下へ貫通）。H5GG のメニュー操作/開閉は次段（小さい `AXUIActiveWindow` アイコン + メニュー窓 + target/action で RemoteCall なしに開閉する案、オーナー共有の実機結果参照）。
+
+### 24.6 MCP ツール（既存 16 + 新規 16 = 32）
+
+- H5GG ブリッジ/UI:
+  - `h5gg_bridge_call {cmd, args?}`: `/h5gg` と同一の `KREH5GGCall` を PC から呼ぶ。`{ok, cmd, result, lastError, elapsed_ms, write_enabled, attached_pid, attached_name}` を返す。`args` は配列または名前付き辞書、`args` 省略時はトップレベルフィールドを引数として扱う。
+  - `h5gg_script_put {name, content}`: `Documents/scripts/<name>` に原子的書き込み（安全な basename、`.html/.htm/.js`、8 MiB 上限）。`path`、`url`（`/ui/menu?name=...` または `/ui/script?name=...`）、`scripts_count` を返す。
+  - `h5gg_script_list`: `/ui/scripts` と同じカタログ JSON を返す。
+  - `h5gg_overlay_start {page?, name?, light?, keep_session?, auto_hide_sec?, lang?, proc?, pid?, value?, type?, low?, high?}`: page=index（既定）/hud/menu/script/selftest/icon。引数検証（menu の存在確認等）を Duo セッション消費前に実施。kernel ready / Duo 未使用 / usedUp=0 を確認。silent-audio keep-alive を開始。`KRECyanideMinimalSpringBoardH5GGOverlay` 実行。結果に `page/path/loopback_base/overlay_url/light/keep_session/auto_hide_sec` + log tail を付与。既定 `keep_session=false`、hud の既定 `auto_hide_sec=300`。
+  - `h5gg_overlay_stop`: held セッションがあれば `KRECyanideMinimalHostedWindowStopSession()` で unregister/release/stop。なければ fresh Duo セッションで `KRECyanideMinimalSpringBoardHUDCleanup()`（usedUp=1 の場合は再起動を案内）。`cleanup_old_hud` は従来どおり。
+  - `h5gg_write_gate {enabled}`: `KRESetWriteAccess` を切り替える唯一の入口（既定 false）。`run_exploit` 成功時・`stop_exploit` 時・`KREH5GGResetEngineState` で必ず閉じる。
+- メモリ参照（`/h5gg` と同じエンジン関数を共有、ロジック重複なし）:
+  - `list_processes {search?}` → `KREListProcessesMatching`（`KRESnapshotProcessesMatching`）。pid/name/uid/gid/kaddr/nameSource。
+  - `attach {pid?|name?}` → 名前の曖昧性チェック後 `KREH5GGCall(@"h5gg.setTargetProc", ...)`、`krw.status` を返す。
+  - `list_regions {pid?}` → `KREListRegions`（`KRERegions`）+ `KREH5GGRangesList`（modules）。`{pid, attached_pid, is_attached, regions, region_count, modules, module_count}`。
+  - `read_memory {addr, length, pid?}` → `KREReadMemory`（`KREPMRead`）。1..65536 bytes、hex + ASCII dump テキスト。
+  - `write_memory {addr, hexdata, pid?}` → write gate 必須、`KREWriteMemory`（`KREPMWrite`、readback 検証付き）。
+  - `get_value {addr, type, pid?}` → `KREH5GGGetValue`。
+  - `set_value {addr, value, type, pid?}` → write gate 必須、`KREH5GGSetValue`。
+  - `scan_number {value, type, start?, end?, maxBytes?, mode?}` → `KREH5GGSearchNumber` / `KREH5GGNext` / `KREH5GGClearResults`（mode = auto/new/next、`start`/`end` は `low`/`high` エイリアス可）。
+  - `get_results {count?, offset?}` → `KREH5GGGetResults`。`clear_results` → `KREH5GGClearResults`。
+- `engine_status`: 既存の kernel/Duo/hosted/hud_http/mcp に加え `h5gg`（bridge_url/ui_index_url/scripts_url/h5gg_version/write_enabled/attached/result_count/scan_budget/latest_error/scripts_dir/default_scripts_dir/scripts_count/h5gg_http_last_cmd/selftest_*）、`target`（attached/pid/name/uid/gid/kaddr）、`scan`（results_count/scan_budget/last_error/write_enabled）を追加。
+- `stop_exploit` / 新規 `run_exploit` 成功時に `KREH5GGResetEngineState()`（結果クリア、write gate 閉、lastError リセット、ターゲット解除）。
+- `_tools/mcp_client.py` の required ツール一覧を 32 ツールへ更新し、`h5gg_script_list` / `h5gg_bridge_call krw.status` / `getProcList` のスモークを追加。
+
+### 24.7 CI / ホストテスト / Release
+
+- `_tools/gen_xcodeproj.py`: エンジン 6 ソース（`engine_mem.m` / `engine_process.m` / `engine_bridge.m` / `engine_log.m` / `h5gg_engine.m` / `h5gg_ui.m`）、リソース（`h5gg_shim.js` / `h5gg_hud.*` / `h5gg_selftest.*` / `default_scripts` フォルダ参照）、H5GG アセット（`Index-ja.html`, `Index-en.html`, `Index.html`, `jquery.min.js`, `initial.js`, `h5gg-js-doc*.js`）を target に追加。`_tools/validate_project.py` を更新。
+- `_tools/h5gg_bridge_test.py`（CI 追加）: H5GG アセット/日本語 UI、shim の同期 XHR/API 群、default ESP、エンジンの Cyanide KRW 整合（`krw_kreadbuf`、`proc_find`/`proc_task`/`task_get_vm_map`、`KRWContext` aperture、xnu-13432 vm_map offsets）、ループバックルート、MCP ツール定義（32 ツール、メモリツールが同一エンジン関数を使用）、Xcode project 配線、CI 配線を検査。
+- `.github/workflows/build.yml`: `h5gg-bridge` push トリガー、`python3 _tools/h5gg_bridge_test.py`、アプリバンドル内の H5GG アセット/`default_scripts/` 存在検査、Release タグ **`hosted-cyanide-h5gg`**（unsigned `KRWTweakPOC.ipa` + `KRWTweakPOC.ipa.sha256` + 4 dylib variants + `tweak-dylibs.sha256`、ノートに IPA SHA256 と h5gg_notes を記載）。`macos-latest` 混雑時は `workflow_dispatch` で `runner=macos-15-intel` フォールバック。
+- ローカル確認: `python3 _tools/gen_xcodeproj.py && python3 _tools/validate_project.py && python3 _tools/h5gg_bridge_test.py`、JS は `node --check`（shim/hud/selftest/ESP）および Node シミュレーションで selftest の `/selftest` ビーコン列（begin → require → proclist → target → attach → writegate → ranges → value → search → results → readback → clear → done ok=1）を確認済み。
+
+### 24.8 実機テスト手順（PC から MCP）
+
+1. Release `hosted-cyanide-h5gg` の unsigned IPA をインストール（`KRWTweakPOC.ipa.sha256` と Release ノートの SHA256 を照合）。アプリ起動 → `hud_http_status` で loopback port を確認。
+2. `run_exploit` → `engine_status`（`target.attached=false`, `scan.results_count=0`, `h5gg.write_enabled=false`）。
+3. メモリ MCP: `list_processes` → `attach {"name":"Game"}` → `list_regions` → `read_memory {"addr":"0x...","length":32}` → `scan_number {"value":"<既知値>","type":"I32","start":"...","end":"...","mode":"new"}` → `get_results {"count":10}` → `clear_results`。write gate 閉で `set_value`/`write_memory` が拒否されることを確認。
+4. G2 selftest オーバーレイ: `h5gg_overlay_start {"page":"selftest","proc":"Game"}` → `hud_http_status` / `get_logs`: `[hudhttp] READY ... page=selftest&shim=1`、`[h5gg] http cmd=h5gg.getProcList ...`、`[selftest] STEP ... ok=1`（`done ok=1`）を確認。画面を見なくても PC で G2 判定可能。
+5. G1 H5GG UI: アプリを force-quit → 再起動 → `run_exploit` → `h5gg_overlay_start {"page":"index"}` → `[h5gg] overlay ... load_request_ok=1`、`[hudhttp] READY ... page=index&shim=1`、`[h5gg] http cmd=h5gg.getProcList ...` と、Home/他アプリ上への日本語 H5GG UI 表示（透明・タッチ貫通、表示専用）を確認。`h5gg_overlay_stop`（fresh app launch + cleanup か `keep_session:true` で stop）または respring で撤去。
+6. メニュー/デフォルト ESP/第三者スクリプト: 再起動 → `run_exploit` → `h5gg_overlay_start {"page":"menu","name":"esp_default.html"}` で同梱デフォルト ESP を表示（`[hudhttp] READY ... page=menu&shim=1`、`[h5gg] ui GET /ui/menu?name=esp_default.html -> 200`）。`h5gg_script_put {"name":"demo.html","content":"..."}` 後に `h5gg_script_list` で `[同梱]` と `[ローカル]` が両方返ること、`page:"menu", name:"demo.html"` で第三者メニューがロードできることを確認。
+7. HUD page: `h5gg_overlay_start {"page":"hud","light":true,"auto_hide_sec":300}` → `[hudhttp] READY light=1 ...` / `TICK` / `HIDE`。
+
+### 24.9 未検証項目（実機）
+
+- SpringBoard 内 WKWebView からの `loadRequest:`（`http://127.0.0.1:<port>/ui/index.html`）が ATS/ループバック制限で通るか（C2 は `loadHTMLString:baseURL:` + 画像ビーコンで実証済み。最初の確認点は `[hudhttp] READY ... page=index&shim=1` と `[h5gg] http cmd=...`）。
+- SpringBoard WebContent からの同期 XHR `POST /h5gg` の実機動作（複数回・スキャン中のブロック挙動）、Index-ja UI の表示/レイアウト（`zoom:1.2` + `setWindowRect` パネル）、CSS/透明部分。
+- xnu-13432 `vm_map` region 列挙の実機結果（`list_regions` / `getVmRegions` / `getRangesList` / `read_memory` / `scan_number` を PC から 1 ステップずつ確認）。`krw.pmSelfTest` の結果。
+- iPhone18,3/24B156 でのプロセス名解決（`Game` / `荒野探検` の p_comm、フォールバック p_name）、実ゲームでのスキャン速度・16 MiB 予算の妥当性、dyld shared cache 内モジュールの `getRangesList` 検出。
+- 書き込み系（`h5gg_write_gate` 有効化後の `set_value`/`write_memory`/`editAll`）は実ゲームでは未テスト（既定 OFF・リスクあり）。
+- 第三者 H5GG モッドメニュー/デフォルト ESP の実ゲーム座標連携（現サンプルは仮エンティティ描画）。`/ui/fetch` の外部 HTML 相対アセット、ネットワーク/ATS 挙動。
+- タッチ操作・メニュー開閉（次段: 小さい `AXUIActiveWindow` + target/action、RemoteCall 非保持での開閉）、`h5gg.hud.*` の本実装。

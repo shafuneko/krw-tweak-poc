@@ -102,7 +102,10 @@ static bool KREMinimalLineMirrorsToHostedLog(const char *text) {
            strstr(text, "[keepalive]") != NULL ||
            strstr(text, "[duo]") != NULL ||
            strstr(text, "[apiscan]") != NULL ||
-           strstr(text, "[HUD]") != NULL;
+           strstr(text, "[HUD]") != NULL ||
+           strstr(text, "[h5gg]") != NULL ||
+           strstr(text, "[selftest]") != NULL ||
+           strstr(text, "[hudhttp]") != NULL;
 }
 
 static void KREMinimalAppendLocked(const char *text, bool timestamp) {

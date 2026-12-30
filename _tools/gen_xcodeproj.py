@@ -45,6 +45,24 @@ app_files = [
     ("krw_hud_http_server.m", "krw_hud_http_server.m", "sourcecode.c.objc"),
     ("pm_walk.h", "pm_walk.h", "sourcecode.c.h"),
     ("pm_walk.c", "pm_walk.c", "sourcecode.c.c"),
+    ("engine_mem.h", "engine_mem.h", "sourcecode.c.h"),
+    ("engine_mem.m", "engine_mem.m", "sourcecode.c.objc"),
+    ("engine_process.h", "engine_process.h", "sourcecode.c.h"),
+    ("engine_process.m", "engine_process.m", "sourcecode.c.objc"),
+    ("engine_bridge.h", "engine_bridge.h", "sourcecode.c.h"),
+    ("engine_bridge.m", "engine_bridge.m", "sourcecode.c.objc"),
+    ("engine_log.h", "engine_log.h", "sourcecode.c.h"),
+    ("engine_log.m", "engine_log.m", "sourcecode.c.objc"),
+    ("h5gg_engine.h", "h5gg_engine.h", "sourcecode.c.h"),
+    ("h5gg_engine.m", "h5gg_engine.m", "sourcecode.c.objc"),
+    ("h5gg_ui.h", "h5gg_ui.h", "sourcecode.c.h"),
+    ("h5gg_ui.m", "h5gg_ui.m", "sourcecode.c.objc"),
+    ("h5gg_shim.js", "h5gg_shim.js", "sourcecode.javascript"),
+    ("h5gg_hud.html", "h5gg_hud.html", "text.html"),
+    ("h5gg_hud.js", "h5gg_hud.js", "sourcecode.javascript"),
+    ("h5gg_selftest.html", "h5gg_selftest.html", "text.html"),
+    ("h5gg_selftest.js", "h5gg_selftest.js", "sourcecode.javascript"),
+    ("default_scripts", "default_scripts", "folder"),
     ("mcp_server.h", "mcp_server.h", "sourcecode.c.h"),
     ("mcp_server.m", "mcp_server.m", "sourcecode.c.objc"),
     ("mcp_eval_js.h", "mcp_eval_js.h", "sourcecode.c.h"),
@@ -60,7 +78,9 @@ for key, path, ftype in app_files:
 app_source_keys = [
     "cyanide_minimal_log.m", "cyanide_minimal_bridge.m",
     "krw_hosted_window.m", "krw_hosted_diag.m",
-    "krw_entitlement.m", "krw_hosting_scan.m", "krw_hud_http_server.m", "pm_walk.c",
+    "krw_entitlement.m", "krw_hosting_scan.m", "krw_hud_http_server.m",
+    "pm_walk.c", "engine_mem.m", "engine_process.m", "engine_bridge.m",
+    "engine_log.m", "h5gg_engine.m", "h5gg_ui.m",
     "mcp_server.m", "mcp_eval_js.m",
     "CyanideMinimalApp.swift",
 ]
@@ -71,6 +91,11 @@ add_build(("app", "Assets.xcassets"), ("app", "Assets.xcassets"),
           resources_phase, "Assets.xcassets in Resources")
 add_build(("app", "mcp_eval_prelude.js"), ("app", "mcp_eval_prelude.js"),
           resources_phase, "mcp_eval_prelude.js in Resources")
+for res_key in ("h5gg_shim.js", "h5gg_hud.html", "h5gg_hud.js",
+                "h5gg_selftest.html", "h5gg_selftest.js",
+                "default_scripts"):
+    add_build(("app", res_key), ("app", res_key), resources_phase,
+              f"{res_key} in Resources")
 
 # ---- vendor/cyanide (full Cyanide beta-7 Terminus/KRW + TaskRop stack) ----
 # Minimal M1 build: krw-engine sources are not compiled. Cyanide's own
@@ -118,6 +143,17 @@ for name in sorted(os.listdir(res_dir)):
               f"{name} in Resources")
 
 h5gg_children = []
+h5gg_asset_names = [
+    "Index-ja.html", "Index-en.html", "Index.html",
+    "jquery.min.js", "initial.js",
+    "h5gg-js-doc.js", "h5gg-js-doc-en.js", "h5gg-js-doc-ja.js",
+]
+for name in h5gg_asset_names:
+    ftype = "sourcecode.javascript" if name.endswith(".js") else "text.html"
+    add_file(("h5gg", name), name, name, ftype)
+    h5gg_children.append(("h5gg", name))
+    add_build(("h5gg", name), ("h5gg", name), resources_phase,
+              f"{name} in Resources")
 
 # ---- frameworks ----
 add_file(("fw", "UIKit"), "UIKit.framework", "System/Library/Frameworks/UIKit.framework",
@@ -164,6 +200,8 @@ for key, _, _ in app_files:
 g_app = add_group("app", "app", app_children)
 g_res = add_group("resources", "resources",
                   [("file", file_refs[k][0]) for k in res_children])
+g_h5gg = add_group("h5gg-ui", "third_party/H5GG",
+                   [("file", file_refs[k][0]) for k in h5gg_children])
 g_frameworks = add_group("Frameworks", None,
                          [("file", file_refs[("fw", "UIKit")][0]),
                           ("file", file_refs[("fw", "IOKit")][0]),
@@ -175,6 +213,7 @@ g_frameworks = add_group("Frameworks", None,
 g_products = add_group("Products", None, [("file", product_id)])
 g_main = add_group(None, None,
                    [("group", g_app), ("group", g_res), ("group", g_vendor),
+                    ("group", g_h5gg),
                     ("group", g_frameworks), ("group", g_products)])
 
 # ---- phases / target / project ----

@@ -97,7 +97,12 @@ def main():
                 "duo_init_hold", "duo_stop", "duo_status",
                 "hosted_window_start", "hosted_window_stop",
                 "test_a", "test_b", "test_c", "test_c2",
-                "cleanup_old_hud", "hud_http_status", "eval_js"]
+                "cleanup_old_hud", "hud_http_status", "eval_js",
+                "h5gg_bridge_call", "h5gg_script_put", "h5gg_script_list",
+                "h5gg_overlay_start", "h5gg_overlay_stop", "h5gg_write_gate",
+                "list_processes", "attach", "list_regions", "read_memory",
+                "write_memory", "get_value", "set_value", "scan_number",
+                "get_results", "clear_results"]
     missing = [name for name in required if name not in tools]
     check("tools/list contains all tools", not missing, f"missing={missing}")
 
@@ -149,6 +154,24 @@ def main():
 
     status, _, result = call_tool(args.url, args.token, 11, "hud_http_status")
     check("hud_http_status", status == 200 and result is not None and not result[1],
+          f"status={status} result={result}")
+
+    status, _, result = call_tool(args.url, args.token, 12, "h5gg_script_list")
+    check("h5gg_script_list", status == 200 and result is not None and not result[1]
+          and '"scripts"' in result[0],
+          f"status={status} result={result}")
+
+    status, _, result = call_tool(args.url, args.token, 13, "h5gg_bridge_call",
+                                  {"cmd": "krw.status"})
+    check("h5gg_bridge_call krw.status",
+          status == 200 and result is not None and not result[1]
+          and "h5ggVersion" in result[0],
+          f"status={status} result={result}")
+
+    status, _, result = call_tool(args.url, args.token, 14, "h5gg_bridge_call",
+                                  {"cmd": "getProcList", "args": []})
+    check("h5gg_bridge_call getProcList returns JSON",
+          status == 200 and result is not None,
           f"status={status} result={result}")
 
     if args.write:

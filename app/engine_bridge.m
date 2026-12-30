@@ -1,26 +1,35 @@
+// engine_bridge.m
+//
+// Shared attached-process state + small helpers for the H5GG bridge ported
+// from krw-engine-v2. Unlike v2 this file does not own the kernel exploit:
+// the Cyanide kernel session (kernel_session_start / terminus_backend) is
+// started by run_exploit and KREExploitReady() simply reports that state.
+
 #import "engine_bridge.h"
 
-#import "demo_target.h"
 #import "engine_log.h"
 #import "engine_mem.h"
 #import "engine_process.h"
-#import "hud_engine.h"
-#import "hosted_overlay.h"
-#import "cyanide_bridge.h"
-#import "krw.h"
-#import "krw_private.h"
-#import "krw_runtime_diag.h"
-#import "remotecall/duo_milestone.h"
-#import "remotecall/duo_worker_io.h"
+#import "h5gg_engine.h"
 
+#import "../vendor/cyanide/Cyanide/kexploit/kernel_session.h"
+#import "../vendor/cyanide/Cyanide/kexploit/terminus_backend.h"
+#import "../vendor/cyanide/Cyanide/terminus/sources/krw/krw.h"
+
+#import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
 #import <mach-o/loader.h>
 #import <unistd.h>
 
-static NSString *gKREExploitSummary = @"KRW is not initialized.";
 static pid_t gKREAttachedPID = 0;
 static NSString *gKREAttachedName = @"";
+static uint32_t gKREAttachedUID = 0;
+static uint32_t gKREAttachedGID = 0;
+static uint64_t gKREAttachedKaddr = 0;
+
 NSNotificationName const KREAttachDidChangeNotification =
     @"KREAttachDidChangeNotification";
+
 static NSObject *KREBridgeLock(void) {
     static NSObject *lock;
     static dispatch_once_t once;
@@ -31,20 +40,33 @@ static NSObject *KREBridgeLock(void) {
 }
 
 NSString *KREEngineVersion(void) {
-    return @"1.0.0-poc";
+    return @"h5gg-bridge-1";
 }
 
 void KRESetAttachedProcess(pid_t pid, NSString *name) {
+    KRESetAttachedProcessInfo(pid, name, 0, 0, 0);
+}
+
+void KRESetAttachedProcessInfo(pid_t pid, NSString *name, uint32_t uid,
+                               uint32_t gid, uint64_t kaddr) {
     @synchronized(KREBridgeLock()) {
         gKREAttachedPID = pid > 0 ? pid : 0;
         gKREAttachedName = pid > 0 ? ([name copy] ?: @"") : @"";
+        gKREAttachedUID = pid > 0 ? uid : 0;
+        gKREAttachedGID = pid > 0 ? gid : 0;
+        gKREAttachedKaddr = pid > 0 ? kaddr : 0;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter]
             postNotificationName:KREAttachDidChangeNotification
                           object:nil];
     });
-    KRELogFormat(@"[attach] pid=%d name=%@", pid, name ?: @"");
+    if (pid > 0) {
+        KRELogFormat(@"[attach] pid=%d name=%@ uid=%u gid=%u kaddr=0x%llx",
+            pid, name ?: @"", uid, gid, kaddr);
+    } else {
+        KRELogWrite(@"[attach] target cleared");
+    }
 }
 
 pid_t KREAttachedPID(void) {
@@ -59,186 +81,43 @@ NSString *KREAttachedName(void) {
     }
 }
 
-static void KRESetExploitSummary(NSString *summary) {
+uint32_t KREAttachedUID(void) {
     @synchronized(KREBridgeLock()) {
-        gKREExploitSummary = [summary copy] ?: @"";
+        return gKREAttachedUID;
     }
 }
 
-NSString *KREKernelSlideText(void) {
-    KRWInfo info = krw_info();
-    return info.kernelSlide ? [NSString stringWithFormat:@"0x%llx",
-        info.kernelSlide] : @"-";
-}
-
-NSString *KREKernelBaseText(void) {
-    KRWInfo info = krw_info();
-    return info.kernelBase ? [NSString stringWithFormat:@"0x%llx",
-        info.kernelBase] : @"-";
-}
-
-NSString *KRECarrierText(void) {
-    if (!krw_is_ready()) return @"-";
-    if (krw_uses_socket_carrier()) return @"socket";
-    return @"kernel R/W";
-}
-
-NSString *KREExploitSummary(void) {
+uint32_t KREAttachedGID(void) {
     @synchronized(KREBridgeLock()) {
-        return gKREExploitSummary;
+        return gKREAttachedGID;
+    }
+}
+
+uint64_t KREAttachedKaddr(void) {
+    @synchronized(KREBridgeLock()) {
+        return gKREAttachedKaddr;
     }
 }
 
 BOOL KREExploitReady(void) {
-    return krw_is_ready() &&
-        RCDemoCurrentTarget() != RCDemoTargetUnsupported &&
-        RCDemoCurrentLayout() != NULL;
-}
-
-BOOL KRERunExploit(KRELogBlock log) {
-    if (!log) log = ^(NSString *line) {};
-    NSString *device = KREDeviceSummary();
-    KRELogWrite([NSString stringWithFormat:@"=== KRW Engine %@ ===", device]);
-    {
-        NSDictionary<NSString *, id> *runtimeDiagnostics =
-            KRERuntimeDiagnostics();
-        for (NSString *line in KRERuntimeDiagnosticsLines(
-                 runtimeDiagnostics)) {
-            KRELogWrite(line);
-            log(line);
-        }
-        NSString *pacFailure =
-            KRERuntimePacFailureMessage(runtimeDiagnostics);
-        if (pacFailure.length) {
-            KRELogWrite([NSString stringWithFormat:@"[runtime] %@", pacFailure]);
-            log(pacFailure);
-        }
-    }
-    if (krw_is_ready()) {
-        log(@"KRW is already active; reusing the current session.");
-        return KREExploitReady();
-    }
-
-    log(@"Starting KASLR recovery + kernel exploit (network may be required on first run)...");
-    int status = krw_init(^(NSString *line) {
-        log(line ?: @"");
-    });
-    if (status != KRWStatusOK) {
-        NSString *message = krw_last_error();
-        log([NSString stringWithFormat:@"krw_init failed (status=%d): %@",
-            status, message.length ? message : @"unknown error"]);
-        int cleanup = krw_deinit();
-        if (cleanup != KRWStatusOK) {
-            log([NSString stringWithFormat:@"cleanup after failed init failed: %@",
-                krw_last_error()]);
-        }
-        KRESetExploitSummary(@"KRW init failed. Reboot before retrying if this persists.");
-        return NO;
-    }
-
-    KRWInfo info = krw_info();
-    BOOL socketCarrier = krw_uses_socket_carrier();
-    log([NSString stringWithFormat:
-        @"KRW ready: slide=0x%016llx base=0x%016llx carrier=%@",
-        info.kernelSlide, info.kernelBase,
-        socketCarrier ? @"socket" : @"model"]);
-
-    uint32_t magic = 0;
-    if (krw_kreadbuf(info.kernelBase, &magic, sizeof(magic)) != KRWStatusOK ||
-        magic != MH_MAGIC_64) {
-        log([NSString stringWithFormat:
-            @"kernel Mach-O header check failed: magic=0x%x error=%@",
-            magic, krw_last_error()]);
-        int cleanup = krw_deinit();
-        if (cleanup != KRWStatusOK) {
-            log([NSString stringWithFormat:@"cleanup failed: %@", krw_last_error()]);
-        }
-        KRESetExploitSummary(@"Kernel header verification failed.");
-        return NO;
-    }
-
-    NSString *layoutError = nil;
-    if (!RCDemoResolveTarget(&layoutError)) {
-        log([NSString stringWithFormat:@"layout resolution failed: %@",
-            layoutError ?: @"unknown error"]);
-        int cleanup = krw_deinit();
-        if (cleanup != KRWStatusOK) {
-            log([NSString stringWithFormat:@"cleanup failed: %@", krw_last_error()]);
-        }
-        KRESetExploitSummary(@"Layout resolution failed; kernel state restored.");
-        return NO;
-    }
-
-    RCDemoTarget target = RCDemoCurrentTarget();
-    const RCDemoLayout *layout = RCDemoCurrentLayout();
-    NSString *targetName = target == RCDemoTargetDuo ? @"duo" : @"legacy";
-    log([NSString stringWithFormat:
-        @"layout resolved: target=%@ kernel_va_bits=%u proc_names=%u remote_lock=0x%llx",
-        targetName, layout->kernel_va_bits, layout->proc_name_count,
-        layout->tro_lock_return]);
-
-    KRESetWriteAccess(NO);
-    NSString *pmError = nil;
-    BOOL pmPassed = KREPMSelfTest(&pmError);
-    if (pmPassed) {
-        log(@"pm self-test PASS (own process read via page tables + aperture; writes skipped in read-only mode)");
-    } else {
-        log([NSString stringWithFormat:@"pm self-test FAIL: %@",
-            pmError ?: @"unknown error"]);
-    }
-
-    KRESetExploitSummary([NSString stringWithFormat:
-        @"KRW ready | slide=0x%llx base=0x%llx | layout=%@ va=%u | carrier=%@ | read-only | pm=%@",
-        info.kernelSlide, info.kernelBase, targetName, layout->kernel_va_bits,
-        socketCarrier ? @"socket" : @"model", pmPassed ? @"PASS" : @"FAIL"]);
-    log(@"Exploit flow complete. Memory writes stay disabled until explicitly enabled.");
-    return YES;
-}
-
-BOOL KREStopExploit(KRELogBlock log) {
-    if (!log) log = ^(NSString *line) {};
-    // Tear down the Cyanide TaskRop session (destroy_remote_call) while KRW
-    // is still alive, then restore any borrowed OSEntitlements pointer and
-    // hide the hosted overlay.
-    KRECyanideShutdown();
-    // Restore any borrowed OSEntitlements pointer while KRW is still alive,
-    // and hide/stop the hosted overlay window.
-    KREHostedOverlayShutdown();
-    KREHudResetForStop();
-    KRESetWriteAccess(NO);
-    if (!krw_is_ready()) {
-        // A failed initialization can still leave cleanup pending inside KRW.
-        int cleanup = krw_deinit();
-        if (cleanup != KRWStatusOK) {
-            log([NSString stringWithFormat:@"KRW cleanup failed: %@", krw_last_error()]);
-            return NO;
-        }
-        KRESetExploitSummary(@"KRW is not initialized.");
-        log(@"KRW is not active; nothing to stop.");
-        return YES;
-    }
-    log(@"Stopping KRW and restoring kernel state...");
-    int status = krw_deinit();
-    if (status != KRWStatusOK) {
-        NSString *message = [NSString stringWithFormat:@"KRW cleanup failed: %@",
-            krw_last_error()];
-        log(message);
-        KRESetExploitSummary(message);
-        return NO;
-    }
-    KRESetExploitSummary(@"KRW stopped. SpringBoard overlay windows, if any, remain.");
-    log(@"KRW stopped. Any SpringBoard overlay window remains visible.");
-    return YES;
+    if (!terminus_backend_is_active()) return NO;
+    if (g_kernel_base == 0) return NO;
+    return krw_is_ready() ? YES : NO;
 }
 
 NSArray<NSDictionary<NSString *, id> *> *
 KREListProcesses(NSString **error) {
+    return KREListProcessesMatching(nil, error);
+}
+
+NSArray<NSDictionary<NSString *, id> *> *
+KREListProcessesMatching(NSString *search, NSString **error) {
     if (!KREExploitReady()) {
-        if (error) *error = @"KRW is not ready; run the exploit first";
+        if (error) *error = @"KRW is not ready; run run_exploit first";
         return nil;
     }
     NSArray<NSDictionary<NSString *, id> *> *list =
-        KRESnapshotProcesses(error);
+        KRESnapshotProcessesMatching(search, error);
     if (list) {
         KRELogFormat(@"[process] listed %lu processes via %@",
             (unsigned long)list.count, KREProcessSnapshotSource());
@@ -251,7 +130,7 @@ KREListProcesses(NSString **error) {
 BOOL KREReadMemory(pid_t pid, uint64_t address, size_t length, NSData **output,
                    NSString **error) {
     if (!KREExploitReady()) {
-        if (error) *error = @"KRW is not ready; run the exploit first";
+        if (error) *error = @"KRW is not ready; run run_exploit first";
         return NO;
     }
     return KREPMRead(pid, address, length, output, error);
@@ -260,7 +139,7 @@ BOOL KREReadMemory(pid_t pid, uint64_t address, size_t length, NSData **output,
 BOOL KREWriteMemory(pid_t pid, uint64_t address, NSData *data,
                     NSString **error) {
     if (!KREExploitReady()) {
-        if (error) *error = @"KRW is not ready; run the exploit first";
+        if (error) *error = @"KRW is not ready; run run_exploit first";
         return NO;
     }
     BOOL ok = KREPMWrite(pid, address, data, error);
@@ -275,11 +154,10 @@ BOOL KREWriteMemory(pid_t pid, uint64_t address, NSData *data,
 NSArray<NSDictionary<NSString *, id> *> *
 KREListRegions(pid_t pid, NSString **error) {
     if (!KREExploitReady()) {
-        if (error) *error = @"KRW is not ready; run the exploit first";
+        if (error) *error = @"KRW is not ready; run run_exploit first";
         return nil;
     }
-    NSArray<NSDictionary<NSString *, id> *> *regions =
-        KRERegions(pid, error);
+    NSArray<NSDictionary<NSString *, id> *> *regions = KRERegions(pid, error);
     if (regions) {
         KRELogFormat(@"[regions] pid=%d listed %lu vm_map regions",
             pid, (unsigned long)regions.count);
@@ -287,202 +165,6 @@ KREListRegions(pid_t pid, NSString **error) {
         KRELogFormat(@"[regions] pid=%d failed: %@", pid, *error);
     }
     return regions;
-}
-
-static BOOL KREOverlayPreconditions(NSString **error) {
-    if (krw_duo_worker_io_quarantined()) {
-        if (error) {
-            *error = @"a previous RemoteCall retained unsafe kernel state; reboot is required";
-        }
-        return NO;
-    }
-    if (!krw_is_ready()) {
-        if (error) *error = @"KRW is not initialized; run the exploit first";
-        return NO;
-    }
-    if (RCDemoCurrentTarget() != RCDemoTargetDuo ||
-        RCDemoCurrentLayout() == NULL) {
-        if (error) {
-            *error = @"overlay requires the 42-bit Duo target layout";
-        }
-        return NO;
-    }
-    if (!krw_uses_socket_carrier()) {
-        if (error) {
-            *error = @"overlay requires the active socket carrier";
-        }
-        return NO;
-    }
-    return YES;
-}
-
-NSRecursiveLock *KREDuoWorkerLock(void) {
-    static NSRecursiveLock *lock;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        lock = [NSRecursiveLock new];
-        lock.name = @"KRWEngine.duo-worker";
-    });
-    return lock;
-}
-
-BOOL KRESetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
-                          KRELogBlock log, NSString **error) {
-    NSRecursiveLock *workerLock = KREDuoWorkerLock();
-    [workerLock lock];
-    @try {
-    if (!log) log = ^(NSString *line) {};
-    if (error) *error = nil;
-    NSString *reason = nil;
-    if (!KREOverlayPreconditions(&reason)) {
-        if (error) *error = reason;
-        log([NSString stringWithFormat:@"overlay %@ refused: %@",
-            enable ? @"ON" : @"OFF", reason ?: @"unknown"]);
-        return NO;
-    }
-
-    RCDuoWorkerIOPrepareLocalToken();
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        RCDuoWorkerIOServer();
-    });
-
-    RCDuoWorkerIO io = {.fd = -1};
-    NSError *ioError = nil;
-    if (!RCDuoWorkerIOConnect(&io, NULL, &ioError)) {
-        NSString *message = [NSString stringWithFormat:
-            @"worker connect failed: %@",
-            ioError.localizedDescription ?: @"unknown error"];
-        if (error) *error = message;
-        log([NSString stringWithFormat:@"overlay %@ failed: %@",
-            enable ? @"ON" : @"OFF", message]);
-        return NO;
-    }
-    if (!krw_duo_attach_worker_io(&io, &ioError)) {
-        NSString *message = [NSString stringWithFormat:
-            @"worker attach failed: %@",
-            ioError.localizedDescription ?: @"unknown error"];
-        if (error) *error = message;
-        if (!krw_duo_worker_io_quarantined()) {
-            RCDuoWorkerIOQuiesce(&io, NULL);
-            RCDuoWorkerIOClose(&io);
-        }
-        log([NSString stringWithFormat:@"overlay %@ failed: %@",
-            enable ? @"ON" : @"OFF", message]);
-        return NO;
-    }
-
-    log([NSString stringWithFormat:@"RemoteCall overlay %@ starting (SpringBoard AXUIPassiveWindow)...",
-        enable ? @"ON" : @"OFF"]);
-    BOOL passed = krw_duo_overlay_control(enable, progress, ^(NSString *line) {
-        log(line ?: @"");
-    }, &ioError);
-
-    krw_duo_detach_worker_io();
-    if (io.fd >= 0 && !krw_duo_worker_io_quarantined()) {
-        RCDuoWorkerIOQuiesce(&io, NULL);
-        RCDuoWorkerIOClose(&io);
-    }
-    if (krw_duo_worker_io_quarantined()) {
-        NSString *quarantineMessage =
-            @"RemoteCall retained unsafe kernel state; keep the app open and reboot";
-        if (error) *error = quarantineMessage;
-        log([NSString stringWithFormat:@"overlay %@ failed: %@",
-            enable ? @"ON" : @"OFF", quarantineMessage]);
-        return NO;
-    }
-    if (!passed) {
-        NSString *message = ioError.localizedDescription ?: @"unknown error";
-        if (error) *error = message;
-        log([NSString stringWithFormat:@"overlay %@ failed: %@",
-            enable ? @"ON" : @"OFF", message]);
-        return NO;
-    }
-    NSString *iconError = nil;
-    if (!KREHudShowLauncherIcon(enable, &iconError)) {
-        log([NSString stringWithFormat:@"overlay %@: launcher icon %@ failed: %@",
-            enable ? @"ON" : @"OFF", enable ? @"show" : @"hide",
-            iconError ?: @"unknown error"]);
-    } else {
-        log([NSString stringWithFormat:@"overlay %@: launcher icon %@ (KRWEngineIcon 48x48)",
-            enable ? @"ON" : @"OFF", enable ? @"shown" : @"hidden"]);
-    }
-    log([NSString stringWithFormat:@"overlay %@ complete", enable ? @"ON" : @"OFF"]);
-    return YES;
-    } @finally {
-        [workerLock unlock];
-    }
-}
-
-BOOL KREHudApply(NSArray<NSDictionary<NSString *, id> *> *primitives,
-                 NSInteger action, double screenWidth, double screenHeight,
-                 NSString *baseURL,
-                 double iconX, double iconY, double menuX, double menuY,
-                 double menuWidth, double menuHeight,
-                 NSString **error) {
-    if (error) *error = nil;
-    NSRecursiveLock *workerLock = KREDuoWorkerLock();
-    [workerLock lock];
-    @try {
-        NSString *reason = nil;
-        if (!KREOverlayPreconditions(&reason)) {
-            if (error) *error = reason;
-            return NO;
-        }
-        RCDuoWorkerIOPrepareLocalToken();
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            RCDuoWorkerIOServer();
-        });
-        RCDuoWorkerIO io = {.fd = -1};
-        NSError *ioError = nil;
-        if (!RCDuoWorkerIOConnect(&io, NULL, &ioError)) {
-            if (error) {
-                *error = [NSString stringWithFormat:@"worker connect failed: %@",
-                    ioError.localizedDescription ?: @"unknown error"];
-            }
-            return NO;
-        }
-        if (!krw_duo_attach_worker_io(&io, &ioError)) {
-            if (error) {
-                *error = [NSString stringWithFormat:@"worker attach failed: %@",
-                    ioError.localizedDescription ?: @"unknown error"];
-            }
-            if (!krw_duo_worker_io_quarantined()) {
-                RCDuoWorkerIOQuiesce(&io, NULL);
-                RCDuoWorkerIOClose(&io);
-            }
-            return NO;
-        }
-        BOOL passed = krw_duo_hud_apply(primitives, action,
-            screenWidth, screenHeight, baseURL,
-            iconX, iconY, menuX, menuY, menuWidth, menuHeight,
-            ^(NSString *line) {
-                if ([line containsString:@"FAIL"] ||
-                    [line containsString:@"ERROR"] ||
-                    [line containsString:@"HUD "]) {
-                    KRELogFormat(@"[hud] %@", line);
-                }
-            }, &ioError);
-        krw_duo_detach_worker_io();
-        if (io.fd >= 0 && !krw_duo_worker_io_quarantined()) {
-            RCDuoWorkerIOQuiesce(&io, NULL);
-            RCDuoWorkerIOClose(&io);
-        }
-        if (krw_duo_worker_io_quarantined()) {
-            NSString *quarantineMessage =
-                @"RemoteCall retained unsafe kernel state; keep the app open and reboot";
-            if (error) *error = quarantineMessage;
-            KRELogFormat(@"[hud] %@", quarantineMessage);
-            return NO;
-        }
-        if (!passed) {
-            NSString *message = ioError.localizedDescription ?: @"unknown error";
-            if (error) *error = message;
-            return NO;
-        }
-        return YES;
-    } @finally {
-        [workerLock unlock];
-    }
 }
 
 NSString *KREHexDump(NSData *data, uint64_t baseAddress) {

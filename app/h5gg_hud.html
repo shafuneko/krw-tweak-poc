@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>H5GG HUD</title>
+<style>
+html, body { margin:0; padding:0; width:100vw; height:100vh; background:transparent !important; overflow:hidden; }
+#h5gg-hud-box { position:absolute; left:16px; top:110px; width:220px; padding:9px 12px; border-radius:12px; background:rgba(4,16,12,.55); border:1px solid rgba(46,224,138,.8); color:#eafff2; font-family:-apple-system,Menlo,monospace; box-shadow:0 4px 14px rgba(0,0,0,.28); }
+#h5gg-hud-title { font-size:18px; font-weight:800; letter-spacing:.5px; }
+#h5gg-hud-sub { font-size:10px; opacity:.9; margin-top:2px; }
+#h5gg-hud-hint { font-size:10px; color:#9ff3c8; margin-top:2px; }
+</style>
+</head>
+<body>
+<canvas id="h5gg-hud-canvas"></canvas>
+<div id="h5gg-hud-box">
+  <div id="h5gg-hud-title">KRW HUD #0</div>
+  <div id="h5gg-hud-sub">SpringBoard WKWebView loadRequest HUD | <span id="h5gg-hud-time">--:--:--</span></div>
+  <div id="h5gg-hud-hint">touch pass-through; tiny transparent HUD only</div>
+</div>
+<script src="/ui/assets/h5gg_hud.js"></script>
+</body>
+</html>

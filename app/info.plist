@@ -36,6 +36,8 @@
     <dict>
         <key>NSAllowsArbitraryLoads</key>
         <true/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
     </dict>
     <key>UILaunchScreen</key>
     <dict/>

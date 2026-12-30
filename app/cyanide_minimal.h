@@ -107,6 +107,22 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebV
 //                    no-hold Test C2.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTestEx(BOOL lightHTML, BOOL holdSession, double autoHideSeconds);
 
+// H5GG G1/G2 overlay: same transparent SpringBoard AXUIPassiveWindow + clear
+// WKWebView recipe as Test C2, but loads `pathAndQuery` from the app's
+// loopback HTTP server with loadRequest: (instead of loadHTMLString:), e.g.
+//   /ui/index.html?lang=ja   -> H5GG Index-ja UI + sync-XHR h5gg shim
+//   /ui/menu?name=mod.html   -> saved/bundled mod menu HTML (+ shim)
+//   /ui/selftest.html        -> G2 demo page (beacons /selftest)
+//   /ui/hud.html?light=1&auto=300 -> transparent HUD page
+// holdSession == NO (default, C2 style): Duo session stops immediately after
+// loadRequest; the SpringBoard window/webview stays alive with no held session
+// (remove with h5gg_overlay_stop / cleanup_old_hud on a fresh app launch, or
+// respring/reboot). holdSession == YES keeps the Duo session + live pump until
+// h5gg_overlay_stop / hosted_window_stop / duo_stop cleans it up.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardH5GGOverlay(
+    NSString *pathAndQuery, NSString *pageName, BOOL lightHTML,
+    BOOL holdSession, double autoHideSeconds);
+
 // One-shot cleanup for no-hold Test C2 HUDs: walks SpringBoard's UIApplication
 // windows and hides any window marked by this harness (tag 0x4b525748 "KRWH"
 // or accessibilityIdentifier prefix "KRW") plus its subviews (WKWebView);

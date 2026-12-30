@@ -2,18 +2,38 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// Tiny loopback-only HTTP notification server for the SpringBoard WKWebView
-// HUD. Binds 127.0.0.1:18765..18784 (first free port), accepts GET requests:
-//   /ready?l=<0|1>   - HTML/WebContent executed JS and started sending beacons
-//   /tick?n=<N>&up=<seconds> - periodic JS heartbeat (1 s counter / RAF loop)
-//   /hide?n=<N>      - HTML auto-clear timer fired (body cleared/transparent)
-// Every request is logged as [hudhttp] ... to Documents/krw-engine.log via
-// KRECyanideMinimalLogLine, so the owner log proves whether WebContent started
-// and kept running (including no-hold Test C2 after the Duo session stops,
-// while this app process and its background audio keep-alive stay alive).
+// Loopback-only HTTP server for the SpringBoard WKWebView HUD and the H5GG
+// frontend/bridge. Binds 127.0.0.1:18765..18784 (first free port).
+//
+// Existing HUD beacon routes (fsync-logged as [hudhttp]):
+//   GET /ready?l=<0|1>             - HTML/WebContent JS executed
+//   GET /tick?n=<N>&up=<seconds>   - periodic JS heartbeat
+//   GET /hide?n=<N>                - HTML auto-clear timer fired
+//
+// G1/G2 routes:
+//   GET  /ui/index.html            - Index-ja.html + inline jQuery + h5gg shim
+//   GET  /ui/assets/<file>         - bundled JS/CSS assets
+//   GET  /ui/scripts               - JSON catalog (Documents/scripts + bundled
+//                                    default_scripts; same as MCP script_list)
+//   GET  /ui/menu?name=<file>      - saved/bundled HTML menu (shim injected)
+//   GET  /ui/script?name=<file>    - saved/bundled .js / .html
+//   PUT  /ui/script?name=<file>    - upload a .html/.htm/.js into Documents/scripts
+//   GET  /ui/selftest.html         - G2 demo page (beacons /selftest)
+//   GET  /ui/hud.html              - transparent light/heavy HUD page
+//   GET  /ui/icon.html             - tiny transparent H5GG icon page
+//   GET  /ui/fetch?url=<http(s)>   - external JS/HTML via app fetch (+shim HTML)
+//   POST /h5gg                     - {"cmd":"...","args":[...]} -> JSON result
+//                                    (JSON body, form fields, or GET ?cmd=...)
+//   GET  /selftest?step=...&ok=... - G2 selftest beacon (fsync [selftest] log)
+//
+// Every /h5gg call is logged as `[h5gg] http ...` and every /selftest beacon
+// as `[selftest] STEP ...` via KRECyanideMinimalLogLine (fsync per line).
 FOUNDATION_EXPORT void KREHUDHTTPServerStart(void);
 FOUNDATION_EXPORT unsigned short KREHUDHTTPServerPort(void);
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KREHUDHTTPServerStatus(void);
 FOUNDATION_EXPORT NSString *KREHUDHTTPServerStatusText(void);
+
+/// "http://127.0.0.1:<port>" when started, otherwise "".
+FOUNDATION_EXPORT NSString *KREHUDHTTPServerBaseURL(void);
 
 NS_ASSUME_NONNULL_END

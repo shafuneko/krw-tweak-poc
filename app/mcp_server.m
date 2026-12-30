@@ -36,6 +36,11 @@
 #import "krw_hosted_window.h"
 #import "krw_hud_http_server.h"
 #import "mcp_eval_js.h"
+#import "engine_bridge.h"
+#import "engine_mem.h"
+#import "engine_process.h"
+#import "h5gg_engine.h"
+#import "h5gg_ui.h"
 
 #import "../vendor/cyanide/Cyanide/kexploit/kernel_session.h"
 #import "../vendor/cyanide/Cyanide/kexploit/ksafe.h"
@@ -280,6 +285,79 @@ static BOOL KREMCPLightArg(NSDictionary *arguments, NSString *key,
     return KREMCPBoolArg(arguments, key, fallback);
 }
 
+static NSString *KREMCPTrim(NSString *value) {
+    if (![value isKindOfClass:NSString.class]) return @"";
+    return [value stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+}
+
+static BOOL KREMCPParseAddress(id raw, uint64_t *address) {
+    if (!address) return NO;
+    if ([raw isKindOfClass:NSNumber.class]) {
+        long long signedValue = [raw longLongValue];
+        if (signedValue < 0) return NO;
+        *address = (uint64_t)signedValue;
+        return YES;
+    }
+    if (![raw isKindOfClass:NSString.class]) return NO;
+    NSString *trimmed = [KREMCPTrim((NSString *)raw) lowercaseString];
+    if (!trimmed.length) return NO;
+    if ([trimmed hasPrefix:@"0x"]) {
+        return KREParseHexUInt64(trimmed, address);
+    }
+    const char *text = trimmed.UTF8String;
+    if (!text) return NO;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long value = strtoull(text, &end, 10);
+    if (errno != 0 || !end || end == text || *end != '\0') return NO;
+    *address = (uint64_t)value;
+    return YES;
+}
+
+static uint64_t KREMCPUInt64Arg(NSDictionary *arguments, NSString *key,
+                                uint64_t fallback) {
+    id value = arguments[key];
+    if (!value || [value isKindOfClass:NSNull.class]) return fallback;
+    if ([value isKindOfClass:NSNumber.class]) {
+        long long signedValue = [value longLongValue];
+        return signedValue < 0 ? fallback : (uint64_t)signedValue;
+    }
+    if ([value isKindOfClass:NSString.class]) {
+        NSString *trimmed = [KREMCPTrim((NSString *)value) lowercaseString];
+        if (!trimmed.length) return fallback;
+        int base = [trimmed hasPrefix:@"0x"] ? 16 : 10;
+        const char *text = trimmed.UTF8String;
+        if (!text) return fallback;
+        errno = 0;
+        char *end = NULL;
+        unsigned long long parsed =
+            strtoull([trimmed hasPrefix:@"0x"] ? text + 2 : text, &end, base);
+        if (errno == 0 && end && *end == '\0') return (uint64_t)parsed;
+    }
+    return fallback;
+}
+
+static NSString *KREMCPAsciiDump(NSData *data, NSUInteger maxBytes) {
+    const uint8_t *bytes = data.bytes;
+    NSUInteger length = MIN(data.length, maxBytes);
+    NSMutableString *ascii = [NSMutableString string];
+    for (NSUInteger offset = 0; offset < length; offset += 16) {
+        NSUInteger count = MIN((NSUInteger)16, length - offset);
+        [ascii appendFormat:@"%08lx  ", (unsigned long)offset];
+        for (NSUInteger i = 0; i < count; ++i) {
+            uint8_t c = bytes[offset + i];
+            [ascii appendFormat:@"%c", (c >= 0x20 && c <= 0x7e) ? (char)c : '.'];
+        }
+        [ascii appendString:@"\n"];
+    }
+    if (data.length > maxBytes) {
+        [ascii appendFormat:@"... (%lu more bytes)\n",
+            (unsigned long)(data.length - maxBytes)];
+    }
+    return ascii;
+}
+
 static NSString *KREMCPArgSummary(NSDictionary *arguments) {
     if (!arguments.count) return @"{}";
     NSMutableDictionary *summary = [NSMutableDictionary dictionary];
@@ -460,6 +538,138 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
         KREMCPTool(@"hud_http_status",
             @"Return the loopback HUD HTTP server status [hudhttp]: started, port (127.0.0.1:18765..18784), ready_count, tick_count, hide_count, request_count, last_route, last_ready, last_tick, last_hide, last_tick_time, status_text, plus recent_hudhttp (last 25 fsynced [hudhttp] READY/TICK/HIDE/REQUEST lines from Documents/krw-engine.log).",
             @{}, @[]),
+        KREMCPTool(@"h5gg_bridge_call",
+            @"Call the same handler as POST http://127.0.0.1:<port>/h5gg from the PC (loopback only). `cmd` is H5GG-style with or without the h5gg. prefix: require, setFloatTolerance, searchNumber/searchExact, next, searchNearby, getValue, setValue, editAll, getResults, getResultsCount, clearResults, getRangesList, getLocalScripts, getProcList, setTargetProc (pid or process name), getVmRegions (all vm_map regions), plus krw.status, krw.lastError, krw.pmSelfTest, krw.scanBudget, h5gg.overlayLog. `args` may be a positional array (H5GG style) or a named object (value/type/low/high/addr/val/count/skip/name/pid/filter...). Returns {ok, cmd, result, lastError, elapsed_ms, write_enabled}.",
+            @{@"cmd": @{@"type": @"string",
+                  @"description": @"Command name, e.g. getProcList, setTargetProc, getRangesList, searchNumber, getResults, getValue, krw.status"},
+              @"args": @{@"description": @"Positional args array or named args object (optional)"},
+              @"args_array": @{@"type": @"array",
+                  @"description": @"Alias for args when passing a positional array"}},
+            @[@"cmd"]),
+        KREMCPTool(@"h5gg_script_put",
+            @"Store a mod menu / script (.html, .htm or .js, max 8 MiB) in Documents/scripts/<name> so it appears in GET /ui/scripts, the H5GG Index-ja script list (local section) and MCP h5gg_script_list. Returns path and loopback URLs (/ui/menu?name=... for HTML with the h5gg shim injected, /ui/script?name=... for JS).",
+            @{@"name": @{@"type": @"string",
+                  @"description": @"Safe basename ending in .html, .htm or .js (no slashes)"},
+              @"content": @{@"type": @"string",
+                  @"description": @"Full file content (UTF-8)"}},
+            @[@"name", @"content"]),
+        KREMCPTool(@"h5gg_script_list",
+            @"Return the same JSON catalog as GET http://127.0.0.1:<port>/ui/scripts: scripts from Documents/scripts (+ Documents/www, Documents) and the bundled default_scripts directory, with name, source (documents|default), default flag, kind, size, url_path and absolute loopback url, plus default_scripts/local_scripts names and counts.",
+            @{}, @[]),
+        KREMCPTool(@"h5gg_overlay_start",
+            @"G1/G2 H5GG overlay: same transparent SpringBoard AXUIPassiveWindow + clear WKWebView as test_c2, but loads the page from the app loopback HTTP server with loadRequest: instead of loadHTMLString:. page=index (default) -> /ui/index.html (H5GG Index-ja UI + sync-XHR h5gg shim; lang=ja|en|zh); page=menu -> /ui/menu?name=<name> (saved/bundled mod menu HTML or default_scripts/esp_default.html); page=script -> /ui/script?name=<name>; page=selftest -> /ui/selftest.html (G2 demo: getProcList -> setTargetProc -> getRangesList -> getValue -> searchNumber -> getResults -> clear; beacons /selftest); page=hud -> /ui/hud.html?light=&auto= (ready/tick/hide beacons); page=icon -> /ui/icon.html. Default keep_session=false (C2 style: Duo session stops immediately, window stays alive in SpringBoard). Starts silent-audio keep-alive. Use h5gg_overlay_stop / cleanup_old_hud to remove (fresh app launch + one Duo session).",
+            @{@"page": @{@"type": @"string",
+                  @"enum": @[@"index", @"hud", @"menu", @"script", @"selftest", @"icon"],
+                  @"description": @"index (default), hud, menu, script, selftest or icon"},
+              @"name": @{@"type": @"string",
+                  @"description": @"Script/menu file name for page=menu or page=script (e.g. esp_default.html or a Documents/scripts file)"},
+              @"light": @{@"type": @"boolean",
+                  @"description": @"HUD page only: true = light 1 s counter, false (default) = heavy canvas+RAF"},
+              @"keep_session": @{@"type": @"boolean",
+                  @"description": @"true = keep Duo session + live pump held until h5gg_overlay_stop; default false (C2 no-hold, immediate stop)"},
+              @"auto_hide_sec": @{@"type": @"integer",
+                  @"description": @"HUD page auto-clear seconds (default 300 when keep_session=false; 0 otherwise)"},
+              @"lang": @{@"type": @"string",
+                  @"description": @"index page language: ja (default), en or zh"},
+              @"proc": @{@"type": @"string",
+                  @"description": @"selftest target process name (default Game -> 荒野探検 -> SpringBoard)"},
+              @"pid": @{@"type": @"integer",
+                  @"description": @"selftest target pid (instead of proc name)"},
+              @"value": @{@"type": @"string",
+                  @"description": @"selftest explicit known search value (optional)"},
+              @"type": @{@"type": @"string",
+                  @"description": @"selftest value type (default I32)"},
+              @"low": @{@"type": @"string",
+                  @"description": @"selftest explicit search low address (optional)"},
+              @"high": @{@"type": @"string",
+                  @"description": @"selftest explicit search high address (optional)"}},
+            @[]),
+        KREMCPTool(@"h5gg_overlay_stop",
+            @"Remove the H5GG SpringBoard overlay window: if a Duo session is held (h5gg_overlay_start keep_session=true / test_c held) it unregisters + releases the window and stops the session; otherwise it opens one fresh Duo session and hides all KRW-tagged SpringBoard HUD/overlay windows (same as cleanup_old_hud) then stops immediately. Requires a fresh Duo session (usedUp=0) for the no-hold case; after usedUp use cleanup_old_hud after relaunch or respring/reboot.",
+            @{}, @[]),
+        KREMCPTool(@"h5gg_write_gate",
+            @"Open or close the process-memory write gate for the H5GG bridge (setValue / editAll). Default is closed (read-only; writes refused). The gate is closed again by h5gg_write_gate enabled=false, run_exploit (fresh start) and stop_exploit.",
+            @{@"enabled": @{@"type": @"boolean",
+                  @"description": @"true = allow process writes (setValue/editAll), false = read-only (default)"}},
+            @[@"enabled"]),
+        KREMCPTool(@"list_processes",
+            @"Lightweight running-process list via Cyanide kernel R/W allproc walk (same engine as h5gg.getProcList; kernel_task/pid 0 excluded; sysctl fallback only if allproc yields nothing). Returns pid, name, uid, gid, kaddr, nameSource; optional search filters name/pid/kaddr.",
+            @{@"search": @{@"type": @"string",
+                  @"description": @"Optional substring filter (name, pid, uid, gid, kaddr)"}},
+            @[]),
+        KREMCPTool(@"attach",
+            @"Attach to a process by pid or name (same target state as h5gg.setTargetProc; memory/scan tools default to it). Clears scan results and range cache. Returns the attached pid/name/status.",
+            @{@"pid": @{@"type": @"integer",
+                  @"description": @"Process id (kernel_task/0 is rejected)"},
+              @"name": @{@"type": @"string",
+                  @"description": @"Process name, e.g. Game, SpringBoard or 荒野探検"}},
+            @[]),
+        KREMCPTool(@"list_regions",
+            @"List target vm_map regions (start/end/size/prot/protString/isSubMap via the iOS 27 xnu-13432 layout) and detected Mach-O modules (same engine as h5gg.getVmRegions/getRangesList). pid defaults to the attached process.",
+            @{@"pid": @{@"type": @"integer",
+                  @"description": @"Process id (defaults to the attached process)"}},
+            @[]),
+        KREMCPTool(@"read_memory",
+            @"Read process memory (1..65536 bytes) through Cyanide KRW page-table walk + physical aperture. Returns hex bytes followed by an ASCII dump. pid defaults to the attached process.",
+            @{@"addr": @{@"type": @"string",
+                  @"description": @"User virtual address, hex (0x...) or decimal"},
+              @"length": @{@"type": @"integer", @"description": @"1..65536 bytes"},
+              @"pid": @{@"type": @"integer",
+                  @"description": @"Process id (defaults to the attached process)"}},
+            @[@"addr", @"length"]),
+        KREMCPTool(@"write_memory",
+            @"Write hex bytes to process memory and verify by readback (same KREPMWrite path as h5gg.setValue). Refused while the write gate is closed; open it first with h5gg_write_gate enabled=true. pid defaults to the attached process.",
+            @{@"addr": @{@"type": @"string",
+                  @"description": @"User virtual address, hex (0x...) or decimal"},
+              @"hexdata": @{@"type": @"string",
+                  @"description": @"Whole hex bytes, e.g. '01 02 ff' or 'deadbeef'"},
+              @"pid": @{@"type": @"integer",
+                  @"description": @"Process id (defaults to the attached process)"}},
+            @[@"addr", @"hexdata"]),
+        KREMCPTool(@"get_value",
+            @"Read a typed value at an address (same engine as h5gg.getValue). Types: I8, U8, I16, U16, I32, U32, I64, U64, F32, F64. pid defaults to the attached process.",
+            @{@"addr": @{@"type": @"string",
+                  @"description": @"User virtual address, hex (0x...) or decimal"},
+              @"type": @{@"type": @"string",
+                  @"description": @"I8/U8/I16/U16/I32/U32/I64/U64/F32/F64"},
+              @"pid": @{@"type": @"integer",
+                  @"description": @"Process id (defaults to the attached process)"}},
+            @[@"addr", @"type"]),
+        KREMCPTool(@"set_value",
+            @"Write a typed value at an address (same engine as h5gg.setValue). Refused while the write gate is closed; open it first with h5gg_write_gate enabled=true. pid defaults to the attached process.",
+            @{@"addr": @{@"type": @"string"},
+              @"value": @{@"type": @"string"},
+              @"type": @{@"type": @"string",
+                  @"description": @"I8/U8/I16/U16/I32/U32/I64/U64/F32/F64"},
+              @"pid": @{@"type": @"integer",
+                  @"description": @"Process id (defaults to the attached process)"}},
+            @[@"addr", @"value", @"type"]),
+        KREMCPTool(@"scan_number",
+            @"H5GG searchNumber engine: scan writable regions in [start,end) for an exact value or range (a~b / a～b), or refine existing results. mode=new clears first, mode=next filters the current result list with the new value, mode=auto (default) does first-scan then refine. maxBytes bounds bytes read (default 16 MiB, max 256 MiB). Types: I8..U64, F32, F64.",
+            @{@"value": @{@"type": @"string",
+                  @"description": @"Value to search (e.g. '100', '50~100', '2.5～7.5')"},
+              @"type": @{@"type": @"string",
+                  @"description": @"I8/U8/I16/U16/I32/U32/I64/U64/F32/F64"},
+              @"start": @{@"type": @"string",
+                  @"description": @"Search start address (hex 0x..., default 0x0; alias: low)"},
+              @"end": @{@"type": @"string",
+                  @"description": @"Search end address (hex 0x..., default 0x8000000000; alias: high)"},
+              @"maxBytes": @{@"type": @"integer",
+                  @"description": @"Scan budget in bytes (default 16 MiB, max 256 MiB)"},
+              @"mode": @{@"type": @"string",
+                  @"enum": @[@"auto", @"new", @"next"],
+                  @"description": @"auto (default), new (clear then first scan) or next (refine existing results)"}},
+            @[@"value", @"type"]),
+        KREMCPTool(@"get_results",
+            @"Return current scan results (same as h5gg.getResults): array of {address, value, type}; address/value are strings. count defaults to 100 (max 10000), offset skips leading results.",
+            @{@"count": @{@"type": @"integer",
+                  @"description": @"Max rows to return (default 100, max 10000)"},
+              @"offset": @{@"type": @"integer",
+                  @"description": @"Skip leading results (default 0)"}},
+            @[]),
+        KREMCPTool(@"clear_results",
+            @"Clear H5GG scan results and reset the first-scan state (same as h5gg.clearResults).",
+            @{}, @[]),
         KREMCPTool(@"eval_js",
             @"Evaluate JavaScript in an in-app JavaScriptCore JSContext and return the final expression/return value, console.log lines and exceptions as JSON. Bridge globals (synchronous): log, sleep_ms, hex, krw.* (kernel R/W), app.* (class/classList/sel/nsstr/responds/dlopen/dlsym/msg in this app; platform-only daemon frameworks such as SpringBoard.framework are blocked in app.dlopen), sb.* (SpringBoard via held Duo session: class/sel/responds/nsstr/msg/msgMain/callName/dlopen/malloc/free/read/write/read8..64/probeClasses/images/findClasses (fast candidate probe by default; opts.mode='full' or fullClassList for exhaustive objc_getClassList)/nsvalueRect/makeWindow/retain/release). sb.* fails clearly without an active Duo session (call duo_init_hold first). WARNING: if this app crashes or is force-quit while the kernel R/W carrier is active, the carrier may remain live and cause a kernel panic/reboot; call stop_exploit (or Stop/Cleanup) before closing and avoid risky app-process operations.",
             @{@"code": @{@"type": @"string",
@@ -528,6 +738,44 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         };
         out[@"audio_keepalive"] = @(KREMinimalAudioKeepAliveActive() ? YES : NO);
         out[@"hud_http"] = KREHUDHTTPServerStatus() ?: @{};
+        NSString *h5ggBase = KREHUDHTTPServerBaseURL();
+        NSDictionary *h5ggHTTP = KREHUDHTTPServerStatus() ?: @{};
+        out[@"h5gg"] = @{
+            @"bridge_url": h5ggBase.length ?
+                [h5ggBase stringByAppendingString:@"/h5gg"] : @"",
+            @"ui_index_url": h5ggBase.length ?
+                [h5ggBase stringByAppendingString:@"/ui/index.html"] : @"",
+            @"scripts_url": h5ggBase.length ?
+                [h5ggBase stringByAppendingString:@"/ui/scripts"] : @"",
+            @"h5gg_version": @(KREH5GGVersion()),
+            @"write_enabled": @(KREWriteAccessEnabled() ? YES : NO),
+            @"attached_pid": @(KREAttachedPID()),
+            @"attached_name": KREAttachedName() ?: @"",
+            @"results_count": @(KREH5GGResultsCount()),
+            @"scan_budget": @(KREH5GGScanBudget()),
+            @"latest_error": KREH5GGLatestError() ?: @"",
+            @"scripts_dir": KREH5GGUIScriptsDirectory(),
+            @"default_scripts_dir": KREH5GGUIDefaultScriptsDirectory() ?: @"",
+            @"scripts_count": @([KREH5GGUIListScripts() count]),
+            @"h5gg_http_last_cmd": h5ggHTTP[@"h5gg_last_cmd"] ?: @"",
+            @"selftest_count": h5ggHTTP[@"selftest_count"] ?: @0,
+            @"selftest_last_step": h5ggHTTP[@"selftest_last_step"] ?: @"",
+            @"selftest_last_ok": h5ggHTTP[@"selftest_last_ok"] ?: @NO,
+        };
+        out[@"target"] = @{
+            @"attached": @(KREAttachedPID() > 0 ? YES : NO),
+            @"pid": @(KREAttachedPID()),
+            @"name": KREAttachedName() ?: @"",
+            @"uid": @(KREAttachedUID()),
+            @"gid": @(KREAttachedGID()),
+            @"kaddr": [NSString stringWithFormat:@"0x%llx", KREAttachedKaddr()],
+        };
+        out[@"scan"] = @{
+            @"results_count": @(KREH5GGResultsCount()),
+            @"scan_budget": @(KREH5GGScanBudget()),
+            @"last_error": KREH5GGLatestError() ?: @"",
+            @"write_enabled": @(KREWriteAccessEnabled() ? YES : NO),
+        };
         out[@"mcp"] = @{
             @"running": @(server.isRunning),
             @"port": @(server.port),
@@ -562,7 +810,9 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
                                            tail, kKREMCPMaxLogTailBytes, nil);
             if (lines.count == 0) {
                 NSArray<NSString *> *tags = @[@"[hosted]", @"[keepalive]",
-                                              @"[duo]", @"[apiscan]", @"[HUD]"];
+                                              @"[duo]", @"[apiscan]", @"[HUD]",
+                                              @"[h5gg]", @"[selftest]",
+                                              @"[hudhttp]"];
                 lines = KREMCPReadLogTailLines(KRECyanideMinimalLogPath(),
                                                tail, kKREMCPMaxLogTailBytes,
                                                tags);
@@ -596,6 +846,10 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         gKREMCPLastRunExploitResult = [result copy];
         BOOL ok = [result[@"ok"] boolValue] ? YES : NO;
         if (ok) {
+            KRESetWriteAccess(NO);
+            KREH5GGResetEngineState();
+        }
+        if (ok) {
             KREMCPLog(@"WARNING: kernel R/W carrier is now active; if this app crashes or is force-quit without stop_exploit / Stop-Cleanup, the carrier may stay live and panic/reboot the device. Never dlopen SpringBoard.framework/SpringBoard in this app process (blocked in app.dlopen) and prefer sb.* for SpringBoard inspection.");
         }
         NSMutableDictionary *out = [KREMCPResultWithLogTail(result, 100)
@@ -619,6 +873,7 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         });
         result = result ?: @{@"ok": @NO, @"error": @"stop returned nil"};
         gKREMCPLastStopResult = [result copy];
+        KREH5GGResetEngineState();
         BOOL ok = [result[@"ok"] boolValue] ? YES : NO;
         NSDictionary *out = KREMCPResultWithLogTail(result, 120);
         return KREMCPJSONResult(out, !ok);
@@ -897,8 +1152,570 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
             KRECyanideMinimalLogPath(), 25, 4 * 1024 * 1024,
             @[@"[hudhttp]"]);
         out[@"recent_hudhttp"] = recent ?: @[];
+        out[@"recent_selftest"] = KREMCPReadLogTailLines(
+            KRECyanideMinimalLogPath(), 60, 4 * 1024 * 1024,
+            @[@"[selftest]"]) ?: @[];
+        out[@"recent_h5gg"] = KREMCPReadLogTailLines(
+            KRECyanideMinimalLogPath(), 60, 4 * 1024 * 1024,
+            @[@"[h5gg]"]) ?: @[];
+        out[@"write_enabled"] = @(KREWriteAccessEnabled() ? YES : NO);
+        out[@"attached_pid"] = @(KREAttachedPID());
+        out[@"attached_name"] = KREAttachedName() ?: @"";
+        out[@"results_count"] = @(KREH5GGResultsCount());
         out[@"hosted_window"] = KRWHostedWindowSummary() ?: @"";
         return KREMCPJSONResult(out, NO);
+    }
+
+    if ([toolName isEqualToString:@"list_processes"]) {
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"list_processes: kernel session is not ready; call run_exploit first",
+                YES);
+        }
+        NSString *search = KREMCPStringArg(arguments, @"search");
+        NSString *error = nil;
+        NSArray<NSDictionary<NSString *, id> *> *list =
+            KREListProcessesMatching(search.length ? search : nil, &error);
+        if (!list) {
+            return KREMCPText(error ?: @"process listing failed", YES);
+        }
+        NSMutableArray<NSDictionary<NSString *, id> *> *rows =
+            [NSMutableArray arrayWithCapacity:list.count];
+        for (NSDictionary<NSString *, id> *process in list) {
+            if ([process[@"pid"] intValue] <= 0) continue;
+            [rows addObject:@{
+                @"pid": process[@"pid"] ?: @0,
+                @"name": process[@"name"] ?: @"?",
+                @"uid": process[@"uid"] ?: @0,
+                @"gid": process[@"gid"] ?: @0,
+                @"kaddr": process[@"proc"] ?: @"0x0",
+                @"nameSource": process[@"nameSource"] ?: @"unknown",
+            }];
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] mcp list_processes count=%lu source=%@ search=%@",
+            (unsigned long)rows.count, KREProcessSnapshotSource() ?: @"?",
+            search.length ? KREMCPOneLine(search, 80) : @"-"]);
+        return KREMCPJSONResult(rows, NO);
+    }
+
+    if ([toolName isEqualToString:@"attach"]) {
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"attach: kernel session is not ready; call run_exploit first",
+                YES);
+        }
+        NSString *argText = nil;
+        if (KREMCPHasArg(arguments, @"pid")) {
+            NSInteger pid = KREMCPIntegerArg(arguments, @"pid", 0);
+            if (pid <= 0) {
+                return KREMCPText(
+                    @"attach: kernel_task (pid 0) and invalid pids are not supported; pass an app process pid",
+                    YES);
+            }
+            argText = [NSString stringWithFormat:@"%ld", (long)pid];
+        } else {
+            NSString *name = KREMCPStringArg(arguments, @"name");
+            if (!name.length) {
+                return KREMCPText(@"attach requires pid or name", YES);
+            }
+            NSString *error = nil;
+            NSArray<NSDictionary<NSString *, id> *> *list =
+                KREListProcessesMatching(nil, &error);
+            if (!list) {
+                return KREMCPText(error ?: @"process listing failed", YES);
+            }
+            NSMutableArray<NSDictionary<NSString *, id> *> *exact =
+                [NSMutableArray array];
+            NSMutableArray<NSDictionary<NSString *, id> *> *folded =
+                [NSMutableArray array];
+            for (NSDictionary<NSString *, id> *process in list) {
+                if ([process[@"pid"] intValue] <= 0) continue;
+                NSString *processName = process[@"name"] ?: @"";
+                if ([processName isEqualToString:name]) [exact addObject:process];
+                if ([processName caseInsensitiveCompare:name] == NSOrderedSame) {
+                    [folded addObject:process];
+                }
+            }
+            NSArray<NSDictionary<NSString *, id> *> *matches =
+                exact.count ? exact : folded;
+            if (matches.count > 1) {
+                NSMutableArray *pids = [NSMutableArray array];
+                for (NSDictionary *process in matches) {
+                    [pids addObject:process[@"pid"] ?: @0];
+                }
+                return KREMCPText([NSString stringWithFormat:
+                    @"multiple processes named %@ (pids %@); pass pid",
+                    name, [pids componentsJoinedByString:@","]], YES);
+            }
+            argText = name;
+        }
+        id result = KREH5GGCall(@"h5gg.setTargetProc", @[argText]);
+        NSString *lastError = KREH5GGLatestError() ?: @"";
+        BOOL ok = [result isKindOfClass:NSNumber.class] && [result boolValue];
+        if (!ok) {
+            return KREMCPText([NSString stringWithFormat:@"attach: %@",
+                lastError.length ? lastError : @"setTargetProc failed"], YES);
+        }
+        NSDictionary<NSString *, id> *status =
+            KREH5GGCall(@"krw.status", nil) ?: @{};
+        NSMutableDictionary *out = [status mutableCopy];
+        out[@"ok"] = @YES;
+        out[@"attached"] = @YES;
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] mcp attach pid=%@ name=%@",
+            out[@"attachedPid"] ?: @0, out[@"attachedName"] ?: @""]);
+        return KREMCPJSONResult(out, NO);
+    }
+
+    if ([toolName isEqualToString:@"list_regions"]) {
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"list_regions: kernel session is not ready; call run_exploit first",
+                YES);
+        }
+        NSInteger pid = KREMCPHasArg(arguments, @"pid") ?
+            KREMCPIntegerArg(arguments, @"pid", 0) : KREAttachedPID();
+        if (pid <= 0) {
+            return KREMCPText(@"no process attached (pass pid or call attach)",
+                              YES);
+        }
+        NSString *regionError = nil;
+        NSArray<NSDictionary<NSString *, id> *> *regions =
+            KREListRegions((pid_t)pid, &regionError);
+        if (!regions) {
+            return KREMCPText(regionError ?: @"region listing failed", YES);
+        }
+        NSMutableArray<NSDictionary<NSString *, id> *> *regionRows =
+            [NSMutableArray arrayWithCapacity:regions.count];
+        for (NSDictionary<NSString *, id> *region in regions) {
+            uint64_t start = [region[@"start"] unsignedLongLongValue];
+            uint64_t end = [region[@"end"] unsignedLongLongValue];
+            [regionRows addObject:@{
+                @"start": [NSString stringWithFormat:@"0x%llx", start],
+                @"end": [NSString stringWithFormat:@"0x%llx", end],
+                @"size": @(end - start),
+                @"prot": region[@"prot"] ?: @0,
+                @"protString": region[@"protString"] ?: @"---",
+                @"isSubMap": region[@"isSubMap"] ?: @NO,
+            }];
+        }
+        NSString *moduleError = nil;
+        NSArray<NSDictionary<NSString *, id> *> *modules =
+            KREH5GGRangesList((pid_t)pid, @"", &moduleError) ?: @[];
+        NSMutableDictionary *out = [@{
+            @"pid": @(pid),
+            @"attached_pid": @(KREAttachedPID()),
+            @"is_attached": @(pid == KREAttachedPID() ? YES : NO),
+            @"regions": regionRows,
+            @"region_count": @(regionRows.count),
+            @"modules": modules,
+            @"module_count": @(modules.count),
+        } mutableCopy];
+        if (moduleError.length) out[@"modules_error"] = moduleError;
+        return KREMCPJSONResult(out, NO);
+    }
+
+    if ([toolName isEqualToString:@"read_memory"]) {
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"read_memory: kernel session is not ready; call run_exploit first",
+                YES);
+        }
+        NSInteger pid = KREMCPHasArg(arguments, @"pid") ?
+            KREMCPIntegerArg(arguments, @"pid", 0) : KREAttachedPID();
+        if (pid <= 0) {
+            return KREMCPText(@"no process attached (pass pid or call attach)",
+                              YES);
+        }
+        uint64_t address = 0;
+        if (!KREMCPParseAddress(arguments[@"addr"], &address)) {
+            return KREMCPText(@"addr must be a hex (0x...) or decimal address",
+                              YES);
+        }
+        NSInteger length = KREMCPIntegerArg(arguments, @"length", 0);
+        if (length <= 0 || length > 65536) {
+            return KREMCPText(@"length must be 1..65536", YES);
+        }
+        NSData *data = nil;
+        NSString *error = nil;
+        if (!KREReadMemory((pid_t)pid, address, (size_t)length, &data,
+                           &error)) {
+            return KREMCPText(error ?: @"memory read failed", YES);
+        }
+        const uint8_t *bytes = data.bytes;
+        NSMutableString *hex = [NSMutableString stringWithCapacity:data.length * 2];
+        for (NSUInteger i = 0; i < data.length; ++i) {
+            [hex appendFormat:@"%02x", bytes[i]];
+        }
+        NSString *ascii = KREMCPAsciiDump(data, 4096);
+        NSString *text = [NSString stringWithFormat:@"%@\n\nASCII:\n%@",
+            hex, ascii];
+        return KREMCPText(text, NO);
+    }
+
+    if ([toolName isEqualToString:@"write_memory"]) {
+        if (!KREWriteAccessEnabled()) {
+            return KREMCPText(
+                @"read-only mode: write gate is closed; call h5gg_write_gate enabled=true first",
+                YES);
+        }
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"write_memory: kernel session is not ready; call run_exploit first",
+                YES);
+        }
+        NSInteger pid = KREMCPHasArg(arguments, @"pid") ?
+            KREMCPIntegerArg(arguments, @"pid", 0) : KREAttachedPID();
+        if (pid <= 0) {
+            return KREMCPText(@"no process attached (pass pid or call attach)",
+                              YES);
+        }
+        uint64_t address = 0;
+        if (!KREMCPParseAddress(arguments[@"addr"], &address)) {
+            return KREMCPText(@"addr must be a hex (0x...) or decimal address",
+                              YES);
+        }
+        NSData *data = KREParseHexBytes(KREMCPStringArg(arguments, @"hexdata"));
+        if (!data || data.length == 0) {
+            return KREMCPText(@"hexdata must contain whole hex bytes (e.g. 01 02 ff)",
+                              YES);
+        }
+        NSString *error = nil;
+        if (!KREWriteMemory((pid_t)pid, address, data, &error)) {
+            return KREMCPText(error ?: @"memory write failed", YES);
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] mcp write_memory pid=%d addr=0x%llx len=%lu ok",
+            (int)pid, address, (unsigned long)data.length]);
+        return KREMCPText([NSString stringWithFormat:
+            @"wrote %lu byte(s) to 0x%llx (readback verified)",
+            (unsigned long)data.length, address], NO);
+    }
+
+    if ([toolName isEqualToString:@"get_value"]) {
+        NSInteger pid = KREMCPHasArg(arguments, @"pid") ?
+            KREMCPIntegerArg(arguments, @"pid", 0) : KREAttachedPID();
+        if (pid <= 0) {
+            return KREMCPText(@"no process attached (pass pid or call attach)",
+                              YES);
+        }
+        NSString *address = KREMCPStringArg(arguments, @"addr") ?:
+            KREMCPStringArg(arguments, @"address");
+        NSString *type = KREMCPStringArg(arguments, @"type");
+        if (!address.length || !type.length) {
+            return KREMCPText(@"get_value requires addr and type", YES);
+        }
+        NSString *error = nil;
+        NSString *value = KREH5GGGetValue((pid_t)pid, address, type, &error);
+        if (error.length) return KREMCPText(error, YES);
+        return KREMCPText(value ?: @"", NO);
+    }
+
+    if ([toolName isEqualToString:@"set_value"]) {
+        if (!KREWriteAccessEnabled()) {
+            return KREMCPText(
+                @"read-only mode: write gate is closed; call h5gg_write_gate enabled=true first",
+                YES);
+        }
+        NSInteger pid = KREMCPHasArg(arguments, @"pid") ?
+            KREMCPIntegerArg(arguments, @"pid", 0) : KREAttachedPID();
+        if (pid <= 0) {
+            return KREMCPText(@"no process attached (pass pid or call attach)",
+                              YES);
+        }
+        NSString *address = KREMCPStringArg(arguments, @"addr") ?:
+            KREMCPStringArg(arguments, @"address");
+        NSString *type = KREMCPStringArg(arguments, @"type");
+        NSString *value = KREMCPStringArg(arguments, @"value");
+        if (!address.length || !type.length || value == nil) {
+            return KREMCPText(@"set_value requires addr, value and type", YES);
+        }
+        NSString *error = nil;
+        if (!KREH5GGSetValue((pid_t)pid, address, value, type, &error)) {
+            return KREMCPText(error ?: @"set_value failed", YES);
+        }
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] mcp set_value pid=%d addr=%@ type=%@ value=%@ ok",
+            (int)pid, address, type, value]);
+        return KREMCPText(@"ok", NO);
+    }
+
+    if ([toolName isEqualToString:@"scan_number"]) {
+        NSString *value = KREMCPStringArg(arguments, @"value");
+        NSString *type = KREMCPStringArg(arguments, @"type");
+        if (!value.length || !type.length) {
+            return KREMCPText(@"scan_number requires value and type", YES);
+        }
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"scan_number: kernel session is not ready; call run_exploit first",
+                YES);
+        }
+        NSString *start = KREMCPStringArg(arguments, @"start") ?:
+            KREMCPStringArg(arguments, @"low") ?: @"0x0";
+        NSString *end = KREMCPStringArg(arguments, @"end") ?:
+            KREMCPStringArg(arguments, @"high") ?: @"0x8000000000";
+        uint64_t maxBytes = KREMCPUInt64Arg(arguments, @"maxBytes", 0);
+        NSString *mode = [KREMCPTrim(KREMCPStringArg(arguments, @"mode"))
+            lowercaseString];
+        if (!mode.length) mode = @"auto";
+        if (![mode isEqualToString:@"auto"] && ![mode isEqualToString:@"new"] &&
+            ![mode isEqualToString:@"next"]) {
+            return KREMCPText(@"mode must be auto, new, or next", YES);
+        }
+        if ([mode isEqualToString:@"new"]) {
+            KREH5GGClearResults();
+        }
+        NSString *error = nil;
+        NSDictionary<NSString *, id> *stats = nil;
+        if ([mode isEqualToString:@"next"]) {
+            stats = KREH5GGNext(value, type, &error);
+        } else {
+            stats = KREH5GGSearchNumber(value, type, start, end, maxBytes,
+                                        &error);
+        }
+        if (!stats) {
+            return KREMCPText(error ?: @"scan failed", YES);
+        }
+        return KREMCPJSONResult(stats, NO);
+    }
+
+    if ([toolName isEqualToString:@"get_results"]) {
+        NSInteger count = KREMCPIntegerArg(arguments, @"count", 100);
+        if (count <= 0) count = 100;
+        if (count > 10000) count = 10000;
+        NSInteger offset = KREMCPIntegerArg(arguments, @"offset", 0);
+        if (offset < 0) offset = 0;
+        NSArray<NSDictionary<NSString *, id> *> *rows =
+            KREH5GGGetResults(count, offset);
+        return KREMCPJSONResult(rows ?: @[], NO);
+    }
+
+    if ([toolName isEqualToString:@"clear_results"]) {
+        KREH5GGClearResults();
+        return KREMCPText(@"cleared", NO);
+    }
+
+    if ([toolName isEqualToString:@"h5gg_bridge_call"]) {
+        NSString *cmd = KREMCPStringArg(arguments, @"cmd");
+        if (!cmd.length) {
+            return KREMCPText(@"h5gg_bridge_call: missing required argument 'cmd'", YES);
+        }
+        id rawArgs = arguments[@"args"];
+        if (!rawArgs) rawArgs = arguments[@"args_array"];
+        if (!rawArgs) {
+            NSMutableDictionary *rest = [arguments mutableCopy];
+            [rest removeObjectForKey:@"cmd"];
+            [rest removeObjectForKey:@"args"];
+            [rest removeObjectForKey:@"args_array"];
+            rawArgs = rest.count ? rest : nil;
+        }
+        uint64_t startNs = KREMCPNowNs();
+        id result = NSNull.null;
+        NSString *exceptionText = nil;
+        @try {
+            result = KREH5GGCall(cmd, rawArgs) ?: NSNull.null;
+        } @catch (NSException *ex) {
+            exceptionText = [NSString stringWithFormat:@"%@: %@", ex.name,
+                ex.reason ?: @""];
+            result = NSNull.null;
+        }
+        double elapsedMs = (double)(KREMCPNowNs() - startNs) / 1e6;
+        NSString *lastError = KREH5GGLatestError() ?: @"";
+        if (!lastError.length && exceptionText.length) lastError = exceptionText;
+        BOOL ok = lastError.length == 0 ? YES : NO;
+        NSMutableDictionary *out = [@{
+            @"ok": @(ok),
+            @"cmd": cmd,
+            @"result": result,
+            @"lastError": lastError,
+            @"elapsed_ms": @(elapsedMs),
+            @"write_enabled": @(KREWriteAccessEnabled() ? YES : NO),
+            @"attached_pid": @(KREAttachedPID()),
+            @"attached_name": KREAttachedName() ?: @"",
+        } mutableCopy];
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] mcp bridge_call cmd=%@ ok=%d ms=%.1f lastError=%@",
+            KREMCPOneLine(cmd, 80), ok ? 1 : 0, elapsedMs,
+            lastError.length ? KREMCPOneLine(lastError, 200) : @"none"]);
+        return KREMCPJSONResult(out, !ok);
+    }
+
+    if ([toolName isEqualToString:@"h5gg_script_put"]) {
+        NSString *name = KREMCPStringArg(arguments, @"name");
+        id contentValue = arguments[@"content"];
+        if (![contentValue isKindOfClass:NSString.class]) {
+            return KREMCPText(@"h5gg_script_put: missing required string argument 'content'",
+                              YES);
+        }
+        if (!name.length) {
+            return KREMCPText(@"h5gg_script_put: missing required argument 'name'", YES);
+        }
+        NSString *error = nil;
+        NSDictionary<NSString *, id> *info = KREH5GGUIPutScript(name,
+            (NSString *)contentValue, &error);
+        if (!info) {
+            return KREMCPText([NSString stringWithFormat:
+                @"h5gg_script_put: %@", error ?: @"write failed"], YES);
+        }
+        if (KREHUDHTTPServerPort() == 0) KREHUDHTTPServerStart();
+        NSString *base = KREHUDHTTPServerBaseURL();
+        NSMutableDictionary *out = [info mutableCopy];
+        out[@"ok"] = @YES;
+        NSString *urlPath = out[@"url_path"] ?: @"";
+        out[@"url"] = base.length ?
+            [base stringByAppendingString:urlPath] : urlPath;
+        out[@"scripts_url"] = base.length ?
+            [base stringByAppendingString:@"/ui/scripts"] : @"";
+        out[@"scripts_count"] = @([KREH5GGUIListScripts() count]);
+        return KREMCPJSONResult(out, NO);
+    }
+
+    if ([toolName isEqualToString:@"h5gg_script_list"]) {
+        if (KREHUDHTTPServerPort() == 0) KREHUDHTTPServerStart();
+        NSDictionary<NSString *, id> *catalog =
+            KREH5GGUIScriptCatalog(KREHUDHTTPServerPort());
+        return KREMCPJSONResult(catalog, NO);
+    }
+
+    if ([toolName isEqualToString:@"h5gg_write_gate"]) {
+        if (!KREMCPHasArg(arguments, @"enabled")) {
+            return KREMCPText(@"h5gg_write_gate: missing required argument 'enabled'",
+                              YES);
+        }
+        BOOL enabled = KREMCPBoolArg(arguments, @"enabled", NO);
+        KRESetWriteAccess(enabled);
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] mcp write_gate enabled=%d read_only=%d",
+            enabled ? 1 : 0, enabled ? 0 : 1]);
+        NSDictionary *out = @{
+            @"ok": @YES,
+            @"write_enabled": @(KREWriteAccessEnabled() ? YES : NO),
+            @"read_only": @(KREWriteAccessEnabled() ? NO : YES),
+            @"attached_pid": @(KREAttachedPID()),
+            @"attached_name": KREAttachedName() ?: @"",
+            @"note": enabled ?
+                @"process memory writes (h5gg setValue/editAll) are now allowed; call h5gg_write_gate enabled=false when done" :
+                @"read-only mode restored (setValue/editAll are refused)",
+        };
+        return KREMCPJSONResult(out, NO);
+    }
+
+    if ([toolName isEqualToString:@"h5gg_overlay_start"]) {
+        NSString *page = KREMCPStringArg(arguments, @"page") ?: @"index";
+        NSString *pageLower = page.lowercaseString;
+        NSString *name = KREMCPStringArg(arguments, @"name");
+        BOOL light = KREMCPLightArg(arguments, @"light", NO);
+        BOOL holdSession = KREMCPBoolArg(arguments, @"keep_session", NO);
+        NSInteger defaultAuto =
+            ([pageLower isEqualToString:@"hud"] && !holdSession) ? 300 : 0;
+        NSInteger autoHide = KREMCPIntegerArg(arguments, @"auto_hide_sec",
+                                              defaultAuto);
+        if (autoHide < 0) autoHide = 0;
+        if (autoHide > 86400) autoHide = 86400;
+        NSString *lang = KREMCPStringArg(arguments, @"lang") ?: @"ja";
+        NSMutableDictionary<NSString *, NSString *> *extra =
+            [NSMutableDictionary dictionary];
+        for (NSString *key in @[@"proc", @"pid", @"value", @"type", @"low",
+                                @"high", @"tolerance", @"attach_by_name"]) {
+            NSString *value = KREMCPStringArg(arguments, key);
+            if (value.length) extra[key] = value;
+        }
+        NSString *error = nil;
+        NSString *path = KREH5GGUIOverlayPath(page, name, light,
+            (double)autoHide, lang, extra.count ? extra : nil, &error);
+        if (!path.length) {
+            return KREMCPText([NSString stringWithFormat:
+                @"h5gg_overlay_start: %@", error ?: @"invalid page"], YES);
+        }
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"h5gg_overlay_start: kernel session is not ready; call run_exploit first (after stop_exploit re-run run_exploit)",
+                YES);
+        }
+        if (KREMCPDuoSessionActive()) {
+            return KREMCPText(
+                @"h5gg_overlay_start: a Duo session is already active/held; call h5gg_overlay_stop, hosted_window_stop, duo_stop or stop_exploit first",
+                YES);
+        }
+        if (TerminusDuoSessionUsedUp()) {
+            return KREMCPText(
+                @"h5gg_overlay_start: Duo session already used up in this app process (usedUp=1); force-quit and reopen the app, run run_exploit, then retry",
+                YES);
+        }
+        KREMCPSRunOnMainSync(^id{
+            KREMinimalAudioKeepAliveStart();
+            return nil;
+        });
+        if (KREHUDHTTPServerPort() == 0) KREHUDHTTPServerStart();
+        if (KREHUDHTTPServerPort() == 0) {
+            return KREMCPText(
+                @"h5gg_overlay_start: loopback HTTP server is not listening (127.0.0.1:18765..18784 unavailable); no Duo session was opened",
+                YES);
+        }
+        __block NSDictionary *result = nil;
+        result = KREMCPSRunOnWorkQueue(^id{
+            return KRECyanideMinimalSpringBoardH5GGOverlay(path, pageLower,
+                                                         light, holdSession,
+                                                         (double)autoHide);
+        });
+        result = result ?: @{@"ok": @NO,
+                             @"error": @"h5gg_overlay_start returned nil"};
+        BOOL ok = [result[@"ok"] boolValue] ? YES : NO;
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:
+            KREMCPResultWithLogTail(result, 200)];
+        NSString *base = KREHUDHTTPServerBaseURL();
+        out[@"page"] = pageLower;
+        out[@"path"] = path;
+        out[@"loopback_base"] = base;
+        out[@"overlay_url"] = base.length ?
+            [base stringByAppendingString:path] : path;
+        out[@"light"] = @(light);
+        out[@"keep_session"] = @(holdSession);
+        out[@"auto_hide_sec"] = @(autoHide);
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] mcp overlay_start page=%@ path=%@ ok=%d url=%@",
+            pageLower, path, ok ? 1 : 0, out[@"overlay_url"]]);
+        return KREMCPJSONResult(out, !ok);
+    }
+
+    if ([toolName isEqualToString:@"h5gg_overlay_stop"]) {
+        if (KREMCPDuoSessionActive()) {
+            __block NSDictionary *stopResult = nil;
+            stopResult = KREMCPSRunOnWorkQueue(^id{
+                return KRECyanideMinimalHostedWindowStopSession();
+            });
+            stopResult = stopResult ?: @{@"ok": @NO,
+                                         @"error": @"stop returned nil"};
+            BOOL ok = [stopResult[@"ok"] boolValue] ? YES : NO;
+            NSMutableDictionary *out =
+                [NSMutableDictionary dictionaryWithDictionary:
+                    KREMCPResultWithLogTail(stopResult, 140)];
+            out[@"mode"] = @"held-session-cleanup";
+            return KREMCPJSONResult(out, !ok);
+        }
+        if (!KREMCPKernelReadyCheap()) {
+            return KREMCPText(
+                @"h5gg_overlay_stop: kernel session is not ready; call run_exploit first",
+                YES);
+        }
+        if (TerminusDuoSessionUsedUp()) {
+            return KREMCPText(
+                @"h5gg_overlay_stop: no held session and the one Duo session of this app process is already used up (usedUp=1); force-quit and reopen the app, run run_exploit, then cleanup_old_hud / h5gg_overlay_stop, or respring/reboot",
+                YES);
+        }
+        __block NSDictionary *result = nil;
+        result = KREMCPSRunOnWorkQueue(^id{
+            return KRECyanideMinimalSpringBoardHUDCleanup();
+        });
+        result = result ?: @{@"ok": @NO,
+                             @"error": @"cleanup returned nil"};
+        BOOL ok = [result[@"ok"] boolValue] ? YES : NO;
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:
+            KREMCPResultWithLogTail(result, 160)];
+        out[@"mode"] = @"fresh-session-cleanup";
+        return KREMCPJSONResult(out, !ok);
     }
 
     if ([toolName isEqualToString:@"eval_js"]) {
@@ -1050,7 +1867,21 @@ NSString * _Nullable KREHandleMCPJSONRPC(NSString *body) {
                 @"after duo_stop / stop_exploit force-quit and reopen the app "
                 @"to get a fresh session. sb.* calls fail clearly without an "
                 @"active Duo session or after usedUp. Logs are fsynced to "
-                @"Documents/krw-engine.log (get_logs file=engine|hosted).",
+                @"Documents/krw-engine.log (get_logs file=engine|hosted). "
+                @"H5GG bridge (G1/G2): h5gg_script_put / h5gg_script_list "
+                @"(Documents/scripts + bundled default_scripts, same as "
+                @"GET /ui/scripts), h5gg_bridge_call (same handler as POST "
+                @"/h5gg on 127.0.0.1:18765..18784: getProcList, "
+                @"setTargetProc, getRangesList, searchNumber, getResults, "
+                @"getValue, ...; read-only unless h5gg_write_gate enabled=true), "
+                @"h5gg_overlay_start (SpringBoard transparent WKWebView "
+                @"loadRequest of /ui/index.html | /ui/menu?name=... | "
+                @"/ui/selftest.html | /ui/hud.html; C2 no-hold default) and "
+                @"h5gg_overlay_stop. Memory tools share the same engine: "
+                @"list_processes, attach, list_regions, read_memory, "
+                @"write_memory (write gate), get_value, set_value (write gate), "
+                @"scan_number, get_results, clear_results; engine_status "
+                @"includes target/scan state.",
         };
     } else if ([method isEqualToString:@"ping"]) {
         result = @{};

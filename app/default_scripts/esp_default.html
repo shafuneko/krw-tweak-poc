@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>デフォルトESP（サンプル）</title>
+<style>
+html, body { margin:0; padding:0; width:100vw; height:100vh; background:transparent !important; overflow:hidden; color:#eafff2; font-family:-apple-system,Menlo,monospace; }
+#esp-canvas { position:absolute; left:0; top:0; width:100vw; height:100vh; background:transparent; pointer-events:none; }
+#esp-panel { position:absolute; left:14px; top:90px; width:270px; padding:10px 12px; border-radius:12px; background:rgba(4,16,12,.66); border:1px solid rgba(46,224,138,.85); box-shadow:0 6px 20px rgba(0,0,0,.35); font-size:11px; line-height:1.5; }
+#esp-panel h2 { margin:0 0 4px 0; font-size:14px; color:#9ff3c8; }
+#esp-status { white-space:pre-wrap; color:#d8ffe9; min-height:28px; }
+#esp-panel button { margin:3px 4px 0 0; padding:4px 8px; border-radius:8px; border:1px solid rgba(46,224,138,.65); background:rgba(46,224,138,.16); color:#eafff2; font:11px -apple-system,Menlo,monospace; }
+#esp-note { margin-top:6px; font-size:10px; color:#9ff3c8; opacity:.85; }
+</style>
+</head>
+<body>
+<canvas id="esp-canvas"></canvas>
+<div id="esp-panel">
+  <h2>デフォルトESP（サンプル）</h2>
+  <div id="esp-status">初期化中...</div>
+  <div>
+    <button id="esp-btn-attach">対象プロセス選択</button>
+    <button id="esp-btn-scan">スキャン</button>
+    <button id="esp-btn-toggle">ESP 表示切替</button>
+    <button id="esp-btn-close">閉じる</button>
+  </div>
+  <div id="esp-note">同梱 default_scripts/esp_default.* のサンプルです。描画は仮エンティティ（ESPDefaultOverlay.setEntities で差し替え可能）。</div>
+</div>
+<script src="/ui/script?name=esp_default_core.js"></script>
+<script src="/ui/script?name=esp_default_overlay.js"></script>
+<script>
+(function () {
+  var statusEl = document.getElementById('esp-status');
+  var attachedPid = 0, attachedName = '';
+  function setStatus(text) { if (statusEl) statusEl.textContent = String(text); }
+  var overlay = window.ESPDefaultOverlay;
+  var core = window.ESPDefaultCore;
+  if (overlay && overlay.init) overlay.init();
+  function refreshStatus(extra) {
+    var text = '対象: ' + (attachedName ? (attachedName + '(' + attachedPid + ')') : '未選択') +
+      '\nESP: ' + (overlay && overlay.enabled() ? 'ON' : 'OFF') + ' (仮エンティティ ' +
+      (overlay && overlay.count ? overlay.count() : 0) + ')' + (extra ? '\n' + extra : '');
+    setStatus(text);
+  }
+  function autoAttach() {
+    if (!core) { refreshStatus('core スクリプト未読込'); return; }
+    var names = ['Game', '荒野探検', 'SpringBoard'];
+    var result = null;
+    for (var i = 0; i < names.length; i++) {
+      result = core.attach(names[i]);
+      if (result && result.ok) break;
+    }
+    if (result && result.ok) {
+      attachedPid = result.pid; attachedName = result.name;
+      refreshStatus('アタッチ成功（自動）');
+    } else {
+      refreshStatus('対象プロセス未検出（h5gg.getProcList で選択してください）');
+    }
+  }
+  document.getElementById('esp-btn-attach').onclick = function () {
+    if (!core) return;
+    var list = core.listProcesses('');
+    if (!list || !list.length) { setStatus('プロセス一覧を取得できません: ' + (h5ggBridge.lastError() || 'unknown')); return; }
+    // Prefer Game, otherwise show first few candidates in the status panel.
+    var pick = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].name === 'Game' || list[i].name === '荒野探検') { pick = list[i]; break; }
+    }
+    if (!pick) {
+      var sample = [];
+      for (var j = 0; j < list.length && j < 10; j++) sample.push(list[j].name + '(' + list[j].pid + ')');
+      setStatus('候補: ' + sample.join(', '));
+      return;
+    }
+    var res = core.attach(String(pick.pid));
+    if (res && res.ok) { attachedPid = res.pid; attachedName = res.name; refreshStatus('アタッチ成功'); }
+    else refreshStatus('アタッチ失敗: ' + (h5ggBridge.lastError() || ''));
+  };
+  document.getElementById('esp-btn-scan').onclick = function () {
+    if (!core) return;
+    if (!attachedPid) { setStatus('先に対象プロセスを選択してください'); return; }
+    setStatus('スキャン中...');
+    var result = core.scanSample();
+    refreshStatus(result || 'スキャン結果なし');
+  };
+  document.getElementById('esp-btn-toggle').onclick = function () {
+    if (overlay) overlay.setEnabled(!overlay.enabled());
+    refreshStatus();
+  };
+  document.getElementById('esp-btn-close').onclick = function () {
+    if (typeof setWindowVisible === 'function') setWindowVisible(false);
+    else if (document.body) document.body.style.display = 'none';
+  };
+  if (overlay) overlay.setEnabled(true);
+  autoAttach();
+})();
+</script>
+</body>
+</html>

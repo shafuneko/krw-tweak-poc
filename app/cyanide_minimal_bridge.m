@@ -80,6 +80,7 @@ typedef NS_ENUM(NSInteger, KRECyanideOneShotStep) {
     KRECyanideOneShotStepSpringBoardWebView,
     KRECyanideOneShotStepSpringBoardWebViewNoHold,
     KRECyanideOneShotStepSpringBoardHUDCleanup,
+    KRECyanideOneShotStepSpringBoardH5GGOverlay,
 };
 
 // SpringBoard-side state kept for the Hosted Window Test (keep-session mode):
@@ -107,6 +108,16 @@ static BOOL gKRWSBWebViewShown = NO;
 static BOOL gKRWSBWebViewLightHTML = NO;
 static BOOL gKRWSBWebViewNoHold = NO;
 static double gKRWSBWebViewAutoHideSeconds = 0.0;
+// H5GG overlay mode (loadRequest from the app loopback HTTP server). When
+// gKRWSBWebViewOverlayPath is non-nil, KRECyanideRunSpringBoardWebViewOp loads
+// http://127.0.0.1:<port><gKRWSBWebViewOverlayPath> with loadRequest: instead
+// of loadHTMLString:. Test C/C2 keep gKRWSBWebViewOverlayPath == nil.
+static NSString *gKRWSBWebViewOverlayPath = nil;
+static NSString *gKRWSBOverlayPath = nil;
+static NSString *gKRWSBOverlayPage = nil;
+static NSString *gKRWSBOverlayURL = nil;
+static BOOL gKRWSBOverlayHoldSession = NO;
+static BOOL gKRWSBOverlayLoadRequestOK = NO;
 static unsigned int gKRWSBHUDCleanupHiddenCount = 0;
 
 // Test A result cache copied into the one-shot result dictionary.
@@ -239,6 +250,7 @@ static NSString *KRECyanideStepName(KRECyanideOneShotStep step) {
         case KRECyanideOneShotStepSpringBoardWebView: return @"springboard-webview-test-C";
         case KRECyanideOneShotStepSpringBoardWebViewNoHold: return @"springboard-webview-test-C2-no-hold";
         case KRECyanideOneShotStepSpringBoardHUDCleanup: return @"springboard-hud-cleanup";
+        case KRECyanideOneShotStepSpringBoardH5GGOverlay: return @"springboard-h5gg-overlay";
     }
     return @"unknown";
 }
@@ -2484,10 +2496,18 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
     uint64_t wkCls = 0, wkConfigCls = 0, webkitHandle = 0;
     unsigned short httpPort = 0;
     BOOL winShown = NO, webViewOK = NO, loadOK = NO, addOK = NO;
+    BOOL overlayMode = gKRWSBWebViewOverlayPath.length > 0 ? YES : NO;
     NSString *failReason = nil;
     NSString *detail = nil;
 
-    KRECyanideMinimalLogLine(@"[hosted] testC === SpringBoard WKWebView HTML fallback begin ===");
+    KRECyanideMinimalLogLine(overlayMode ?
+        [NSString stringWithFormat:
+            @"[h5gg] overlay === SpringBoard WKWebView loadRequest begin: page=%@ path=%@ light=%d hold_session=%d auto_hide_sec=%.0f ===",
+            gKRWSBOverlayPage ?: @"?", gKRWSBWebViewOverlayPath,
+            gKRWSBWebViewLightHTML ? 1 : 0,
+            gKRWSBOverlayHoldSession ? 1 : 0,
+            gKRWSBWebViewAutoHideSeconds] :
+        @"[hosted] testC === SpringBoard WKWebView HTML fallback begin ===");
     gKRWSBWebViewShown = NO;
     if (!r_is_objc_ptr(app) || !r_is_objc_ptr(scene) ||
         !r_is_objc_ptr(winCls)) {
@@ -2635,24 +2655,59 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
         NSString *baseURLString = httpPort ?
             [NSString stringWithFormat:@"http:" @"/" @"/127.0.0.1:%u/",
              (unsigned)httpPort] : nil;
-        NSString *html = KRECyanideWebViewHTML(gKRWSBWebViewLightHTML,
-                                               gKRWSBWebViewAutoHideSeconds,
-                                               httpPort);
-        uint64_t htmlStr = r_nsstr_retained(html.UTF8String ?: "");
-        uint64_t baseURL = 0;
-        if (baseURLString.length) {
-            uint64_t baseStr = r_nsstr_retained(baseURLString.UTF8String);
-            if (baseStr) {
-                baseURL = r_msg2(r_class("NSURL"), "URLWithString:",
-                                 baseStr, 0, 0, 0);
-                r_release(baseStr);
+        if (overlayMode) {
+            if (httpPort == 0) {
+                failReason = @"loopback HTTP server port unavailable for loadRequest";
+            } else {
+                NSString *urlString = [NSString stringWithFormat:
+                    @"http:" @"/" @"/127.0.0.1:%u%@", (unsigned)httpPort,
+                    gKRWSBWebViewOverlayPath];
+                gKRWSBOverlayURL = urlString;
+                uint64_t urlStr = r_nsstr_retained(urlString.UTF8String ?: "");
+                uint64_t nsurl = 0;
+                if (urlStr) {
+                    nsurl = r_msg2(r_class("NSURL"), "URLWithString:",
+                                   urlStr, 0, 0, 0);
+                    r_release(urlStr);
+                }
+                uint64_t request = 0;
+                if (r_is_objc_ptr(nsurl)) {
+                    request = r_msg2(r_class("NSURLRequest"),
+                                     "requestWithURL:", nsurl, 0, 0, 0);
+                }
+                KRECyanideMinimalLogLine([NSString stringWithFormat:
+                    @"[h5gg] overlay loadRequest url=%@ nsurl=0x%llx request=0x%llx",
+                    urlString, (unsigned long long)nsurl,
+                    (unsigned long long)request]);
+                if (r_is_objc_ptr(request)) {
+                    (void)r_msg2_main(webView, "loadRequest:", request,
+                                      0, 0, 0);
+                    loadOK = r_last_main_ok() ? YES : NO;
+                } else {
+                    failReason = @"NSURL/NSURLRequest creation failed for loadRequest";
+                }
             }
-        }
-        if (htmlStr) {
-            (void)r_msg2_main(webView, "loadHTMLString:baseURL:",
-                              htmlStr, baseURL, 0, 0);
-            loadOK = r_last_main_ok() ? YES : NO;
-            r_release(htmlStr);
+            gKRWSBOverlayLoadRequestOK = loadOK;
+        } else {
+            NSString *html = KRECyanideWebViewHTML(gKRWSBWebViewLightHTML,
+                                                   gKRWSBWebViewAutoHideSeconds,
+                                                   httpPort);
+            uint64_t htmlStr = r_nsstr_retained(html.UTF8String ?: "");
+            uint64_t baseURL = 0;
+            if (baseURLString.length) {
+                uint64_t baseStr = r_nsstr_retained(baseURLString.UTF8String);
+                if (baseStr) {
+                    baseURL = r_msg2(r_class("NSURL"), "URLWithString:",
+                                     baseStr, 0, 0, 0);
+                    r_release(baseStr);
+                }
+            }
+            if (htmlStr) {
+                (void)r_msg2_main(webView, "loadHTMLString:baseURL:",
+                                  htmlStr, baseURL, 0, 0);
+                loadOK = r_last_main_ok() ? YES : NO;
+                r_release(htmlStr);
+            }
         }
         (void)r_msg2_main(win, "setHidden:", 0, 0, 0, 0);
         BOOL showCallOK = r_last_main_ok() ? YES : NO;
@@ -2680,18 +2735,33 @@ static void KRECyanideRunSpringBoardWebViewOp(BOOL *okOut, NSString **detailOut)
             winIgnores = (long)(r_msg2_main(win, "_ignoresHitTest",
                                             0, 0, 0, 0) & 0xff);
         }
-        KRECyanideMinimalLogLine([NSString stringWithFormat:
-            @"[hosted] testC step5 win=0x%llx webView=0x%llx add_ok=%d load_html_ok=%d win_shown=%d isHidden=%d light_html=%d no_hold=%d auto_hide_sec=%.0f http_port=%u base_url=%@ webview_opaque=%ld scroll_opaque=%ld webview_uie=%ld win_ignores=%ld transparent_pass_through=1 webview_desc=%@ win_desc=%@",
-            (unsigned long long)win, (unsigned long long)webView,
-            addOK ? 1 : 0, loadOK ? 1 : 0, winShown ? 1 : 0,
-            hiddenReadOK ? (int)(hiddenVal & 0xff) : -1,
-            gKRWSBWebViewLightHTML ? 1 : 0,
-            gKRWSBWebViewNoHold ? 1 : 0,
-            gKRWSBWebViewAutoHideSeconds,
-            (unsigned)httpPort, baseURLString ?: @"-",
-            webOpaque, scrollOpaque, webUIE, winIgnores,
-            KRECyanideRemoteObjectDescription(webView, 200),
-            KRECyanideRemoteObjectDescription(win, 200)]);
+        if (overlayMode) {
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[h5gg] overlay step5 win=0x%llx webView=0x%llx add_ok=%d load_request_ok=%d win_shown=%d isHidden=%d light_html=%d hold_session=%d auto_hide_sec=%.0f http_port=%u url=%@ webview_opaque=%ld scroll_opaque=%ld webview_uie=%ld win_ignores=%ld transparent_pass_through=1 webview_desc=%@ win_desc=%@",
+                (unsigned long long)win, (unsigned long long)webView,
+                addOK ? 1 : 0, loadOK ? 1 : 0, winShown ? 1 : 0,
+                hiddenReadOK ? (int)(hiddenVal & 0xff) : -1,
+                gKRWSBWebViewLightHTML ? 1 : 0,
+                gKRWSBOverlayHoldSession ? 1 : 0,
+                gKRWSBWebViewAutoHideSeconds,
+                (unsigned)httpPort, gKRWSBOverlayURL ?: @"-",
+                webOpaque, scrollOpaque, webUIE, winIgnores,
+                KRECyanideRemoteObjectDescription(webView, 200),
+                KRECyanideRemoteObjectDescription(win, 200)]);
+        } else {
+            KRECyanideMinimalLogLine([NSString stringWithFormat:
+                @"[hosted] testC step5 win=0x%llx webView=0x%llx add_ok=%d load_html_ok=%d win_shown=%d isHidden=%d light_html=%d no_hold=%d auto_hide_sec=%.0f http_port=%u base_url=%@ webview_opaque=%ld scroll_opaque=%ld webview_uie=%ld win_ignores=%ld transparent_pass_through=1 webview_desc=%@ win_desc=%@",
+                (unsigned long long)win, (unsigned long long)webView,
+                addOK ? 1 : 0, loadOK ? 1 : 0, winShown ? 1 : 0,
+                hiddenReadOK ? (int)(hiddenVal & 0xff) : -1,
+                gKRWSBWebViewLightHTML ? 1 : 0,
+                gKRWSBWebViewNoHold ? 1 : 0,
+                gKRWSBWebViewAutoHideSeconds,
+                (unsigned)httpPort, baseURLString ?: @"-",
+                webOpaque, scrollOpaque, webUIE, winIgnores,
+                KRECyanideRemoteObjectDescription(webView, 200),
+                KRECyanideRemoteObjectDescription(win, 200)]);
+        }
     }
 
 finish:;
@@ -2711,17 +2781,34 @@ finish:;
         }
         gKRWSBWebViewShown = NO;
     }
-    detail = [NSString stringWithFormat:
-        @"C(SpringBoard WKWebView HTML): mode=%@ light_html=%d auto_hide_sec=%.0f transparent_pass_through=1 http_port=%u webkit_handle=0x%llx win=0x%llx win_shown=%d webview=0x%llx webview_ok=%d add_ok=%d load_html_ok=%d%@",
-        gKRWSBWebViewNoHold ? @"no-hold" : @"held",
-        gKRWSBWebViewLightHTML ? 1 : 0, gKRWSBWebViewAutoHideSeconds,
-        (unsigned)httpPort,
-        (unsigned long long)webkitHandle, (unsigned long long)win,
-        winShown ? 1 : 0, (unsigned long long)webView,
-        webViewOK ? 1 : 0, addOK ? 1 : 0, loadOK ? 1 : 0,
-        ok ? @"" : [@" reason=" stringByAppendingString:failReason ?: @"unknown"]];
-    KRECyanideMinimalLogLine([NSString stringWithFormat:
-        @"[hosted] testC result ok=%d detail=%@", ok ? 1 : 0, detail]);
+    if (overlayMode) {
+        detail = [NSString stringWithFormat:
+            @"H5GG overlay(SpringBoard WKWebView loadRequest): page=%@ path=%@ mode=%@ light_html=%d auto_hide_sec=%.0f transparent_pass_through=1 http_port=%u webkit_handle=0x%llx win=0x%llx win_shown=%d webview=0x%llx webview_ok=%d add_ok=%d load_request_ok=%d url=%@%@",
+            gKRWSBOverlayPage ?: @"?",
+            gKRWSBOverlayPath ?: @"-",
+            gKRWSBWebViewNoHold ? @"no-hold" : @"held",
+            gKRWSBWebViewLightHTML ? 1 : 0, gKRWSBWebViewAutoHideSeconds,
+            (unsigned)httpPort,
+            (unsigned long long)webkitHandle, (unsigned long long)win,
+            winShown ? 1 : 0, (unsigned long long)webView,
+            webViewOK ? 1 : 0, addOK ? 1 : 0, loadOK ? 1 : 0,
+            gKRWSBOverlayURL ?: @"-",
+            ok ? @"" : [@" reason=" stringByAppendingString:failReason ?: @"unknown"]];
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] overlay result ok=%d detail=%@", ok ? 1 : 0, detail]);
+    } else {
+        detail = [NSString stringWithFormat:
+            @"C(SpringBoard WKWebView HTML): mode=%@ light_html=%d auto_hide_sec=%.0f transparent_pass_through=1 http_port=%u webkit_handle=0x%llx win=0x%llx win_shown=%d webview=0x%llx webview_ok=%d add_ok=%d load_html_ok=%d%@",
+            gKRWSBWebViewNoHold ? @"no-hold" : @"held",
+            gKRWSBWebViewLightHTML ? 1 : 0, gKRWSBWebViewAutoHideSeconds,
+            (unsigned)httpPort,
+            (unsigned long long)webkitHandle, (unsigned long long)win,
+            winShown ? 1 : 0, (unsigned long long)webView,
+            webViewOK ? 1 : 0, addOK ? 1 : 0, loadOK ? 1 : 0,
+            ok ? @"" : [@" reason=" stringByAppendingString:failReason ?: @"unknown"]];
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[hosted] testC result ok=%d detail=%@", ok ? 1 : 0, detail]);
+    }
     if (okOut) *okOut = ok;
     if (detailOut) *detailOut = detail;
 }
@@ -3329,6 +3416,10 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
                 opRan = YES;
                 KRECyanideRunSpringBoardHUDCleanupOp(&opOK, &opDetail);
                 break;
+            case KRECyanideOneShotStepSpringBoardH5GGOverlay:
+                opRan = YES;
+                KRECyanideRunSpringBoardWebViewOp(&opOK, &opDetail);
+                break;
         }
         uint64_t opEndNs = KRECyanideNowNs();
         KRECyanideMinimalLogLine([NSString stringWithFormat:
@@ -3352,7 +3443,9 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
         BOOL keepHostedSession = opOK &&
             (((step == KRECyanideOneShotStepHostedWindow) && hostedKeepSession) ||
              (step == KRECyanideOneShotStepSpringBoardWindow) ||
-             (step == KRECyanideOneShotStepSpringBoardWebView));
+             (step == KRECyanideOneShotStepSpringBoardWebView) ||
+             ((step == KRECyanideOneShotStepSpringBoardH5GGOverlay) &&
+              gKRWSBOverlayHoldSession));
         if (keepHostedSession) {
             sessionHeld = YES;
             holdMs = (double)(KRECyanideNowNs() - initEndNs) / 1e6;
@@ -3537,6 +3630,18 @@ KRECyanideRunOneShotWithContext(KRECyanideOneShotStep step,
     if (step == KRECyanideOneShotStepSpringBoardHUDCleanup) {
         result[@"sb_hud_cleanup_hidden"] = @(gKRWSBHUDCleanupHiddenCount);
     }
+    if (step == KRECyanideOneShotStepSpringBoardH5GGOverlay) {
+        result[@"sb_c_webview_shown"] = @(gKRWSBWebViewShown ? YES : NO);
+        result[@"sb_c_webview"] = @(gKRWSBWebView);
+        result[@"sb_c_window"] = @(gKRWSBWebViewWindow);
+        result[@"sb_c_light"] = @(gKRWSBWebViewLightHTML ? YES : NO);
+        result[@"sb_c_auto_hide_sec"] = @(gKRWSBWebViewAutoHideSeconds);
+        result[@"sb_c_no_hold"] = @(gKRWSBWebViewNoHold ? YES : NO);
+        result[@"sb_c_overlay_page"] = gKRWSBOverlayPage ?: @"";
+        result[@"sb_c_overlay_path"] = gKRWSBOverlayPath ?: @"";
+        result[@"sb_c_overlay_url"] = gKRWSBOverlayURL ?: @"";
+        result[@"sb_c_load_request_ok"] = @(gKRWSBOverlayLoadRequestOK ? YES : NO);
+    }
     return [result copy];
 }
 
@@ -3706,6 +3811,12 @@ NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWindowTest(void) {
 NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTestEx(BOOL lightHTML,
                                                                         BOOL holdSession,
                                                                         double autoHideSeconds) {
+    gKRWSBWebViewOverlayPath = nil;
+    gKRWSBOverlayPath = nil;
+    gKRWSBOverlayPage = nil;
+    gKRWSBOverlayURL = nil;
+    gKRWSBOverlayHoldSession = NO;
+    gKRWSBOverlayLoadRequestOK = NO;
     gKRWSBWebViewLightHTML = lightHTML ? YES : NO;
     gKRWSBWebViewNoHold = holdSession ? NO : YES;
     gKRWSBWebViewAutoHideSeconds = autoHideSeconds > 0.0 ? autoHideSeconds : 0.0;
@@ -3745,6 +3856,54 @@ NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTestEx(BOOL lig
             [result[@"springboard_alive_after_stop"] boolValue] ? 1 : 0,
             [result[@"used_up"] boolValue] ? 1 : 0,
             gKRWSBWebViewAutoHideSeconds]);
+    }
+    return result;
+}
+
+NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardH5GGOverlay(
+    NSString *pathAndQuery, NSString *pageName, BOOL lightHTML,
+    BOOL holdSession, double autoHideSeconds) {
+    gKRWSBWebViewOverlayPath = pathAndQuery.length ? [pathAndQuery copy] : nil;
+    gKRWSBOverlayPath = pathAndQuery.length ? [pathAndQuery copy] : @"";
+    gKRWSBOverlayPage = pageName.length ? [pageName copy] : @"?";
+    gKRWSBOverlayURL = nil;
+    gKRWSBOverlayHoldSession = holdSession ? YES : NO;
+    gKRWSBOverlayLoadRequestOK = NO;
+    gKRWSBWebViewLightHTML = lightHTML ? YES : NO;
+    gKRWSBWebViewNoHold = holdSession ? NO : YES;
+    gKRWSBWebViewAutoHideSeconds = autoHideSeconds > 0.0 ? autoHideSeconds : 0.0;
+    gKRWSBWebViewShown = NO;
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[h5gg] === H5GG overlay begin (SpringBoard AXUIPassiveWindow + transparent WKWebView loadRequest; page=%@ path=%@ light=%d hold_session=%d auto_hide_sec=%.0f; %@) ===",
+        gKRWSBOverlayPage, gKRWSBOverlayPath, lightHTML ? 1 : 0,
+        holdSession ? 1 : 0, gKRWSBWebViewAutoHideSeconds,
+        holdSession ? @"Duo session held until h5gg_overlay_stop cleans up"
+                    : @"Duo session stops immediately; window/webview intentionally left alive in SpringBoard"]);
+    NSDictionary<NSString *, id> *result =
+        KRECyanideRunOneShotWithContext(KRECyanideOneShotStepSpringBoardH5GGOverlay,
+                                        nil, 0, holdSession);
+    KRECyanideMinimalLogLine([NSString stringWithFormat:
+        @"[h5gg] === H5GG overlay end: ok=%d init_ok=%d op_ok=%d session_held=%d stop_ok=%d used_up=%d webview_shown=%d webview=0x%llx window=0x%llx load_request_ok=%d url=%@ detail=%@ error=%@ ===",
+        [result[@"ok"] boolValue] ? 1 : 0,
+        [result[@"init_ok"] boolValue] ? 1 : 0,
+        [result[@"op_ok"] boolValue] ? 1 : 0,
+        [result[@"session_held"] boolValue] ? 1 : 0,
+        [result[@"stop_ok"] boolValue] ? 1 : 0,
+        [result[@"used_up"] boolValue] ? 1 : 0,
+        [result[@"sb_c_webview_shown"] boolValue] ? 1 : 0,
+        [result[@"sb_c_webview"] unsignedLongLongValue],
+        [result[@"sb_c_window"] unsignedLongLongValue],
+        [result[@"sb_c_load_request_ok"] boolValue] ? 1 : 0,
+        result[@"sb_c_overlay_url"] ?: @"-",
+        result[@"op_detail"] ?: @"",
+        result[@"error"] ?: @""]);
+    gKRWSBWebViewOverlayPath = nil;
+    if (!holdSession && [result[@"ok"] boolValue]) {
+        KRECyanideMinimalLogLine([NSString stringWithFormat:
+            @"[h5gg] overlay note: Duo session STOPPED (session_held=0 stop_ok=%d alive=%d used_up=%d); SpringBoard H5GG overlay window/webview intentionally left alive with NO held session. WebContent now talks to http://127.0.0.1:<port>/h5gg + /ui/*; remove with h5gg_overlay_stop / cleanup_old_hud (fresh app launch + one Duo session) or respring/reboot.",
+            [result[@"stop_ok"] boolValue] ? 1 : 0,
+            [result[@"springboard_alive_after_stop"] boolValue] ? 1 : 0,
+            [result[@"used_up"] boolValue] ? 1 : 0]);
     }
     return result;
 }
