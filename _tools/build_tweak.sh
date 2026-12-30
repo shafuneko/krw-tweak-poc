@@ -35,13 +35,15 @@ fi
 HAVE_LDID=0
 if command -v ldid >/dev/null 2>&1; then
   HAVE_LDID=1
-elif command -v brew >/dev/null 2>&1; then
+elif [[ "$(uname -m)" == "arm64" ]] && command -v brew >/dev/null 2>&1; then
   echo "== installing ldid via brew =="
   if brew install ldid; then
     HAVE_LDID=1
   else
     echo "== WARNING: brew install ldid failed; falling back to codesign for adhoc/entitled variants =="
   fi
+else
+  echo "== ldid not preinstalled on $(uname -m); using codesign fallback for adhoc/entitled variants (skips slow brew source build) =="
 fi
 # Minimal M1 builds do not inject the dylib yet. Keep the CI packaging contract
 # working on runners where brew cannot install ldid (e.g. Intel macOS 15) by

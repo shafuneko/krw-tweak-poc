@@ -60,7 +60,7 @@ Use the new build from Release `main-latest` (commit containing this README). Ne
 
 ## Build
 
-CI runs on `macos-latest` and produces `KRWTweakPOC.ipa` + `KRWTweakPOC.ipa.sha256`, four `Krwtweak-*.dylib` variants + `tweak-dylibs.sha256`, artifact `KRWTweakPOC-ipa` (30 days), and updates Release `main-latest`. Local build commands are unchanged (`python3 _tools/gen_xcodeproj.py`, `bash _tools/build_tweak.sh build/Krwtweak`, `xcodebuild …`).
+CI runs on `macos-latest` by default (Xcode 26.6 / iOS 26.5 SDK) and produces `KRWTweakPOC.ipa` + `KRWTweakPOC.ipa.sha256`, four `Krwtweak-*.dylib` variants + `tweak-dylibs.sha256`, artifact `KRWTweakPOC-ipa` (30 days), and updates Release `main-latest`. When the arm64 `macos-latest` queue is saturated, a manual `workflow_dispatch` can pass `runner=macos-15-intel` (same workflow, same Release update); on Intel the dylib variants use the existing codesign fallback because `brew install ldid` would build OpenSSL from source (skipped by `_tools/build_tweak.sh` on non-arm64). Local build commands are unchanged (`python3 _tools/gen_xcodeproj.py`, `bash _tools/build_tweak.sh build/Krwtweak`, `xcodebuild …`).
 
 ## Documentation
 

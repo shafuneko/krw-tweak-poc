@@ -942,7 +942,11 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
   `RC DUO GENERAL_PUMP slices=%llu early=%llu` として logger に出す。2b や 2g のログで `slices > 0` を確認できる
   （`early` は run loop が期待時間より早く返った回数）。`RC DUO GENERAL_RELEASE …` の 3 秒 release ループに頼らずに
   SpringBoard が軽く動くことが期待値。
-- CI / Release: これまでと同じ `macos-latest` ワークフローで unsigned IPA、SHA256、artifact、Release `main-latest` 更新。
+- CI / Release: 既定は `macos-latest`（Xcode 26.6 / iOS 26.5 SDK）のまま、unsigned IPA、SHA256、artifact、Release `main-latest` 更新。
+  arm64 ランナーの capacity queue が 15 分でキャンセルされる事象が発生したため、`workflow_dispatch` に `runner` 入力
+  （既定 `macos-latest`、フォールバック `macos-15-intel`）を追加し、Release 更新条件に `workflow_dispatch` も含めた。
+  Intel では `_tools/build_tweak.sh` が `brew install ldid`（OpenSSL ソースビルドで長時間）を試みず、
+  既存の codesign フォールバックを即使用する。
 
 ### 16.3 実機確認手順（オーナー向け）
 
