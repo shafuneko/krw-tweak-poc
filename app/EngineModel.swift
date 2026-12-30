@@ -863,26 +863,13 @@ final class EngineModel: ObservableObject {
                 let csopsKey =
                     (result["csops_xml"] as? String)?.contains(
                         "accessibility-window-hosting") ?? false
-                var donorParts: [String] = []
-                if let donors = result["donor_probes"] as? [[String: Any]] {
-                    for donor in donors {
-                        guard let name = donor["name"] as? String else {
-                            continue
-                        }
-                        let running =
-                            (donor["running"] as? NSNumber)?.boolValue ?? false
-                        if running {
-                            let key =
-                                (donor["has_hosting_key"] as? NSNumber)?.boolValue
-                                ?? false
-                            donorParts.append(
-                                "\(name):\(key ? "KEY" : "no-key")")
-                        } else {
-                            donorParts.append("\(name):not-running")
-                        }
-                    }
-                }
-                status = "PROBE done: self OSEntitlements=\(hasH ? "YES" : "NO"), csops hostingKey=\(csopsKey ? "YES" : "NO"); donors: \(donorParts.joined(separator: ", "))"
+                let blobKey =
+                    (selfProbe["has_hosting_key"] as? NSNumber)?.boolValue
+                    ?? false
+                let selfH = selfProbe["H"] as? String ?? "-"
+                let selfR = selfProbe["R"] as? String ?? "-"
+                let resultError = result["error"] as? String ?? ""
+                status = "PROBE (self only) done: OSEntitlements=\(hasH ? "YES" : "NO"), H=\(selfH), R=\(selfR), blobKey=\(blobKey ? "YES" : "NO"), csopsKey=\(csopsKey ? "YES" : "NO")\(resultError.isEmpty ? "" : " | error: \(resultError)")"
                 summary = EngineModel.prettyJSON(result)
             } else {
                 let message = probeError.map { $0 as String } ?? "unknown error"
@@ -896,6 +883,63 @@ final class EngineModel: ObservableObject {
                 self.hostedStatus = status
                 self.hostedSummary = summary
                 self.refreshRuntimeDiagnostics()
+                self.refreshHostedStatus()
+                self.refreshLogs()
+            }
+        }
+    }
+
+    func probeHostedDonors() {
+        guard ready, !busy else { return }
+        busy = true
+        busyLabel = "donor probe"
+        hostedStatus = "Probing donor processes (read-only)…"
+        workQueue.async { [weak self] in
+            var probeError: NSString? = nil
+            let result = KREEntitlementProbeDonors({ _ in }, &probeError)
+            var status = ""
+            var summary = ""
+            if let result {
+                var donorParts: [String] = []
+                if let donors = result["donor_probes"] as? [[String: Any]] {
+                    for donor in donors {
+                        guard let name = donor["name"] as? String else {
+                            continue
+                        }
+                        let running =
+                            (donor["running"] as? NSNumber)?.boolValue ?? false
+                        if running {
+                            let key =
+                                (donor["has_hosting_key"] as? NSNumber)?.boolValue
+                                ?? false
+                            let csopsKey =
+                                (donor["csops_has_hosting_key"] as? NSNumber)?.boolValue
+                                ?? false
+                            donorParts.append(
+                                "\(name):blobKey=\(key ? "YES" : "NO")/csopsKey=\(csopsKey ? "YES" : "NO")")
+                        } else {
+                            donorParts.append("\(name):not-running")
+                        }
+                    }
+                }
+                let resultError = result["error"] as? String ?? ""
+                if donorParts.isEmpty && !resultError.isEmpty {
+                    status = "DONOR PROBE failed: \(resultError)"
+                } else {
+                    status = "DONOR PROBE: \(donorParts.joined(separator: ", "))\(resultError.isEmpty ? "" : " | error: \(resultError)")"
+                }
+                summary = EngineModel.prettyJSON(result)
+            } else {
+                let message = probeError.map { $0 as String } ?? "unknown error"
+                status = "DONOR PROBE failed: \(message)"
+                summary = "error: \(message)"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.busyLabel = ""
+                self.hostedStatus = status
+                self.hostedSummary = summary
                 self.refreshHostedStatus()
                 self.refreshLogs()
             }

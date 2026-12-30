@@ -33,6 +33,20 @@ NSString *KREEngineVersion(void) {
     return @"1.0.0-poc";
 }
 
+static void KRECrashExceptionHandler(NSException *exception) {
+    NSString *message = [NSString stringWithFormat:
+        @"uncaught NSException %@: %@",
+        exception.name ?: @"?", exception.reason ?: @"(no reason)"];
+    KREHostedEmergencyTeardown(message);
+}
+
+void KREInstallCrashExceptionHandler(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSSetUncaughtExceptionHandler(KRECrashExceptionHandler);
+    });
+}
+
 void KRESetAttachedProcess(pid_t pid, NSString *name) {
     @synchronized(KREBridgeLock()) {
         gKREAttachedPID = pid > 0 ? pid : 0;

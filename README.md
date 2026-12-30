@@ -29,7 +29,7 @@ for pushes to `hosted-overlay` and publishes:
 - Release tag **`hosted-overlay-latest`**: `KRWTweakPOC.ipa`, `KRWTweakPOC.ipa.sha256`,
   dylib variants + `tweak-dylibs.sha256`; also uploaded as the `KRWTweakPOC-ipa` artifact
   (30 days) on every run.
-- Unsigned IPA, bundle id `com.shafuneko.krwtweakpoc`, version `1.1 (2)`.
+- Unsigned IPA, bundle id `com.shafuneko.krwtweakpoc`, version `1.2 (3)`.
 
 Local build (macOS + Xcode) is the same as CI:
 
@@ -51,13 +51,22 @@ you can also type a donor name such as `assistivetouchd` / `AccessibilityUIServe
 1. Install `KRWTweakPOC.ipa` (TrollStore etc.) and launch the app.
 2. **Run Exploit** → wait for READY. (No RemoteCall / Inject Tweak button is used in this build;
    the legacy section is collapsed and the floating H5GG overlay is forced OFF.)
-3. **1. Entitlement Probe** (read-only). Check `Documents/krw-hosted.log` for:
-   - `proc → p_textvp → vnode → ubc_info → cs_blob` chain and offsets
-   - `cs_blob` field offsets, `OSEntitlements H/R`, `H+0x10` raw, `R` layout/owner,
-     DER/XML blob extraction and `entitlement_keys` summary
-   - donor probes (`assistivetouchd`, `AccessibilityUIServer`, `axassetsd`, `SpringBoard`,
-     `backboardd`, `Preferences`) with `hasKey` / `csopsKey` / key summary
-   - live `csops(CS_OPS_ENTITLEMENTS_BLOB)` XML for self.
+3. **1. Entitlement Probe (self)** — read-only and **self-only** (no process snapshot, no
+   donor scan). Each step is fsynced to `Documents/krw-hosted.log` in order:
+   - step 1: `csops` status + `CS_OPS_ENTITLEMENTS_BLOB` XML
+   - step 2: `proc → p_textvp` (offset +0x538, fallback scan logged)
+   - step 3: `vnode` read / scan for `ubc_info`
+   - step 4: `ubc_info` (`+0x10` vnode check) → `cs_blob` (`+0x50`)
+   - step 5: `cs_blob` (`+0x08` vnode check)
+   - step 6: `cs_blob` field offsets, superblob, XML/DER blobs, `OSEntitlements H/R`,
+     `H+0x10` raw, `R` layout/owner, `entitlement_keys` summary
+   - step 7: `csops` XML after the probe
+   Every kernel read is address/range validated (kernel VA only, overflow-safe, max
+   256 KiB per read / NSData; csops buffer capped at 1 MiB; superblob offsets/lengths
+   range-checked; Objective-C exceptions caught).
+   Optionally press **Probe Donors (read-only, optional)** to scan
+   `assistivetouchd`, `AccessibilityUIServer`, `axassetsd`, `SpringBoard`, `backboardd`,
+   `Preferences` separately (also fsynced line by line).
 4. **2. Borrow Entitlements** (Donor blank = auto; or type a donor name):
    - chooses a running donor whose entitlements contain
      `com.apple.springboard.accessibility-window-hosting`
@@ -112,6 +121,15 @@ MCP alternative: `POST /mcp` → `tools/call` `entitlement_probe`, `entitlement_
   donor's DER/identity memory). AssistiveTouch ON keeps `assistivetouchd` resident.
 - Borrowing copies the donor's full entitlement set (not just the hosting key); the log prints
   which relevant TrollSpeed-style keys the donor carries.
+- **Socket carrier teardown / sbflush panic (1.1 build 2)**: pressing Entitlement Probe on
+  1.1 caused a kernel panic in `sbflush` (`sb_empty_assert`: fake receive-queue mbuf from the
+  socket carrier was still installed when the process exited). The probe is now self-only
+  with hardened bounds/exception guards, and an uncaught-NSException handler performs a
+  best-effort `krw_deinit()` (restores the six receive-queue words and closes the carrier
+  socket) before abort. **Abnormal process death that cannot run any code (SIGKILL / force
+  quit / watchdog) while the socket carrier is active can still panic the kernel**; press
+  `Stop / クリーンアップ` before killing the app. Stock iOS-side mitigation (deinit carrier
+  while backgrounded) is a follow-up if needed.
 
 ## Legacy (not used on this branch)
 

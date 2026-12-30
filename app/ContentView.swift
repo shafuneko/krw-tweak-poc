@@ -208,7 +208,7 @@ struct ContentView: View {
                 Text("C route: Hosted Overlay (SBS)")
                     .font(.headline)
             }
-            Text("Run Exploit 成功後: 1) Entitlement Probe → 2) Borrow Entitlements → 3) Hosted Overlay Test。RemoteCall/PAC を使わず、自プロセス内の UIWindow (level 10000010, 56×56 パネル) を SBSAccessibilityWindowHostingController で Home/他アプリの上に表示します（OSEntitlements->readOnly を書換可能な自プロセス領域の複製へ差し替え）。")
+            Text("Run Exploit 成功後: 1) Entitlement Probe (self only, read-only) → 2) Borrow Entitlements → 3) Hosted Overlay Test。RemoteCall/PAC を使わず、自プロセス内の UIWindow (level 10000010, 56×56 パネル) を SBSAccessibilityWindowHostingController で Home/他アプリの上に表示します（OSEntitlements->readOnly を書換可能な自プロセス領域の複製へ差し替え）。")
                 .font(.caption2)
                 .foregroundColor(.secondary)
             Text("Prerequisite: 設定 > アクセシビリティ > タッチ > AssistiveTouch を ON にして assistivetouchd を常駐させる（Donor 空欄 = 自動選択）。")
@@ -233,6 +233,16 @@ struct ContentView: View {
                 .textFieldStyle(.roundedBorder)
                 .disabled(model.busy)
             }
+            Button {
+                model.probeHostedDonors()
+            } label: {
+                Label("Probe Donors (read-only, optional)",
+                      systemImage: "list.bullet.viewfinder")
+                    .frame(maxWidth: .infinity, minHeight: 34)
+            }
+            .buttonStyle(.bordered)
+            .font(.caption)
+            .disabled(model.busy || !model.ready)
             Toggle("Grant P_PLATFORM to this app (experimental)",
                    isOn: Binding(
                     get: { model.hostedGrantPlatform },
@@ -251,7 +261,7 @@ struct ContentView: View {
                 Button {
                     model.entitlementProbe()
                 } label: {
-                    Label("1. Entitlement Probe",
+                    Label("1. Entitlement Probe (self)",
                           systemImage: "magnifyingglass.circle")
                         .frame(maxWidth: .infinity, minHeight: 40)
                 }

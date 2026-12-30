@@ -25,6 +25,7 @@ final class KRWEngineAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions:
             [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        KREInstallCrashExceptionHandler()
         return true
     }
 

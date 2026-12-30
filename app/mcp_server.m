@@ -803,7 +803,10 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"Return the last inject_tweak result (attempts, dlopen ret, dlerror, sandbox/P_PLATFORM state).",
             @{}, @[]),
         KREMCPTool(@"entitlement_probe",
-            @"Read-only kernel inspection of this process's code-signing chain (proc->p_textvp->vnode->ubc_info->cs_blob->OSEntitlements H/R), signature XML/DER, csops XML, and donor processes that carry com.apple.springboard.accessibility-window-hosting. Every line is fsynced to Documents/krw-hosted.log.",
+            @"Read-only self-only kernel inspection: csops -> proc->p_textvp->vnode->ubc_info->cs_blob->OSEntitlements H/R -> OSEntitlementsReadOnly, signature XML/DER and csops XML. No process snapshot and no donor scan. Every step is fsynced to Documents/krw-hosted.log.",
+            @{}, @[]),
+        KREMCPTool(@"entitlement_probe_donors",
+            @"Separate read-only donor scan: snapshots processes and probes assistivetouchd, AccessibilityUIServer, axassetsd, SpringBoard, backboardd, Preferences for com.apple.springboard.accessibility-window-hosting.",
             @{}, @[]),
         KREMCPTool(@"entitlement_borrow",
             @"Borrow a donor process's OSEntitlementsReadOnly into an aperture-mapped user page (rewrite owner back-reference to self H, then H+0x10 redirect) and verify with csops XML. Donor blank = auto (assistivetouchd, AccessibilityUIServer, SpringBoard, ...).",
@@ -1434,6 +1437,19 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
         if (!result) {
             NSDictionary *reply = @{@"ok": @NO,
                 @"error": error ?: @"entitlement probe failed"};
+            *isErrorOut = YES;
+            return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", YES);
+        }
+        return KREMCPText(KREMCPJSONStringPretty(result) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"entitlement_probe_donors"]) {
+        NSString *error = nil;
+        NSDictionary *result = KREEntitlementProbeDonors(^(NSString *line) {
+            (void)line;
+        }, &error);
+        if (!result) {
+            NSDictionary *reply = @{@"ok": @NO,
+                @"error": error ?: @"donor probe failed"};
             *isErrorOut = YES;
             return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", YES);
         }

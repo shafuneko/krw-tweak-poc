@@ -559,3 +559,32 @@ UI（Ready 画面の「C route: Hosted Overlay (SBS)」セクション:
   - バージョン `1.1 (2)`。`_tools/build_tweak.sh` に ldid 不在時の codesign fallback を移植。
 - 実機手順は README の「Device test procedure (owner, C route only)」を参照。実機結果は未検証
   （上記 12.3 の項目はオーナー実機テスト待ち）。
+
+### 12.5 1.1 build 2 の Entitlement Probe panic と 1.2 build 3 の修正
+
+- 実機報告: `hosted-overlay-latest` (f47abc4 / 1.1 build 2) で Entitlement Probe 押下後に
+  kernel panic。panic は `sbflush` の `sb_empty_assert`: `cc 8 mbcnt 0 mb=mbtail=lastrecord
+  =0xfffffdf0dd69c100`（socket carrier のアプリ所有ページ上の fake mbuf header）。
+  panicked task は LiveContainer (0 pages, 1 threads) で、プロセス終了時の fd close →
+  `sorflush`/`sbrelease` → `sbflush` で、queue が carrier 状態のまま残っていたことが原因。
+- つまり **アプリ側が何らかの理由で異常終了し、その終了経路で socket carrier の teardown が
+  走らなかった**ことによる二次的な panic。probe 自体は read-only だが、旧 probe は
+  self + 全プロセススナップショット + donor 6 プロセスの cs_blob 解析を一度に行っていた。
+- 1.2 build 3 の修正:
+  - `KREEntitlementProbe` を **self-only** に分離（`KRESnapshotProcesses` も donor probe も
+    呼ばない）。donor スキャンは `KREEntitlementProbeDonors` / UI の「Probe Donors」に分離。
+  - csops → proc → p_textvp → vnode → ubc_info → cs_blob → OSEntitlements H/R → R → csops
+    XML の各段階を fsync ログ（step 1/7..7/7）へ出力し、どこで止まったかを特定可能に。
+  - 全 kernel read を `KREHOIsKernelAddress` + overflow 検査 + 256 KiB 上限で検証。
+    `KREHOReadData` 256 KiB 上限、`KREHOReadCString` 256 bytes 上限、
+    `KREHOCSOPSEntitlementsXML` は 64 KiB 初期 + 再試行 1 MiB 上限。
+  - superblob パースの `offset + length` 32-bit overflow / `count` 上限 / `NSRange` 生成前の
+    range 検証を追加（旧コードは細工/壊れた superblob で OOB アクセスや NSRangeException の
+    可能性があった）。XML ログは 1200 文字に truncate。
+  - `KREHOProbePID` を `@try/@catch` でラップし、donor probe も donor ごとに例外を捕捉。
+  - `NSSetUncaughtExceptionHandler` → `KREHostedEmergencyTeardown` で uncaught NSException 時に
+    `krw_deinit()` を best-effort 実行（carrier socket を安全に閉じる）。
+  - 残課題: SIGKILL / force quit / watchdog 等、コードが一切走らない異常終了では socket
+    carrier が queue を復元できず sbflush panic の可能性が残る。通常は Stop / クリーンアップ
+    で `krw_deinit()` を実行してからアプリを終了する。恒久対策は背景移行時の carrier 停止
+    または carrier 方式自体の見直し（krw-engine-v2 側）。

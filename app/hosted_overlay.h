@@ -4,14 +4,23 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Read-only kernel inspection of this process's code-signing chain:
-/// proc -> p_textvp -> vnode -> ubc_info -> cs_blob -> OSEntitlements object
-/// (H) -> OSEntitlementsReadOnly (R), plus the embedded superblob / XML / DER
-/// entitlements and the live csops(CS_OPS_ENTITLEMENTS_BLOB) XML. Logs every
-/// discovered offset and pointer (also returns them in the result dictionary).
+/// Read-only kernel inspection of THIS process only (self-only probe):
+/// csops -> proc -> p_textvp -> vnode -> ubc_info -> cs_blob ->
+/// OSEntitlements object (H) -> OSEntitlementsReadOnly (R), plus the embedded
+/// superblob / XML / DER entitlements and csops(CS_OPS_ENTITLEMENTS_BLOB) XML.
+/// Never snapshots processes and never probes donor processes. Every step is
+/// fsynced to Documents/krw-hosted.log; reads are bounded, range-checked and
+/// exception-guarded.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable
 KREEntitlementProbe(KRELogBlock _Nullable log,
                     NSString *_Nullable *_Nullable error);
+
+/// Separate read-only donor scan (process snapshot + probes of assistivetouchd,
+/// AccessibilityUIServer, axassetsd, SpringBoard, backboardd, Preferences).
+/// Kept out of KREEntitlementProbe so self-chain issues can be isolated first.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable
+KREEntitlementProbeDonors(KRELogBlock _Nullable log,
+                          NSString *_Nullable *_Nullable error);
 
 /// Locates a running donor process whose code-signing entitlements contain
 /// `com.apple.springboard.accessibility-window-hosting` (candidates:
@@ -73,5 +82,10 @@ FOUNDATION_EXPORT void KREHostedOverlayShutdown(void);
 /// Absolute path of the fsync-per-line hosted overlay log
 /// (Documents/krw-hosted.log).
 FOUNDATION_EXPORT NSString *KREHostedLogPath(void);
+
+/// Best-effort emergency teardown for fatal Objective-C exceptions: fsyncs a
+/// marker line and calls krw_deinit() so the socket carrier restores its
+/// receive queue before process exit (avoiding the sbflush panic).
+FOUNDATION_EXPORT void KREHostedEmergencyTeardown(NSString * _Nullable reason);
 
 NS_ASSUME_NONNULL_END

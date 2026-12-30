@@ -14,6 +14,11 @@ FOUNDATION_EXPORT pid_t KREAttachedPID(void);
 FOUNDATION_EXPORT NSString *KREAttachedName(void);
 FOUNDATION_EXPORT NSString *KREEngineVersion(void);
 
+/// Installs an uncaught NSException handler that logs to the hosted log and
+/// calls KREHostedEmergencyTeardown() (best-effort krw_deinit) so the socket
+/// carrier is restored before abort() closes its descriptors.
+FOUNDATION_EXPORT void KREInstallCrashExceptionHandler(void);
+
 /// Runs KASLR + the kernel exploit + target layout resolution + the process
 /// memory self-test. Call from a background thread. Returns YES when kernel
 /// R/W and the live layout are ready. The memory write gate stays closed

@@ -465,7 +465,7 @@ common_target_settings = {
     "ARCHS": "arm64e",
     "CODE_SIGN_IDENTITY": "Apple Development",
     "CODE_SIGN_STYLE": "Automatic",
-    "CURRENT_PROJECT_VERSION": "2",
+    "CURRENT_PROJECT_VERSION": "3",
     "GENERATE_INFOPLIST_FILE": "NO",
     "HEADER_SEARCH_PATHS": [
         "$(SRCROOT)/app",
@@ -475,7 +475,7 @@ common_target_settings = {
         "$(SRCROOT)/third_party/partial/include",
     ],
     "INFOPLIST_FILE": "app/info.plist",
-    "MARKETING_VERSION": "1.1",
+    "MARKETING_VERSION": "1.2",
     "OTHER_LDFLAGS": ["$(inherited)", "-lcompression", "-lz"],
     "PRODUCT_BUNDLE_IDENTIFIER": "com.shafuneko.krwtweakpoc",
     "PRODUCT_NAME": "KRWEngine",
