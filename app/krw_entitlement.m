@@ -43,15 +43,18 @@ enum {
 };
 
 // Offsets verified by the krw-engine 24B156 entitlement probe (same kernel
-// build as this target: iPhone18,3 / iOS 27.2.1 24B156).
-static const uint32_t KRWEntProcTextVpOffset = 0x538;
-static const uint32_t KRWEntUbcInfoVnodeOffset = 0x10;
-static const uint32_t KRWEntUbcInfoCsBlobsOffset = 0x50;
-static const uint32_t KRWEntCSBlobReadSize = 0x180;
-static const uint32_t KRWEntReadOnlySize = 0xF0;
-static const uint32_t KRWEntEntitlementsObjectSize = 0x28;
+// build as this target: iPhone18,3 / iOS 27.2.1 24B156). Enum constants are
+// compile-time array sizes (avoid VLAs).
+enum {
+    KRWEntProcTextVpOffset = 0x538,
+    KRWEntUbcInfoVnodeOffset = 0x10,
+    KRWEntUbcInfoCsBlobsOffset = 0x50,
+    KRWEntCSBlobReadSize = 0x180,
+    KRWEntReadOnlySize = 0xF0,
+    KRWEntEntitlementsObjectSize = 0x28,
+    KRWEntMaxKernelReadSize = 0x40000,
+};
 
-static const uint64_t KRWEntMaxKernelReadSize = 0x40000;
 static const uint64_t KRWEntMaxNSDataLength = 0x40000;
 static const uint64_t KRWEntMaxCSOpsSize = 0x100000;
 static const uint64_t KRWEntMaxCStringLength = 256;

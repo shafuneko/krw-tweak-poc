@@ -22,20 +22,21 @@
 #import <stdlib.h>
 #import <string.h>
 
-static NSString *const kKRWScanKeywords[] = {
-    @"hosting", @"accessibilitywindow", @"accessibility_window",
-    @"axuihost", @"hudwindow", @"windowhost", @"passivewindow",
-    @"remoteoverlay", @"overlaywindow", @"displaycontext", @"cacontext",
-    @"scenehost", @"contextid", @"hostwindow", @"windowcontext",
-    @"hostwindowcontroller",
+static const char *const kKRWScanKeywords[] = {
+    "hosting", "accessibilitywindow", "accessibility_window",
+    "axuihost", "hudwindow", "windowhost", "passivewindow",
+    "remoteoverlay", "overlaywindow", "displaycontext", "cacontext",
+    "scenehost", "contextid", "hostwindow", "windowcontext",
+    "hostwindowcontroller",
 };
 
 static BOOL KRWScanNameMatches(NSString *name) {
     if (!name.length) return NO;
-    NSString *lower = name.lowercaseString;
+    const char *lower = name.lowercaseString.UTF8String;
+    if (!lower) return NO;
     for (size_t i = 0;
          i < sizeof(kKRWScanKeywords) / sizeof(kKRWScanKeywords[0]); i++) {
-        if ([lower containsString:kKRWScanKeywords[i]]) return YES;
+        if (strstr(lower, kKRWScanKeywords[i])) return YES;
     }
     return NO;
 }
