@@ -175,59 +175,64 @@ struct ContentView: View {
             statusRow("Keep-alive",
                       model.keepAliveActive ? "ON (audio active)"
                         : (model.keepAliveEnabled ? "ON (armed)" : "OFF"))
-            statusRow("Overlay icon",
-                      (model.floatingIconEnabled ? "ON" : "OFF") + " — " +
-                        model.floatingIconStatus)
             statusRow("MCP", model.mcpRunning ? model.mcpEndpoint : "OFF")
-            HStack(spacing: 10) {
-                Button {
-                    model.restartOverlay()
-                } label: {
-                    Label("Overlay 再起動（アイコン再表示）",
-                          systemImage: "arrow.clockwise.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.busy || !model.ready)
-                Button(role: .destructive) {
-                    model.stopExploit()
-                } label: {
-                    Label("Stop / クリーンアップ",
-                          systemImage: "stop.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.busy)
-            }
-            .font(.caption)
-            Divider().padding(.vertical, 4)
-            injectSection
             Divider().padding(.vertical, 4)
             hostedSection
-            Text("ホームに戻ると画面上にアイコンが出ます。タップで H5GG メニューを開閉、長押し（0.8秒）で Respring / オーバーレイ終了 / キャンセル。ゲームを前面にする場合は Settings → Background keep-alive を ON のままにしてください。")
+            Button(role: .destructive) {
+                model.stopExploit()
+            } label: {
+                Label("Stop / クリーンアップ（KRW 解放前に window 非表示 + entitlements 復元）",
+                      systemImage: "stop.circle")
+                    .frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .buttonStyle(.bordered)
+            .font(.caption)
+            .disabled(model.busy)
+            DisclosureGroup(
+                "Legacy: SpringBoard Tweak Injection (Duo RemoteCall — このビルドでは使用しない)"
+            ) {
+                injectSection
+            }
+            .font(.caption)
+            Text("ホームに戻っても 56×56 の緑パネル（KRW / #N / T0）が残れば成功です。#N は 1 秒ごとに増加し、Interactive ON のときだけ T カウンタがタップで増えます。アプリは背景オーディオ keep-alive で生存させてください。")
                 .font(.caption2)
                 .foregroundColor(.secondary)
         }
     }
 
     private var hostedSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "window.on.rectangle")
                     .foregroundColor(.green)
-                Text("ZContainer / non-PAC: Hosted Overlay (SBS)")
-                    .font(.subheadline.bold())
+                Text("C route: Hosted Overlay (SBS)")
+                    .font(.headline)
             }
-            Text("RemoteCall/PAC を使わず、自プロセス内の UIWindow (level 10000010) を SBSAccessibilityWindowHostingController で Home/他アプリの上に表示する検証（Entitlements は OSEntitlements->readOnly を書換可能な自プロセス領域の複製へ差し替え）")
+            Text("Run Exploit 成功後: 1) Entitlement Probe → 2) Borrow Entitlements → 3) Hosted Overlay Test。RemoteCall/PAC を使わず、自プロセス内の UIWindow (level 10000010, 56×56 パネル) を SBSAccessibilityWindowHostingController で Home/他アプリの上に表示します（OSEntitlements->readOnly を書換可能な自プロセス領域の複製へ差し替え）。")
                 .font(.caption2)
                 .foregroundColor(.secondary)
-            Toggle("Borrow entitlements from system process (OSEntitlements readOnly redirect)",
-                   isOn: Binding(
-                    get: { model.hostedBorrowEntitlements },
-                    set: { model.setHostedBorrowEntitlements($0) }
-                   ))
-                .font(.caption)
+            Text("Prerequisite: 設定 > アクセシビリティ > タッチ > AssistiveTouch を ON にして assistivetouchd を常駐させる（Donor 空欄 = 自動選択）。")
+                .font(.caption2)
+                .foregroundColor(.orange)
+            Text(model.hostedStateText)
+                .font(.system(size: 10, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Color.black.opacity(0.35))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            HStack(spacing: 8) {
+                Text("Donor").font(.caption).foregroundColor(.secondary)
+                TextField("auto (e.g. assistivetouchd)", text: Binding(
+                    get: { model.hostedDonorName },
+                    set: { model.setHostedDonorName($0) }
+                ))
+                .font(.system(.caption, design: .monospaced))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
                 .disabled(model.busy)
+            }
             Toggle("Grant P_PLATFORM to this app (experimental)",
                    isOn: Binding(
                     get: { model.hostedGrantPlatform },
@@ -235,32 +240,62 @@ struct ContentView: View {
                    ))
                 .font(.caption)
                 .disabled(model.busy)
+            Toggle("Interactive: receive taps on panel (_ignoresHitTest=NO; default OFF = pass-through)",
+                   isOn: Binding(
+                    get: { model.hostedInteractive },
+                    set: { model.setHostedInteractive($0) }
+                   ))
+                .font(.caption)
+                .disabled(model.busy)
             HStack(spacing: 8) {
                 Button {
                     model.entitlementProbe()
                 } label: {
-                    Label("Probe", systemImage: "magnifyingglass.circle")
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                    Label("1. Entitlement Probe",
+                          systemImage: "magnifyingglass.circle")
+                        .frame(maxWidth: .infinity, minHeight: 40)
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.busy || !model.ready)
                 Button {
-                    model.testHostedOverlay()
+                    model.borrowHostedEntitlements()
                 } label: {
-                    Label("Test Hosted Overlay", systemImage: "play.rectangle.fill")
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                    Label("2. Borrow Entitlements",
+                          systemImage: "key.horizontal.fill")
+                        .frame(maxWidth: .infinity, minHeight: 40)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
+                .buttonStyle(.bordered)
                 .disabled(model.busy || !model.ready)
+            }
+            .font(.caption)
+            Button {
+                model.testHostedOverlay()
+            } label: {
+                Label("3. Hosted Overlay Test",
+                      systemImage: "play.rectangle.fill")
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .disabled(model.busy || !model.ready)
+            HStack(spacing: 8) {
                 Button(role: .destructive) {
                     model.stopHostedOverlay()
                 } label: {
-                    Label("Stop", systemImage: "stop.circle")
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                    Label("Stop (hide window)", systemImage: "stop.circle")
+                        .frame(maxWidth: .infinity, minHeight: 40)
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.busy)
+                Button(role: .destructive) {
+                    model.restoreHostedEntitlements()
+                } label: {
+                    Label("Restore Entitlements",
+                          systemImage: "arrow.uturn.backward.circle")
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy || !model.ready)
             }
             .font(.caption)
             statusRow("Hosted", model.hostedStatus)
@@ -276,7 +311,19 @@ struct ContentView: View {
                 .background(Color.black.opacity(0.35))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
+            Text("ログ: \(model.hostedLogPath)（1 行ごとに fsync。画面下の Log にも表示）")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.green.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.green.opacity(0.35), lineWidth: 1)
+        )
     }
 
     private var injectSection: some View {
@@ -467,7 +514,7 @@ struct ContentView: View {
                 .background(Color.black.opacity(0.35))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
-            Text("最新 \(model.logLines.count) 行 / Documents/krw-engine.log")
+            Text("最新 \(model.logLines.count) 行 / Documents/krw-engine.log（hosted は \(model.hostedLogPath)）")
                 .font(.caption2)
                 .foregroundColor(.secondary)
         }
@@ -622,9 +669,9 @@ private struct SettingsView: View {
                     }
                     .disabled(model.busy || !model.ready)
                 } header: {
-                    Text("Overlay (SpringBoard)")
+                    Text("Overlay (Legacy Duo RemoteCall — C route では OFF)")
                 } footer: {
-                    Text("SpringBoard windows: HUD AXUIPassiveWindow (level 1000000, touch-through), floating H5GG menu UIWindow (level 1000001, 370×420 default, hidden initially), icon UIWindow (level 1000002, 56×56, right-center default). Tap = toggle menu. Long-press 0.8s = confirm menu (Respring / オーバーレイ終了 / キャンセル) with a progress ring. Icon and menu persist after closing the app; use the long-press menu to end the overlay.")
+                    Text("Legacy SpringBoard overlay via Duo RemoteCall: HUD AXUIPassiveWindow (level 1000000, touch-through), floating H5GG menu UIWindow (level 1000001, 370×420 default, hidden initially), icon UIWindow (level 1000002, 56×56, right-center default). Tap = toggle menu. Long-press 0.8s = confirm menu (Respring / オーバーレイ終了 / キャンセル) with a progress ring. This build tests the C route (Hosted Overlay) instead; leave this OFF.")
                 }
 
                 Section {

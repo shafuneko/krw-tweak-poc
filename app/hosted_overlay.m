@@ -12,12 +12,14 @@
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <errno.h>
+#import <fcntl.h>
 #import <mach/mach.h>
 #import <objc/runtime.h>
 #import <stdarg.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/mman.h>
+#import <sys/stat.h>
 #import <unistd.h>
 
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
@@ -44,6 +46,108 @@ static NSString *const KREHOWindowHostingEntitlement =
 
 static uint64_t KREHOReadHexUInt64(NSString *text);
 
+// Entitlements that matter for the C route (TrollSpeed's entitlement set plus
+// accessibility/backboard helpers). We only report which of these the donor
+// carries; the borrow copies the donor's complete OSEntitlementsReadOnly.
+static NSArray<NSString *> *KREHORelevantEntitlementKeys(void) {
+    return @[
+        @"com.apple.springboard.accessibility-window-hosting",
+        @"com.apple.QuartzCore.displayable-context",
+        @"com.apple.QuartzCore.secure-mode",
+        @"com.apple.backboard.client",
+        @"com.apple.private.security.no-sandbox",
+        @"platform-application",
+        @"com.apple.private.kernel.jetsam",
+        @"com.apple.private.memorystatus",
+        @"com.apple.private.hid.client.event-dispatch",
+    ];
+}
+
+static NSString *KREHostedLogPathInternal(void) {
+    static NSString *path;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *documents = [NSHomeDirectory()
+            stringByAppendingPathComponent:@"Documents"];
+        [[NSFileManager defaultManager]
+            createDirectoryAtPath:documents
+      withIntermediateDirectories:YES
+                       attributes:nil
+                            error:nil];
+        path = [documents stringByAppendingPathComponent:@"krw-hosted.log"];
+    });
+    return path;
+}
+
+NSString *KREHostedLogPath(void) {
+    return KREHostedLogPathInternal();
+}
+
+static NSDateFormatter *KREHostedLogFormatter(void) {
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [NSDateFormatter new];
+        formatter.locale =
+            [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
+        formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss.SSS";
+    });
+    return formatter;
+}
+
+static NSLock *KREHostedLogLock(void) {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [NSLock new];
+    });
+    return lock;
+}
+
+// Appends exactly one line and fsync()s it before returning. The file is
+// opened O_APPEND for every line so a crash or a killed process never leaves
+// buffered lines behind and the log is still readable via Files.app.
+static void KREHostedAppendLogLine(NSString *taggedLine) {
+    if (!taggedLine.length) return;
+    NSLock *lock = KREHostedLogLock();
+    [lock lock];
+    @try {
+        NSString *stamp =
+            [KREHostedLogFormatter() stringFromDate:[NSDate date]];
+        NSString *text =
+            [NSString stringWithFormat:@"[%@] %@\n", stamp, taggedLine];
+        NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data.length) return;
+        int fd = open(KREHostedLogPathInternal().fileSystemRepresentation,
+                      O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd < 0) return;
+        const uint8_t *bytes = data.bytes;
+        size_t remaining = data.length;
+        while (remaining > 0) {
+            ssize_t written = write(fd, bytes, remaining);
+            if (written < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            bytes += (size_t)written;
+            remaining -= (size_t)written;
+        }
+        fsync(fd);
+        close(fd);
+    } @finally {
+        [lock unlock];
+    }
+}
+
+static NSString *KREHostedOneLine(NSString *text) {
+    if (!text.length) return @"";
+    NSString *collapsed =
+        [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    collapsed =
+        [collapsed stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    return collapsed;
+}
+
 static void KREHostedEmit(KRELogBlock log, NSString *format, ...)
     NS_FORMAT_FUNCTION(2, 3);
 static void KREHostedEmit(KRELogBlock log, NSString *format, ...) {
@@ -52,8 +156,10 @@ static void KREHostedEmit(KRELogBlock log, NSString *format, ...) {
     NSString *line = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
     if (!line.length) return;
+    NSString *tagged = [@"[hosted] " stringByAppendingString:line];
+    KREHostedAppendLogLine(tagged);
     KRELogFormat(@"[hosted] %@", line);
-    if (log) log([@"[hosted] " stringByAppendingString:line]);
+    if (log) log(tagged);
 }
 
 static NSString *KREHOHex(uint64_t value) {
@@ -475,10 +581,17 @@ static NSDictionary<NSString *, id> *KREHOInspectReadOnly(
     result[@"bool_e8"] = @(bool0);
     result[@"bool_e9"] = @(bool1);
     result[@"managed"] = @(managed);
+    if (logDetails) {
+        KREHostedEmit(log,
+            @"R layout: owner=0x%016llx der=0x%016llx..0x%016llx legacy_der=0x%016llx..0x%016llx ce_ctx=0x%016llx identity=0x%016llx blob_e0=0x%016llx managed=%u bools=%u/%u",
+            ownerRaw, derStartA, derEndA, legDerStartA, legDerEndA,
+            ceCtxPtrA, identityA, blobA, (unsigned)managed,
+            (unsigned)bool0, (unsigned)bool1);
+    }
 
     NSMutableArray<NSData *> *entitlementBlobs = [NSMutableArray array];
 
-    KREHOPointer derStart, derEnd;
+    KREHOPointer derStart = {0}, derEnd = {0};
     if (KREHODecodePointer(derStartA, &derStart) &&
         KREHODecodePointer(derEndA, &derEnd) &&
         derEnd.canonical > derStart.canonical &&
@@ -503,7 +616,7 @@ static NSDictionary<NSString *, id> *KREHOInspectReadOnly(
         result[@"der_length"] = @0;
     }
 
-    KREHOPointer legStart, legEnd;
+    KREHOPointer legStart = {0}, legEnd = {0};
     if (KREHODecodePointer(legDerStartA, &legStart) &&
         KREHODecodePointer(legDerEndA, &legEnd) &&
         legEnd.canonical > legStart.canonical &&
@@ -525,7 +638,7 @@ static NSDictionary<NSString *, id> *KREHOInspectReadOnly(
         }
     }
 
-    KREHOPointer blobPtr;
+    KREHOPointer blobPtr = {0};
     if (KREHODecodePointer(blobA, &blobPtr)) {
         uint8_t head[8];
         if (KREHORead(blobPtr.access, head, sizeof(head))) {
@@ -572,7 +685,7 @@ static NSDictionary<NSString *, id> *KREHOInspectReadOnly(
         }
     }
 
-    KREHOPointer identity;
+    KREHOPointer identity = {0};
     if (KREHODecodePointer(identityA, &identity)) {
         NSString *identityString = KREHOReadCString(identity.access, 128);
         if (identityString.length) result[@"identity"] = identityString;
@@ -581,15 +694,57 @@ static NSDictionary<NSString *, id> *KREHOInspectReadOnly(
         }
     }
 
-    BOOL hasKey = NO;
-    for (NSData *blob in entitlementBlobs) {
-        if (KREHODataContainsKey(blob, KREHOWindowHostingEntitlement)) {
-            hasKey = YES;
-            break;
+    NSMutableDictionary<NSString *, NSNumber *> *keyPresence =
+        [NSMutableDictionary dictionary];
+    for (NSString *key in KREHORelevantEntitlementKeys()) {
+        BOOL present = NO;
+        for (NSData *blob in entitlementBlobs) {
+            if (KREHODataContainsKey(blob, key)) {
+                present = YES;
+                break;
+            }
         }
+        keyPresence[key] = @(present);
     }
+    result[@"entitlement_keys"] = keyPresence;
+    BOOL hasKey =
+        [keyPresence[KREHOWindowHostingEntitlement] boolValue];
     result[@"has_hosting_key"] = @(hasKey);
+    if (logDetails) {
+        KREHostedEmit(log,
+            @"R relevant keys: hosting=%d displayable=%d secureMode=%d backboard=%d no_sandbox=%d platform=%d jetsam=%d memorystatus=%d hid=%d",
+            [keyPresence[@"com.apple.springboard.accessibility-window-hosting"] boolValue],
+            [keyPresence[@"com.apple.QuartzCore.displayable-context"] boolValue],
+            [keyPresence[@"com.apple.QuartzCore.secure-mode"] boolValue],
+            [keyPresence[@"com.apple.backboard.client"] boolValue],
+            [keyPresence[@"com.apple.private.security.no-sandbox"] boolValue],
+            [keyPresence[@"platform-application"] boolValue],
+            [keyPresence[@"com.apple.private.kernel.jetsam"] boolValue],
+            [keyPresence[@"com.apple.private.memorystatus"] boolValue],
+            [keyPresence[@"com.apple.private.hid.client.event-dispatch"] boolValue]);
+    }
     return result;
+}
+
+// Compact one-line summary of the relevant entitlement keys found in a
+// KREHOProbePID result (probe[@"readonly"][@"entitlement_keys"]).
+static NSString *KREHOKeySummary(NSDictionary *probe) {
+    if (![probe isKindOfClass:NSDictionary.class]) return @"keys=?";
+    NSDictionary *readonly = probe[@"readonly"];
+    if (![readonly isKindOfClass:NSDictionary.class]) return @"keys=?";
+    NSDictionary *keys = readonly[@"entitlement_keys"];
+    if (![keys isKindOfClass:NSDictionary.class]) return @"keys=?";
+    return [NSString stringWithFormat:
+        @"keys[hosting=%d displayable=%d secure=%d backboard=%d no_sandbox=%d platform=%d jetsam=%d memorystatus=%d hid=%d]",
+        [keys[@"com.apple.springboard.accessibility-window-hosting"] boolValue],
+        [keys[@"com.apple.QuartzCore.displayable-context"] boolValue],
+        [keys[@"com.apple.QuartzCore.secure-mode"] boolValue],
+        [keys[@"com.apple.backboard.client"] boolValue],
+        [keys[@"com.apple.private.security.no-sandbox"] boolValue],
+        [keys[@"platform-application"] boolValue],
+        [keys[@"com.apple.private.kernel.jetsam"] boolValue],
+        [keys[@"com.apple.private.memorystatus"] boolValue],
+        [keys[@"com.apple.private.hid.client.event-dispatch"] boolValue]];
 }
 
 // ---------------------------------------------------------------------------
@@ -761,8 +916,11 @@ NSDictionary<NSString *, id> *KREEntitlementProbe(KRELogBlock log,
         KREHostedEmit(log, @"probe refused: %@", message);
         return nil;
     }
-    KREHostedEmit(log, @"=== Entitlement probe begin (pid=%d) ===", getpid());
+    KREHostedEmit(log,
+        @"=== Entitlement probe begin (pid=%d) log=%@ ===",
+        getpid(), KREHostedLogPath());
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    result[@"log_path"] = KREHostedLogPath();
 
     uint32_t csFlags = KREHOCSOPSStatusFlags(getpid());
     int csopsRC = 0, csopsErrno = 0;
@@ -772,8 +930,8 @@ NSDictionary<NSString *, id> *KREEntitlementProbe(KRELogBlock log,
         csFlags, csopsRC, csopsErrno, (unsigned long)selfXML.length);
     if (selfXML.length) {
         KREHostedEmit(log, @"csops self XML: %@",
-                      [selfXML substringToIndex:MIN((NSUInteger)600,
-                                                    selfXML.length)]);
+                      KREHostedOneLine([selfXML substringToIndex:
+                          MIN((NSUInteger)800, selfXML.length)]));
     }
     result[@"cs_flags"] = @(csFlags);
     result[@"csops_entitlements_rc"] = @(csopsRC);
@@ -820,6 +978,7 @@ NSDictionary<NSString *, id> *KREEntitlementProbe(KRELogBlock log,
             if (!pidNumber) {
                 [donorProbes addObject:@{@"name": name,
                     @"running": @NO}];
+                KREHostedEmit(log, @"donor probe %@: not running", name);
                 continue;
             }
             NSDictionary *probe = KREHOProbePID(name, pidNumber.intValue,
@@ -834,15 +993,17 @@ NSDictionary<NSString *, id> *KREEntitlementProbe(KRELogBlock log,
                 @([xml containsString:KREHOWindowHostingEntitlement]);
             [donorProbes addObject:entry];
             KREHostedEmit(log,
-                @"donor probe %@ pid=%d: hasH=%d hasKey=%d csops_rc=%d errno=%d H=%@ R=%@",
+                @"donor probe %@ pid=%d: hasH=%d hasKey=%d csopsKey=%d csops_rc=%d errno=%d H=%@ R=%@ %@",
                 name, pidNumber.intValue,
                 [probe[@"has_osentitlements"] boolValue],
-                [probe[@"has_hosting_key"] boolValue], rc, err,
-                probe[@"H"] ?: @"-", probe[@"R"] ?: @"-");
+                [probe[@"has_hosting_key"] boolValue],
+                [entry[@"csops_has_hosting_key"] boolValue], rc, err,
+                probe[@"H"] ?: @"-", probe[@"R"] ?: @"-",
+                KREHOKeySummary(probe));
         }
     }
     result[@"donor_probes"] = donorProbes;
-    KREHostedEmit(log, @"=== Entitlement probe end ===");
+    KREHostedEmit(log, @"=== Entitlement probe end (log has every offset line) ===");
     return result;
 }
 
@@ -860,6 +1021,8 @@ static uint64_t gKREHOFakeReadOnlyAlias = 0;
 static uint64_t gKREHOFakeReadOnlyPhysical = 0;
 static NSString *gKREHODonorName = nil;
 static NSNumber *gKREHODonorPID = nil;
+static NSString *gKREHODonorKeySummary = nil;
+static BOOL gKREHOPlatformGranted = NO;
 static NSString *gKREHOOriginalXML = nil;
 static NSString *gKREHOPatchedXML = nil;
 
@@ -905,8 +1068,30 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
                                                     KRELogBlock log,
                                                     NSString **error) {
     if (error) *error = nil;
-    KREHostedEmit(log, @"=== Borrow entitlements begin (pid=%d) ===",
-                  getpid());
+    KREHostedEmit(log,
+        @"=== Borrow entitlements begin (pid=%d) log=%@ ===",
+        getpid(), KREHostedLogPath());
+    if (!krw_is_ready()) {
+        NSString *message = @"KRW is not initialized; run the exploit first";
+        if (error) *error = message;
+        KREHostedEmit(log, @"borrow failed: %@", message);
+        return @{@"success": @NO, @"error": message};
+    }
+    if (gKREHOEntitlementsPatched) {
+        KREHostedEmit(log,
+            @"entitlements already borrowed from %@ pid=%@; restoring previous redirect before re-borrow",
+            gKREHODonorName ?: @"?", gKREHODonorPID ?: @0);
+        NSString *restoreError = nil;
+        if (!KRERestoreEntitlements(log, &restoreError)) {
+            NSString *message = [NSString stringWithFormat:
+                @"could not restore previous entitlement redirect before re-borrow: %@",
+                restoreError ?: @"unknown"];
+            if (error) *error = message;
+            KREHostedEmit(log, @"borrow failed: %@", message);
+            return @{@"success": @NO, @"error": message};
+        }
+    }
+
     KREHOCSBlobInfo selfBlob;
     KREHOChain selfChain;
     NSString *probeError = nil;
@@ -919,18 +1104,26 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
             @"this process has no OSEntitlements object (cs_blob entitlements missing)";
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
     }
     KREHOSelfEntitlements selfEnts = selfBlob.entitlements;
     KREHostedEmit(log,
-        @"self H=%@ R=%@ cs_blob_entitlements_field=+0x%x",
+        @"self: cs_blob=%@ csb_entitlements_field=+0x%x H=%@ R=%@ H+0x10_raw=%@",
+        KREHOHex(selfChain.csBlob.canonical),
+        selfBlob.csbEntitlementsFieldOffset,
         KREHOHex(selfEnts.H.canonical), KREHOHex(selfEnts.R.canonical),
-        selfBlob.csbEntitlementsFieldOffset);
+        KREHOHex(selfEnts.hReadOnlyRaw));
 
     // Capture current self csops XML for before/after comparison.
     int xmlRC = 0, xmlErrno = 0;
     NSString *beforeXML = KREHOCSOPSEntitlementsXML(getpid(), &xmlRC, &xmlErrno);
     gKREHOOriginalXML = beforeXML ?: @"";
+    KREHostedEmit(log,
+        @"csops before: rc=%d errno=%d xml_len=%lu hostingKey=%d xml=%@",
+        xmlRC, xmlErrno, (unsigned long)beforeXML.length,
+        [beforeXML containsString:KREHOWindowHostingEntitlement] ? 1 : 0,
+        KREHostedOneLine(beforeXML.length > 400 ?
+            [beforeXML substringToIndex:400] : beforeXML));
 
     NSMutableArray<NSString *> *candidateNames = [NSMutableArray array];
     NSDictionary *donorList = KREHOBuildDonorList(donorName, candidateNames);
@@ -939,7 +1132,15 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
         NSString *message = donorList[@"error"] ?: @"process list failed";
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
+    }
+    if (candidateNames.count) {
+        KREHostedEmit(log, @"donor candidates (%lu): %@",
+                      (unsigned long)candidateNames.count,
+                      [candidateNames componentsJoinedByString:@", "]);
+    } else {
+        KREHostedEmit(log,
+            @"no donor candidates: assistivetouchd / accessibility processes are not running");
     }
 
     NSMutableArray<NSDictionary *> *probed = [NSMutableArray array];
@@ -948,6 +1149,7 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
     memset(&donorEnts, 0, sizeof(donorEnts));
     NSString *chosenName = nil;
     NSNumber *chosenPid = nil;
+    NSString *chosenKeySummary = @"keys=?";
 
     for (NSString *name in candidateNames) {
         NSDictionary *process = byName[name];
@@ -956,7 +1158,7 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
         uint64_t procCanonical = 0, procAccess = 0;
         NSString *procHex = process[@"proc"];
         if ([procHex isKindOfClass:NSString.class]) {
-            KREHOPointer procPtr;
+            KREHOPointer procPtr = {0};
             if (KREHODecodePointer(KREHOReadHexUInt64(procHex), &procPtr)) {
                 procCanonical = procPtr.canonical;
                 procAccess = procPtr.access;
@@ -977,32 +1179,36 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
         entry[@"csops_errno"] = @(err);
         entry[@"csops_has_hosting_key"] = @(xmlHasKey);
         [probed addObject:entry];
+        NSString *keySummary = KREHOKeySummary(probe);
         KREHostedEmit(log,
-            @"donor %@ pid=%d: hasKey=%d csopsKey=%d hasH=%d H=%@ R=%@",
+            @"donor probe %@ pid=%d: hasKey=%d csopsKey=%d hasH=%d H=%@ R=%@ %@",
             name, pidNumber.intValue, hasKey, xmlHasKey,
             [probe[@"has_osentitlements"] boolValue], probe[@"H"] ?: @"-",
-            probe[@"R"] ?: @"-");
+            probe[@"R"] ?: @"-", keySummary);
         if (hasKey && donorBlob.entitlements.valid) {
             chosen = probe;
             donorEnts = donorBlob.entitlements;
             chosenName = name;
             chosenPid = pidNumber;
+            chosenKeySummary = keySummary;
             break;
         }
     }
     if (!chosen) {
         NSString *message = [NSString stringWithFormat:
-            @"no running donor with '%@' entitlement found (probed: %@). Enable AssistiveTouch so assistivetouchd runs, or pass a donor name explicitly.",
+            @"no running donor with '%@' entitlement found (probed: %@). Enable AssistiveTouch (Settings > Accessibility > Touch > AssistiveTouch) so assistivetouchd runs, or pass a donor name explicitly.",
             KREHOWindowHostingEntitlement,
-            candidateNames.count ? [candidateNames componentsJoinedByString:@", "] : @"none"];
+            candidateNames.count ?
+                [candidateNames componentsJoinedByString:@", "] : @"none"];
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return @{@"success": @NO, @"error": message, @"probed": probed};
+        return @{@"success": @NO, @"error": message, @"probed": probed,
+                 @"candidates": [candidateNames copy] ?: @[]};
     }
     KREHostedEmit(log,
-        @"chosen donor %@ pid=%@ H=%@ R=%@",
+        @"chosen donor %@ pid=%@ H=%@ R=%@ %@",
         chosenName, chosenPid, KREHOHex(donorEnts.H.canonical),
-        KREHOHex(donorEnts.R.canonical));
+        KREHOHex(donorEnts.R.canonical), chosenKeySummary);
 
     // Read the donor ReadOnly object (0xF0 bytes).
     uint8_t donorRBytes[KREHOReadOnlySize];
@@ -1010,8 +1216,13 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
         NSString *message = @"donor OSEntitlementsReadOnly read failed";
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
     }
+    KREHostedEmit(log,
+        @"donor R bytes: size=0x%zx owner=0x%016llx der=0x%016llx..0x%016llx blob_e0=0x%016llx",
+        sizeof(donorRBytes), *(uint64_t *)(donorRBytes + 0x00),
+        *(uint64_t *)(donorRBytes + 0x30), *(uint64_t *)(donorRBytes + 0x38),
+        *(uint64_t *)(donorRBytes + 0xE0));
 
     // Read our current ReadOnly owner raw value so the back-reference keeps
     // the same top-byte/PAC representation as AMFI expects.
@@ -1020,6 +1231,9 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
     uint64_t selfOwnerRaw = haveSelfHead ? *(uint64_t *)selfRHead : 0;
     uint64_t fakeOwner = (selfOwnerRaw & ~0x3ffffffffffULL) |
         (selfEnts.H.canonical & 0x3ffffffffffULL);
+    KREHostedEmit(log,
+        @"R owner rewrite: self_owner_raw=0x%016llx -> fake_owner_raw=0x%016llx (self H=0x%016llx)",
+        selfOwnerRaw, fakeOwner, selfEnts.H.canonical);
 
     // Allocate a page-aligned user buffer; the physical page is exposed at a
     // kernel physical-aperture VA that AMFI can dereference directly.
@@ -1030,7 +1244,7 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
             @"mmap fake ReadOnly buffer failed (errno %d)", errno];
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
     }
     memset(buffer, 0, gKREHOFakeReadOnlyBufferSize);
     memcpy(buffer, donorRBytes, sizeof(donorRBytes));
@@ -1046,9 +1260,10 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
             aliasError ?: @"unknown"];
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
     }
-    // Verify the kernel aperture alias reads back our fake object.
+    // Verify the kernel aperture alias reads back our fake object. No kernel
+    // pointer has been modified at this point, so munmap on failure is safe.
     uint8_t verify[KREHOReadOnlySize];
     if (!KREHORead(alias, verify, sizeof(verify)) ||
         memcmp(verify, buffer, sizeof(verify)) != 0) {
@@ -1056,10 +1271,10 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
         NSString *message = @"aperture alias readback mismatch";
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
     }
     KREHostedEmit(log,
-        @"fake ReadOnly: user=%p pa=0x%llx apertureAlias=0x%llx size=0x%zx owner=0x%llx (selfH=0x%llx)",
+        @"fake ReadOnly ready: user=%p pa=0x%llx apertureAlias=0x%llx size=0x%zx owner=0x%llx selfH=0x%llx alias_readback=OK",
         buffer, physical, alias, sizeof(donorRBytes), fakeOwner,
         selfEnts.H.canonical);
 
@@ -1071,27 +1286,53 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
         NSString *message = @"read of H+0x10 before patch failed";
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
     }
+    KREHostedEmit(log,
+        @"kwrite #1: addr=0x%016llx (self H+0x10) size=8 old=0x%016llx new=0x%016llx",
+        fieldAddress, originalRaw, alias);
     uint64_t aliasValue = alias;
-    if (krw_kwritebuf(fieldAddress, &aliasValue, sizeof(aliasValue)) !=
-        KRWStatusOK) {
+    int writeStatus = krw_kwritebuf(fieldAddress, &aliasValue,
+                                    sizeof(aliasValue));
+    if (writeStatus != KRWStatusOK) {
         munmap(buffer, gKREHOFakeReadOnlyBufferSize);
         NSString *message = [NSString stringWithFormat:
-            @"write of H+0x10 failed: %@", krw_last_error()];
+            @"write of H+0x10 failed (status=%d): %@",
+            writeStatus, krw_last_error()];
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
     }
     uint64_t readback = 0;
-    if (!KREHORead64Raw(fieldAddress, &readback) || readback != aliasValue) {
-        munmap(buffer, gKREHOFakeReadOnlyBufferSize);
+    BOOL readbackOK = KREHORead64Raw(fieldAddress, &readback) &&
+        readback == aliasValue;
+    KREHostedEmit(log,
+        @"kwrite #1 result: status=%d readback=0x%016llx expected=0x%016llx ok=%d",
+        writeStatus, readback, aliasValue, readbackOK ? 1 : 0);
+    if (!readbackOK) {
+        // The write may have landed even though the readback disagreed. Put
+        // the original pointer back before unmapping the page H+0x10 could
+        // now reference.
+        int rollbackStatus = krw_kwritebuf(fieldAddress, &originalRaw,
+                                           sizeof(originalRaw));
+        uint64_t rollbackReadback = 0;
+        BOOL rollbackOK = rollbackStatus == KRWStatusOK &&
+            KREHORead64Raw(fieldAddress, &rollbackReadback) &&
+            rollbackReadback == originalRaw;
+        KREHostedEmit(log,
+            @"kwrite #1 rollback: status=%d readback=0x%016llx expected=0x%016llx ok=%d fake_page=%s",
+            rollbackStatus, rollbackReadback, originalRaw,
+            rollbackOK ? 1 : 0,
+            rollbackOK ? "unmapped" : "kept-mapped");
+        if (rollbackOK) {
+            munmap(buffer, gKREHOFakeReadOnlyBufferSize);
+        }
         NSString *message = [NSString stringWithFormat:
-            @"H+0x10 readback mismatch (got 0x%llx expected 0x%llx)",
-            readback, aliasValue];
+            @"H+0x10 readback mismatch (got 0x%llx expected 0x%llx, rollback=%@)",
+            readback, aliasValue, rollbackOK ? @"ok" : @"failed"];
         if (error) *error = message;
         KREHostedEmit(log, @"borrow failed: %@", message);
-        return nil;
+        return @{@"success": @NO, @"error": message};
     }
 
     gKREHOSelfH = selfEnts.H;
@@ -1102,6 +1343,7 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
     gKREHOFakeReadOnlyPhysical = physical;
     gKREHODonorName = [chosenName copy];
     gKREHODonorPID = chosenPid;
+    gKREHODonorKeySummary = [chosenKeySummary copy];
     gKREHOEntitlementsPatched = YES;
 
     // Verify via csops: XML should now reflect the donor's entitlements.
@@ -1110,22 +1352,29 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
     gKREHOPatchedXML = afterXML ?: @"";
     BOOL xmlHasKey = [afterXML containsString:KREHOWindowHostingEntitlement];
     KREHostedEmit(log,
-        @"patched H+0x10: 0x%llx -> 0x%llx; csops after rc=%d errno=%d xml_len=%lu hostingKey=%d",
-        originalRaw, alias, afterRC, afterErrno,
-        (unsigned long)afterXML.length, xmlHasKey);
+        @"csops after: rc=%d errno=%d xml_len=%lu hostingKey=%d",
+        afterRC, afterErrno, (unsigned long)afterXML.length,
+        xmlHasKey ? 1 : 0);
     if (afterXML.length) {
         KREHostedEmit(log, @"csops XML after patch: %@",
-            [afterXML substringToIndex:MIN((NSUInteger)800, afterXML.length)]);
+            KREHostedOneLine([afterXML substringToIndex:
+                MIN((NSUInteger)1200, afterXML.length)]));
     }
     if (error && !xmlHasKey) {
         *error = @"csops XML does not contain the window-hosting entitlement after patch";
     }
+    KREHostedEmit(log,
+        @"=== Borrow entitlements end: patched=1 xmlHasKey=%d alias=0x%016llx donor=%@ ===",
+        xmlHasKey ? 1 : 0, alias, chosenName ?: @"?");
     return @{
         @"success": @(xmlHasKey),
+        @"entitlements_patched": @YES,
         @"xml_has_hosting_key": @(xmlHasKey),
         @"donor": chosenName ?: @"",
         @"donor_pid": chosenPid ?: @0,
+        @"donor_keys": chosenKeySummary,
         @"donor_probed": probed,
+        @"candidates": [candidateNames copy] ?: @[],
         @"self_H": KREHOHex(selfEnts.H.canonical),
         @"self_R": KREHOHex(selfEnts.R.canonical),
         @"original_readonly_raw": KREHOHex(originalRaw),
@@ -1134,7 +1383,8 @@ NSDictionary<NSString *, id> *KREBorrowEntitlements(NSString *donorName,
         @"fake_readonly_owner": KREHOHex(fakeOwner),
         @"csops_before": gKREHOOriginalXML ?: @"",
         @"csops_after": afterXML ?: @"",
-        @"error": xmlHasKey ? @"" : @"csops XML does not contain the window-hosting entitlement after patch",
+        @"error": xmlHasKey ? @"" :
+            @"csops XML does not contain the window-hosting entitlement after patch",
     };
 }
 
@@ -1147,38 +1397,73 @@ static uint64_t KREHOReadHexUInt64(NSString *text) {
 
 BOOL KRERestoreEntitlements(KRELogBlock log, NSString **error) {
     if (error) *error = nil;
-    if (!gKREHOEntitlementsPatched) return YES;
+    if (!gKREHOEntitlementsPatched) {
+        KREHostedEmit(log,
+            @"=== Restore entitlements: nothing to restore (not patched) ===");
+        return YES;
+    }
     if (!krw_is_ready()) {
         NSString *message = @"KRW is not initialized; cannot restore entitlements";
         if (error) *error = message;
         KREHostedEmit(log, @"restore failed: %@", message);
         return NO;
     }
+    KREHostedEmit(log,
+        @"=== Restore entitlements begin (pid=%d donor=%@ pid=%@) ===",
+        getpid(), gKREHODonorName ?: @"?", gKREHODonorPID ?: @0);
     uint64_t fieldAddress = gKREHOSelfH.access + 0x10;
+    uint64_t currentRaw = 0;
+    BOOL haveCurrent = KREHORead64Raw(fieldAddress, &currentRaw);
     uint64_t original = gKREHOSelfOriginalHReadOnlyRaw;
-    if (krw_kwritebuf(fieldAddress, &original, sizeof(original)) !=
-        KRWStatusOK) {
+    KREHostedEmit(log,
+        @"kwrite #2: addr=0x%016llx (self H+0x10) size=8 current=%s0x%016llx new=0x%016llx",
+        fieldAddress, haveCurrent ? "" : "(read-failed) ", currentRaw, original);
+    int writeStatus = krw_kwritebuf(fieldAddress, &original, sizeof(original));
+    if (writeStatus != KRWStatusOK) {
         NSString *message = [NSString stringWithFormat:
-            @"restore H+0x10 write failed: %@", krw_last_error()];
+            @"restore H+0x10 write failed (status=%d): %@",
+            writeStatus, krw_last_error()];
         if (error) *error = message;
         KREHostedEmit(log, @"restore failed: %@", message);
         return NO;
     }
     uint64_t readback = 0;
-    if (!KREHORead64Raw(fieldAddress, &readback) || readback != original) {
-        NSString *message = @"restore H+0x10 readback mismatch";
+    BOOL readbackOK = KREHORead64Raw(fieldAddress, &readback) &&
+        readback == original;
+    KREHostedEmit(log,
+        @"kwrite #2 result: status=%d readback=0x%016llx expected=0x%016llx ok=%d",
+        writeStatus, readback, original, readbackOK ? 1 : 0);
+    if (!readbackOK) {
+        NSString *message = [NSString stringWithFormat:
+            @"restore H+0x10 readback mismatch (got 0x%llx expected 0x%llx)",
+            readback, original];
         if (error) *error = message;
         KREHostedEmit(log, @"restore failed: %@", message);
         return NO;
     }
     gKREHOEntitlementsPatched = NO;
     if (gKREHOFakeReadOnlyBuffer) {
+        KREHostedEmit(log,
+            @"munmap fake ReadOnly page: user=%p size=0x%zx apertureAlias=0x%016llx",
+            gKREHOFakeReadOnlyBuffer, gKREHOFakeReadOnlyBufferSize,
+            gKREHOFakeReadOnlyAlias);
         munmap(gKREHOFakeReadOnlyBuffer, gKREHOFakeReadOnlyBufferSize);
         gKREHOFakeReadOnlyBuffer = NULL;
     }
     gKREHOFakeReadOnlyAlias = 0;
+    gKREHOFakeReadOnlyPhysical = 0;
+    gKREHODonorName = nil;
+    gKREHODonorPID = nil;
+    gKREHODonorKeySummary = nil;
+
+    int rc = 0, err = 0;
+    NSString *xml = KREHOCSOPSEntitlementsXML(getpid(), &rc, &err);
+    BOOL stillKey = [xml containsString:KREHOWindowHostingEntitlement];
     KREHostedEmit(log,
-        @"restored H+0x10 to 0x%llx (entitlements back to original)",
+        @"csops after restore: rc=%d errno=%d xml_len=%lu hostingKey=%d",
+        rc, err, (unsigned long)xml.length, stillKey ? 1 : 0);
+    KREHostedEmit(log,
+        @"restored H+0x10 to 0x%016llx (entitlements back to original); === Restore end ===",
         original);
     return YES;
 }
@@ -1187,42 +1472,83 @@ BOOL KRERestoreEntitlements(KRELogBlock log, NSString **error) {
 // Hosted overlay window (main thread)
 // ---------------------------------------------------------------------------
 
+static BOOL gKREHostedVisible = NO;
+static BOOL gKREHostedInteractive = NO;
+static int gKREHostedTicks = 0;
+static int gKREHostedTaps = 0;
+static unsigned int gKREHostedContextID = 0;
+static double gKREHostedLevel = 10000010.0;
+static KRELogBlock gKREHostedLogger = nil;
+static UILabel *gKREHostedLabel = nil;
+static UIView *gKREHostedPanel = nil;
+static NSTimer *gKREHostedTimer = nil;
+static UITapGestureRecognizer *gKREHostedTapRecognizer = nil;
+static id gKREHostedTapTarget = nil;
+static id gKREHostingController = nil;
+
 @interface KRWHostedWindow : UIWindow
 @end
 
 @implementation KRWHostedWindow
 + (BOOL)_isSystemWindow { return YES; }
 - (BOOL)_isWindowServerHostingManaged { return NO; }
-- (BOOL)_ignoresHitTest { return YES; }
+// TrollSpeed returns YES for pass-through mode and NO for interactive mode.
+- (BOOL)_ignoresHitTest { return !gKREHostedInteractive; }
 - (BOOL)_isSecure { return YES; }
 - (BOOL)_shouldCreateContextAsSecure { return YES; }
+- (UIView * _Nullable)hitTest:(CGPoint)point
+                    withEvent:(UIEvent * _Nullable)event {
+    if (!gKREHostedInteractive) return nil;
+    UIView *view = [super hitTest:point withEvent:event];
+    UIView *rootView = self.rootViewController.view;
+    if (view == self || view == rootView) return nil;
+    return view;
+}
 @end
 
 static KRWHostedWindow *gKREHostedWindow = nil;
-static id gKREHostingController = nil;
-static NSTimer *gKREHostedTimer = nil;
-static UILabel *gKREHostedLabel = nil;
-static UIView *gKREHostedPanel = nil;
-static unsigned int gKREHostedContextID = 0;
-static double gKREHostedLevel = 10000010.0;
-static int gKREHostedTicks = 0;
-static BOOL gKREHostedVisible = NO;
-static KRELogBlock gKREHostedLogger = nil;
+
+static void KREHostedRefreshLabel(void) {
+    if (!gKREHostedLabel) return;
+    gKREHostedLabel.text = [NSString stringWithFormat:@"KRW\n#%d\nT%d",
+                            gKREHostedTicks, gKREHostedTaps];
+}
+
+@interface KREHostedTapTarget : NSObject
+- (void)handleHostedPanelTap;
+@end
+
+@implementation KREHostedTapTarget
+- (void)handleHostedPanelTap {
+    gKREHostedTaps++;
+    KREHostedRefreshLabel();
+    KREHostedEmit(gKREHostedLogger,
+        @"hosted panel TAP #%d window=%p contextId=%u interactive=%d",
+        gKREHostedTaps, (__bridge void *)gKREHostedWindow,
+        gKREHostedContextID, gKREHostedInteractive ? 1 : 0);
+    if (!gKREHostedPanel) return;
+    UIColor *original = gKREHostedPanel.backgroundColor;
+    gKREHostedPanel.backgroundColor =
+        [UIColor colorWithRed:1.0 green:1.0 blue:0.25 alpha:0.98];
+    __weak UIView *weakPanel = gKREHostedPanel;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.18 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        weakPanel.backgroundColor = original;
+    });
+}
+@end
 
 static void KREHostedTick(NSTimer *timer) {
     (void)timer;
     gKREHostedTicks++;
-    if (gKREHostedLabel) {
-        gKREHostedLabel.text = [NSString stringWithFormat:
-            @"KRW HOSTED OVERLAY\n#%d  ctx=%u", gKREHostedTicks,
-            gKREHostedContextID];
-    }
+    KREHostedRefreshLabel();
     if (gKREHostedTicks <= 5 || (gKREHostedTicks % 10) == 0) {
         KREHostedEmit(gKREHostedLogger,
-            @"hosted tick #%d window=%p hidden=%d contextId=%u",
-            gKREHostedTicks, gKREHostedWindow,
+            @"hosted tick #%d window=%p hidden=%d contextId=%u taps=%d",
+            gKREHostedTicks, (__bridge void *)gKREHostedWindow,
             gKREHostedWindow ? (int)gKREHostedWindow.hidden : -1,
-            gKREHostedContextID);
+            gKREHostedContextID, gKREHostedTaps);
     }
 }
 
@@ -1250,23 +1576,37 @@ static BOOL KREHostedShowOnMain(KRELogBlock log, NSString **error) {
         return ok;
     }
     gKREHostedLogger = log;
+    KREHostedEmit(log, @"--- Hosted window setup begin (main thread) ---");
+    KREHostedEmit(log,
+        @"entitlements before window: patched=%d donor=%@ pid=%@ interactive=%d (_ignoresHitTest=%d)",
+        gKREHOEntitlementsPatched ? 1 : 0, gKREHODonorName ?: @"none",
+        gKREHODonorPID ?: @0, gKREHostedInteractive ? 1 : 0,
+        gKREHostedInteractive ? 0 : 1);
     if (gKREHostedVisible && gKREHostedWindow) {
         gKREHostedWindow.hidden = NO;
-        KREHostedEmit(log, @"hosted window already visible (window=%p contextId=%u)",
-                      gKREHostedWindow, gKREHostedContextID);
+        KREHostedEmit(log,
+            @"hosted window already visible (window=%p contextId=%u)",
+            (__bridge void *)gKREHostedWindow, gKREHostedContextID);
         return YES;
     }
 
     // SBSAccessibilityWindowHostingController lives in SpringBoardServices.
-    void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    void *handle = dlopen(
+        "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",
+        RTLD_NOW);
     KREHostedEmit(log, @"dlopen SpringBoardServices handle=%p err=%s", handle,
-                  handle ? "none" : dlerror());
+                  handle ? "none" : (dlerror() ?: "unknown"));
     Class hostingClass = objc_getClass("SBSAccessibilityWindowHostingController");
-    if (!hostingClass) hostingClass = NSClassFromString(@"SBSAccessibilityWindowHostingController");
+    if (!hostingClass) {
+        hostingClass = NSClassFromString(
+            @"SBSAccessibilityWindowHostingController");
+    }
     KREHostedEmit(log, @"SBSAccessibilityWindowHostingController class=%p",
                   hostingClass);
     if (!hostingClass) {
-        if (error) *error = @"SBSAccessibilityWindowHostingController class not found";
+        if (error) {
+            *error = @"SBSAccessibilityWindowHostingController class not found";
+        }
         return NO;
     }
 
@@ -1274,7 +1614,8 @@ static BOOL KREHostedShowOnMain(KRELogBlock log, NSString **error) {
     UIScene *scene = KREHostedActiveScene();
     KRWHostedWindow *window = nil;
     if ([scene isKindOfClass:UIWindowScene.class]) {
-        window = [[KRWHostedWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+        window = [[KRWHostedWindow alloc]
+            initWithWindowScene:(UIWindowScene *)scene];
     }
     if (!window) window = [[KRWHostedWindow alloc] initWithFrame:screen];
     window.frame = screen;
@@ -1282,55 +1623,98 @@ static BOOL KREHostedShowOnMain(KRELogBlock log, NSString **error) {
     window.windowLevel = gKREHostedLevel;
     window.hidden = NO;
     window.userInteractionEnabled = YES;
+    window.accessibilityIdentifier = @"KRWHostedWindow";
 
     UIViewController *root = [[UIViewController alloc] init];
     root.view.frame = screen;
     root.view.backgroundColor = [UIColor clearColor];
-    root.view.userInteractionEnabled = NO;
+    root.view.userInteractionEnabled = gKREHostedInteractive;
 
-    CGFloat panelWidth = 300.0;
-    CGFloat panelHeight = 92.0;
-    CGFloat panelX = MAX(12.0, screen.size.width - panelWidth - 12.0);
+    // TrollSpeed-style pass-through HUD window with a bright, obvious 56x56
+    // panel so it is easy to spot over Home / other apps.
+    CGFloat panelSize = 56.0;
+    CGFloat panelX = MAX(12.0, screen.size.width - panelSize - 12.0);
     CGFloat panelY = 150.0;
+    if (panelY + panelSize > screen.size.height - 12.0) {
+        panelY = MAX(12.0, screen.size.height - panelSize - 12.0);
+    }
     UIView *panel = [[UIView alloc] initWithFrame:
-        CGRectMake(panelX, panelY, panelWidth, panelHeight)];
-    panel.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.05
-                                           alpha:0.78];
-    panel.layer.cornerRadius = 12.0;
+        CGRectMake(panelX, panelY, panelSize, panelSize)];
+    panel.backgroundColor =
+        [UIColor colorWithRed:0.15 green:0.95 blue:0.35 alpha:0.95];
+    panel.layer.cornerRadius = 10.0;
     panel.layer.borderWidth = 2.0;
-    panel.layer.borderColor = [UIColor colorWithRed:0.25 green:1.0 blue:0.35
-                                             alpha:0.95].CGColor;
-    panel.userInteractionEnabled = NO;
+    panel.layer.borderColor =
+        [UIColor colorWithRed:0.02 green:0.15 blue:0.05 alpha:1.0].CGColor;
+    panel.clipsToBounds = YES;
+    panel.userInteractionEnabled = gKREHostedInteractive;
+    panel.accessibilityIdentifier = @"KRWHostedPanel";
+
     UILabel *label = [[UILabel alloc] initWithFrame:
-        CGRectInset(panel.bounds, 8.0, 6.0)];
+        CGRectInset(panel.bounds, 2.0, 2.0)];
     label.autoresizingMask = UIViewAutoresizingFlexibleWidth |
         UIViewAutoresizingFlexibleHeight;
-    label.numberOfLines = 2;
+    label.numberOfLines = 3;
     label.textAlignment = NSTextAlignmentCenter;
-    label.textColor = [UIColor colorWithRed:0.75 green:1.0 blue:0.80 alpha:1.0];
-    label.font = [UIFont monospacedSystemFontOfSize:14.0
-                                             weight:UIFontWeightBold];
+    label.textColor = [UIColor colorWithRed:0.02 green:0.10 blue:0.03 alpha:1.0];
+    label.backgroundColor = [UIColor clearColor];
+    label.font = [UIFont monospacedSystemFontOfSize:11.0
+                                             weight:UIFontWeightHeavy];
     label.adjustsFontSizeToFitWidth = YES;
     label.minimumScaleFactor = 0.5;
-    label.text = [NSString stringWithFormat:@"KRW HOSTED OVERLAY\n#%d  ctx=0",
-                  gKREHostedTicks];
+    label.userInteractionEnabled = NO;
+    label.text = [NSString stringWithFormat:@"KRW\n#%d\nT%d",
+                  gKREHostedTicks, gKREHostedTaps];
     [panel addSubview:label];
+
+    if (!gKREHostedTapTarget) {
+        gKREHostedTapTarget = [[KREHostedTapTarget alloc] init];
+    }
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+        initWithTarget:gKREHostedTapTarget
+                action:@selector(handleHostedPanelTap)];
+    tap.numberOfTapsRequired = 1;
+    [panel addGestureRecognizer:tap];
+
     [root.view addSubview:panel];
     window.rootViewController = root;
     [window makeKeyAndVisible];
 
+    gKREHostedWindow = window;
+    gKREHostedLabel = label;
+    gKREHostedPanel = panel;
+    gKREHostedTapRecognizer = tap;
+    gKREHostedVisible = YES;
+    KREHostedEmit(log,
+        @"KRWHostedWindow created: window=%p frame=%@ level=%.0f panel=%@ scene=%p keyWindow=%d",
+        (__bridge void *)window, NSStringFromCGRect(window.frame),
+        window.windowLevel, NSStringFromCGRect(panel.frame),
+        (__bridge void *)scene, window.isKeyWindow ? 1 : 0);
+
     unsigned int contextID = 0;
     SEL contextSel = NSSelectorFromString(@"_contextId");
-    if ([window respondsToSelector:contextSel]) {
-        NSMethodSignature *signature = [window methodSignatureForSelector:contextSel];
+    BOOL respondsContext = [window respondsToSelector:contextSel];
+    KREHostedEmit(log, @"UIWindow respondsToSelector:_contextId = %d",
+                  respondsContext ? 1 : 0);
+    if (respondsContext) {
+        NSMethodSignature *signature =
+            [window methodSignatureForSelector:contextSel];
         if (signature) {
-            NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+            NSInvocation *invocation = [NSInvocation
+                invocationWithMethodSignature:signature];
             invocation.target = window;
             invocation.selector = contextSel;
             [invocation invoke];
             if (signature.methodReturnLength == sizeof(unsigned int)) {
                 [invocation getReturnValue:&contextID];
+            } else {
+                KREHostedEmit(log,
+                    @"_contextId methodReturnLength=%lu (expected %zu)",
+                    (unsigned long)signature.methodReturnLength,
+                    sizeof(unsigned int));
             }
+        } else {
+            KREHostedEmit(log, @"_contextId has no method signature");
         }
     } else {
         @try {
@@ -1340,23 +1724,21 @@ static BOOL KREHostedShowOnMain(KRELogBlock log, NSString **error) {
         }
     }
     gKREHostedContextID = contextID;
-    gKREHostedWindow = window;
-    gKREHostedLabel = label;
-    gKREHostedPanel = panel;
-    gKREHostedVisible = YES;
-    KREHostedEmit(log,
-        @"KRWHostedWindow created: window=%p frame={{%.0f,%.0f},{%.0f,%.0f}} level=%.0f contextId=%u scene=%p",
-        window, screen.origin.x, screen.origin.y, screen.size.width,
-        screen.size.height, window.windowLevel, contextID, scene);
+    KREHostedEmit(log, @"window _contextId resolved = %u (window=%p)",
+                  contextID, (__bridge void *)window);
 
     id controller = [[hostingClass alloc] init];
     gKREHostingController = controller;
     SEL registerSel = NSSelectorFromString(@"registerWindowWithContextID:atLevel:");
+    BOOL respondsRegister =
+        controller && [controller respondsToSelector:registerSel];
     BOOL invoked = NO;
-    if (controller && [controller respondsToSelector:registerSel]) {
-        NSMethodSignature *signature = [NSMethodSignature signatureWithObjCTypes:"v@:Id"];
+    if (respondsRegister) {
+        NSMethodSignature *signature =
+            [NSMethodSignature signatureWithObjCTypes:"v@:Id"];
         if (signature) {
-            NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+            NSInvocation *invocation = [NSInvocation
+                invocationWithMethodSignature:signature];
             invocation.target = controller;
             invocation.selector = registerSel;
             unsigned int argumentContextID = contextID;
@@ -1368,8 +1750,9 @@ static BOOL KREHostedShowOnMain(KRELogBlock log, NSString **error) {
         }
     }
     KREHostedEmit(log,
-        @"registerWindowWithContextID:atLevel: controller=%p contextId=%u level=%.0f invoked=%d",
-        controller, contextID, window.windowLevel, invoked);
+        @"registerWindowWithContextID:atLevel: controller=%p responds=%d contextId=%u level=%.0f invoked=%d",
+        (__bridge void *)controller, respondsRegister ? 1 : 0, contextID,
+        window.windowLevel, invoked ? 1 : 0);
 
     if (!gKREHostedTimer) {
         gKREHostedTimer = [NSTimer timerWithTimeInterval:1.0 repeats:YES
@@ -1389,23 +1772,27 @@ static BOOL KREHostedShowOnMain(KRELogBlock log, NSString **error) {
                       message);
         return NO;
     }
+    KREHostedEmit(log, @"--- Hosted window setup end (registered) ---");
     return YES;
 }
 
 static void KREHostedStopOnMain(void) {
     if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{
+        dispatch_sync(dispatch_get_main_queue(), ^{
             KREHostedStopOnMain();
         });
         return;
     }
+    KREHostedEmit(gKREHostedLogger, @"--- Hosted window stop begin ---");
     if (gKREHostedTimer) {
         [gKREHostedTimer invalidate];
         gKREHostedTimer = nil;
     }
     if (gKREHostingController && gKREHostedContextID != 0) {
         SEL unregisterSel = NSSelectorFromString(@"unregisterWindowWithContextID:");
-        if ([gKREHostingController respondsToSelector:unregisterSel]) {
+        BOOL responds = [gKREHostingController respondsToSelector:unregisterSel];
+        BOOL invoked = NO;
+        if (responds) {
             NSMethodSignature *signature = [gKREHostingController
                 methodSignatureForSelector:unregisterSel];
             if (signature) {
@@ -1416,18 +1803,28 @@ static void KREHostedStopOnMain(void) {
                 unsigned int contextID = gKREHostedContextID;
                 [invocation setArgument:&contextID atIndex:2];
                 [invocation invoke];
-                KREHostedEmit(gKREHostedLogger,
-                    @"unregisterWindowWithContextID:%u invoked", contextID);
+                invoked = YES;
             }
         }
+        KREHostedEmit(gKREHostedLogger,
+            @"unregisterWindowWithContextID:%u responds=%d invoked=%d",
+            gKREHostedContextID, responds ? 1 : 0, invoked ? 1 : 0);
+    } else {
+        KREHostedEmit(gKREHostedLogger,
+            @"no hosted context to unregister (controller=%p contextId=%u)",
+            (__bridge void *)gKREHostingController, gKREHostedContextID);
     }
     if (gKREHostedWindow) {
         gKREHostedWindow.hidden = YES;
+    }
+    if (gKREHostedPanel && gKREHostedTapRecognizer) {
+        [gKREHostedPanel removeGestureRecognizer:gKREHostedTapRecognizer];
     }
     gKREHostingController = nil;
     gKREHostedWindow = nil;
     gKREHostedLabel = nil;
     gKREHostedPanel = nil;
+    gKREHostedTapRecognizer = nil;
     gKREHostedVisible = NO;
     gKREHostedContextID = 0;
     KREHostedEmit(gKREHostedLogger, @"hosted window stopped");
@@ -1437,6 +1834,27 @@ void KREHostedOverlayStop(void) {
     KREHostedStopOnMain();
 }
 
+void KREHostedOverlaySetInteractive(BOOL interactive) {
+    if (!NSThread.isMainThread) {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            KREHostedOverlaySetInteractive(interactive);
+        });
+        return;
+    }
+    gKREHostedInteractive = interactive ? YES : NO;
+    if (gKREHostedPanel) {
+        gKREHostedPanel.userInteractionEnabled = gKREHostedInteractive;
+    }
+    if (gKREHostedWindow && gKREHostedWindow.rootViewController) {
+        gKREHostedWindow.rootViewController.view.userInteractionEnabled =
+            gKREHostedInteractive;
+    }
+    KREHostedEmit(gKREHostedLogger,
+        @"interactive=%@ (_ignoresHitTest=%@; applies to new registrations/touches)",
+        gKREHostedInteractive ? @"YES" : @"NO",
+        gKREHostedInteractive ? @"NO" : @"YES");
+}
+
 NSDictionary<NSString *, id> *KREHostedOverlayStatus(void) {
     int rc = 0, err = 0;
     NSString *xml = KREHOCSOPSEntitlementsXML(getpid(), &rc, &err);
@@ -1444,16 +1862,21 @@ NSDictionary<NSString *, id> *KREHostedOverlayStatus(void) {
         @"entitlements_patched": @(gKREHOEntitlementsPatched),
         @"donor": gKREHODonorName ?: @"",
         @"donor_pid": gKREHODonorPID ?: @0,
+        @"donor_keys": gKREHODonorKeySummary ?: @"",
         @"self_H": gKREHOSelfH.canonical ?
             KREHOHex(gKREHOSelfH.canonical) : @"",
         @"fake_readonly_alias": gKREHOFakeReadOnlyAlias ?
             KREHOHex(gKREHOFakeReadOnlyAlias) : @"",
+        @"platform_granted": @(gKREHOPlatformGranted),
         @"hosted_visible": @(gKREHostedVisible),
         @"hosted_window": gKREHostedWindow ?
-            [NSString stringWithFormat:@"%p", (void *)gKREHostedWindow] : @"",
+            [NSString stringWithFormat:@"%p", (__bridge void *)gKREHostedWindow] : @"",
         @"hosted_context_id": @(gKREHostedContextID),
         @"hosted_window_level": @(gKREHostedLevel),
         @"hosted_ticks": @(gKREHostedTicks),
+        @"hosted_taps": @(gKREHostedTaps),
+        @"interactive": @(gKREHostedInteractive),
+        @"log_path": KREHostedLogPath(),
         @"csops_rc": @(rc),
         @"csops_errno": @(err),
         @"csops_has_hosting_key":
@@ -1463,10 +1886,13 @@ NSDictionary<NSString *, id> *KREHostedOverlayStatus(void) {
 }
 
 void KREHostedOverlayShutdown(void) {
+    // Hide/unregister the window while the borrowed entitlement is still in
+    // place, then restore H+0x10 and unmap the fake page.
+    KREHostedStopOnMain();
     if (gKREHOEntitlementsPatched) {
         KRERestoreEntitlements(gKREHostedLogger, NULL);
     }
-    KREHostedStopOnMain();
+    gKREHostedLogger = nil;
 }
 
 // ---------------------------------------------------------------------------
@@ -1493,39 +1919,56 @@ NSDictionary<NSString *, id> *KREHostedOverlayTest(BOOL borrowEntitlements,
         return nil;
     }
     KREHostedEmit(log,
-        @"=== Hosted overlay test begin (borrow=%d donor=%@ grant_platform=%d) ===",
-        borrowEntitlements, donorName.length ? donorName : @"(auto)",
-        grantPlatform);
+        @"=== Hosted overlay test begin (pid=%d borrow=%d donor=%@ grant_platform=%d interactive=%d log=%@) ===",
+        getpid(), borrowEntitlements ? 1 : 0,
+        donorName.length ? donorName : @"(auto)", grantPlatform ? 1 : 0,
+        gKREHostedInteractive ? 1 : 0, KREHostedLogPath());
 
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     if (grantPlatform) {
         NSString *platformError = nil;
         BOOL granted = KREGrantPlatformToSelf(log, &platformError);
+        if (granted) gKREHOPlatformGranted = YES;
         result[@"platform_granted"] = @(granted);
-        if (!granted) {
-            KREHostedEmit(log, @"P_PLATFORM grant failed: %@",
-                          platformError ?: @"unknown");
-        }
+        KREHostedEmit(log, @"P_PLATFORM grant: %@%@",
+            granted ? @"OK (p_flag P_PLATFORM set)" : @"FAILED",
+            granted ? @"" : [NSString stringWithFormat:@" (%@)",
+                platformError ?: @"unknown"]);
     } else {
         result[@"platform_granted"] = @NO;
+        result[@"platform_already_granted"] = @(gKREHOPlatformGranted);
+        KREHostedEmit(log, @"P_PLATFORM grant skipped (already_granted=%d)",
+                      gKREHOPlatformGranted ? 1 : 0);
     }
 
     BOOL borrowOK = YES;
     NSString *borrowError = nil;
     if (borrowEntitlements) {
-        NSDictionary *borrow = KREBorrowEntitlements(donorName, log, &borrowError);
-        if ([borrow isKindOfClass:NSDictionary.class]) {
-            result[@"borrow"] = borrow;
-            borrowOK = [borrow[@"success"] boolValue];
+        if (gKREHOEntitlementsPatched) {
+            KREHostedEmit(log,
+                @"entitlements already borrowed from %@ pid=%@; reusing existing redirect",
+                gKREHODonorName ?: @"?", gKREHODonorPID ?: @0);
+            result[@"borrow_reused"] = @YES;
         } else {
-            borrowOK = NO;
-        }
-        if (!borrow || !borrowOK) {
-            KREHostedEmit(log, @"entitlement borrow failed: %@",
-                          borrowError ?: @"unknown");
+            NSDictionary *borrow = KREBorrowEntitlements(donorName, log,
+                                                         &borrowError);
+            if ([borrow isKindOfClass:NSDictionary.class]) {
+                result[@"borrow"] = borrow;
+                borrowOK = [borrow[@"success"] boolValue];
+            } else {
+                borrowOK = NO;
+            }
+            if (!borrow || !borrowOK) {
+                KREHostedEmit(log, @"entitlement borrow failed: %@",
+                              borrowError ?: @"unknown");
+            }
         }
     } else {
-        KREHostedEmit(log, @"entitlement borrow skipped by request");
+        KREHostedEmit(log,
+            @"entitlement borrow skipped by request; current_patched=%d",
+            gKREHOEntitlementsPatched ? 1 : 0);
+        result[@"entitlements_patched_before_test"] =
+            @(gKREHOEntitlementsPatched);
     }
 
     NSString *showError = nil;
@@ -1533,9 +1976,12 @@ NSDictionary<NSString *, id> *KREHostedOverlayTest(BOOL borrowEntitlements,
     result[@"window_shown"] = @(shown);
     result[@"window_context_id"] = @(gKREHostedContextID);
     result[@"window_level"] = @(gKREHostedLevel);
+    result[@"interactive"] = @(gKREHostedInteractive);
+    result[@"log_path"] = KREHostedLogPath();
     if (showError) result[@"window_error"] = showError;
     if (!shown) {
-        KREHostedEmit(log, @"hosted window failed: %@", showError ?: @"unknown");
+        KREHostedEmit(log, @"hosted window failed: %@",
+                      showError ?: @"unknown");
         if (error) *error = showError ?: @"hosted window failed";
     }
 
@@ -1547,12 +1993,15 @@ NSDictionary<NSString *, id> *KREHostedOverlayTest(BOOL borrowEntitlements,
         @([xml containsString:KREHOWindowHostingEntitlement]);
     result[@"csops_xml_after"] = xml ?: @"";
     result[@"entitlements_patched"] = @(gKREHOEntitlementsPatched);
-    result[@"success"] = @(shown && (borrowOK || !borrowEntitlements));
+    result[@"success"] = @(shown &&
+        (borrowOK || !borrowEntitlements || gKREHOEntitlementsPatched));
     result[@"borrow_ok"] = @(borrowOK);
     if (borrowError) result[@"borrow_error"] = borrowError;
     KREHostedEmit(log,
-        @"=== Hosted overlay test end: shown=%d borrowOK=%d patched=%d contextId=%u csopsKey=%d ===",
-        shown, borrowOK, gKREHOEntitlementsPatched, gKREHostedContextID,
-        [result[@"csops_has_hosting_key"] boolValue]);
+        @"=== Hosted overlay test end: shown=%d borrowOK=%d patched=%d contextId=%u csopsKey=%d log=%@ ===",
+        shown ? 1 : 0, borrowOK ? 1 : 0,
+        gKREHOEntitlementsPatched ? 1 : 0, gKREHostedContextID,
+        [result[@"csops_has_hosting_key"] boolValue] ? 1 : 0,
+        KREHostedLogPath());
     return result;
 }

@@ -23,21 +23,25 @@ KREEntitlementProbe(KRELogBlock _Nullable log,
 /// OSEntitlements->readOnly pointer (H+0x10) at that copy. Verifies the
 /// result through csops(CS_OPS_ENTITLEMENTS_BLOB). No read-only kernel zone
 /// (cs_blob / amfi.OSEntitlements) is written.
+/// Every line is appended to Documents/krw-hosted.log with fsync() and
+/// mirrored to the in-app log.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable
 KREBorrowEntitlements(NSString * _Nullable donorName,
                       KRELogBlock _Nullable log,
                       NSString *_Nullable *_Nullable error);
 
-/// Restores this process's original OSEntitlements->readOnly pointer.
+/// Restores this process's original OSEntitlements->readOnly pointer (H+0x10)
+/// and unmaps the fake aperture-backed ReadOnly page after a verified write.
 FOUNDATION_EXPORT BOOL KRERestoreEntitlements(
     KRELogBlock _Nullable log,
     NSString *_Nullable *_Nullable error);
 
 /// Full ZContainer / non-PAC alternative overlay test:
-///   1. optionally borrows the donor's entitlements (KREBorrowEntitlements)
+///   1. optionally borrows the donor's entitlements (reuses an existing
+///      borrow instead of re-patching)
 ///   2. optionally grants P_PLATFORM to this app
 ///   3. on the main thread creates a KRWHostedWindow (windowLevel 10000010,
-///      56x56-style HUD panel, 1 s timer) and calls
+///      bright 56x56 HUD panel with tick/tap counters, 1 s timer) and calls
 ///      -[SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:]
 ///      via NSInvocation with the window's _contextId.
 /// Call from a background queue; UIKit work is dispatched to the main queue.
@@ -52,11 +56,22 @@ KREHostedOverlayTest(BOOL borrowEntitlements,
 /// until KRERestoreEntitlements / KREHostedOverlayShutdown).
 FOUNDATION_EXPORT void KREHostedOverlayStop(void);
 
+/// Sets whether the hosted window participates in hit testing. Default NO
+/// mirrors TrollSpeed's pass-through HUD (_ignoresHitTest = YES). YES makes
+/// _ignoresHitTest return NO and enables the panel's tap counter for a touch
+/// test. Safe to call from any thread (UI updates run on the main thread).
+FOUNDATION_EXPORT void KREHostedOverlaySetInteractive(BOOL interactive);
+
 /// Current hosted-overlay / entitlement state summary.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KREHostedOverlayStatus(void);
 
-/// Restores entitlements synchronously (if patched) and hides the hosted
-/// window / stops its timer. Safe to call from any thread and at exit.
+/// Hides/unregisters the hosted window first, then restores entitlements
+/// synchronously (if patched) and stops the timer. Safe to call from any
+/// thread and at exit.
 FOUNDATION_EXPORT void KREHostedOverlayShutdown(void);
+
+/// Absolute path of the fsync-per-line hosted overlay log
+/// (Documents/krw-hosted.log).
+FOUNDATION_EXPORT NSString *KREHostedLogPath(void);
 
 NS_ASSUME_NONNULL_END

@@ -63,7 +63,8 @@ final class EngineModel: ObservableObject {
     @Published var keepAliveStatus = "ON (armed; starts with Run Exploit)"
 
     // SpringBoard overlay icon + H5GG HTML menu
-    @Published var floatingIconEnabled = true
+    // Legacy Duo RemoteCall overlay: disabled by default for the C route.
+    @Published var floatingIconEnabled = false
     @Published var floatingIconStatus = "Not started (run exploit first)"
     @Published var overlayIconPosition = "right-center"
     @Published var overlayMenuSize = "370x420"
@@ -82,8 +83,12 @@ final class EngineModel: ObservableObject {
     // ZContainer / non-PAC alternative: SBS accessibility window hosting
     @Published var hostedBorrowEntitlements = true
     @Published var hostedGrantPlatform = false
+    @Published var hostedInteractive = false
+    @Published var hostedDonorName = ""
     @Published var hostedStatus = "Not run"
+    @Published var hostedStateText = "Entitlements: original | Window: hidden"
     @Published var hostedSummary = ""
+    @Published var hostedLogPath = ""
 
     // Scripts (Documents/scripts, served to the overlay WebView over HTTP)
     @Published var scripts: [KRWScriptRow] = []
@@ -118,9 +123,9 @@ final class EngineModel: ObservableObject {
         if defaults.object(forKey: "KRWKeepAlive") != nil {
             keepAliveEnabled = defaults.bool(forKey: "KRWKeepAlive")
         }
-        if defaults.object(forKey: "KRWFloatingIcon") != nil {
-            floatingIconEnabled = defaults.bool(forKey: "KRWFloatingIcon")
-        }
+        // Force the legacy Duo RemoteCall overlay OFF on every launch; the C
+        // route build only uses the in-process hosted window.
+        floatingIconEnabled = false
         if defaults.object(forKey: "KRWAutoAttach") != nil {
             autoAttachEnabled = defaults.bool(forKey: "KRWAutoAttach")
         }
@@ -148,6 +153,12 @@ final class EngineModel: ObservableObject {
             hostedGrantPlatform =
                 defaults.bool(forKey: "KRWHostedGrantPlatform")
         }
+        if defaults.object(forKey: "KRWHostedInteractive") != nil {
+            hostedInteractive = defaults.bool(forKey: "KRWHostedInteractive")
+        }
+        hostedDonorName =
+            defaults.string(forKey: "KRWHostedDonorName") ?? ""
+        hostedLogPath = KREHostedLogPath()
         injectLogPath = KREInjectLogPath()
         startupScript = defaults.string(forKey: "KRWStartupScript") ?? ""
         if defaults.object(forKey: "KRWLogSaveEnabled") != nil {
@@ -163,6 +174,7 @@ final class EngineModel: ObservableObject {
         mcpToken = server.token
         mcpEndpoint = server.endpointURL
         refreshLogs()
+        refreshHostedStatus()
         refreshAttach()
         refreshScripts()
 
@@ -294,9 +306,7 @@ final class EngineModel: ObservableObject {
                     if let attachedResult {
                         self.attachedLabel = attachedResult
                     }
-                    if self.floatingIconEnabled && !self.busy {
-                        self.setFloatingIcon(true)
-                    }
+                    self.refreshHostedStatus()
                 } else {
                     self.exploitState = .failed
                     self.phaseText = ""
@@ -344,10 +354,6 @@ final class EngineModel: ObservableObject {
             phaseText = "クリーンアップ中…"
         }
         workQueue.async { [weak self] in
-            if KREExploitReady() {
-                var iconError: NSString? = nil
-                _ = KREHudShowLauncherIcon(false, &iconError)
-            }
             let ok = KREStopExploit { line in
                 KRELogWrite(line)
             }
@@ -373,6 +379,8 @@ final class EngineModel: ObservableObject {
                     self.mcpRunning = KREMCPServer.shared().isRunning
                     self.stopAudioKeepAlive()
                 }
+                self.refreshHostedStatus()
+                self.hostedStatus = "Stopped: hosted window hidden / entitlements restored (if borrowed)"
                 if !ok && !stillActive {
                     self.failureStage = "クリーンアップ"
                     self.failureText = "Stop / cleanup reported errors. See log."
@@ -775,6 +783,56 @@ final class EngineModel: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: "KRWHostedGrantPlatform")
     }
 
+    func setHostedInteractive(_ enabled: Bool) {
+        hostedInteractive = enabled
+        UserDefaults.standard.set(enabled, forKey: "KRWHostedInteractive")
+        KREHostedOverlaySetInteractive(enabled)
+        KRELogWrite("[hosted] interactive=\(enabled ? "YES" : "NO") (set from UI)")
+        refreshLogs()
+    }
+
+    func setHostedDonorName(_ value: String) {
+        hostedDonorName = value
+        UserDefaults.standard.set(value, forKey: "KRWHostedDonorName")
+    }
+
+    func refreshHostedStatus() {
+        let status = KREHostedOverlayStatus()
+        let patched =
+            (status["entitlements_patched"] as? NSNumber)?.boolValue ?? false
+        let donor = status["donor"] as? String ?? ""
+        let donorPid = (status["donor_pid"] as? NSNumber)?.intValue ?? 0
+        let alias = status["fake_readonly_alias"] as? String ?? ""
+        let visible =
+            (status["hosted_visible"] as? NSNumber)?.boolValue ?? false
+        let context =
+            (status["hosted_context_id"] as? NSNumber)?.uint32Value ?? 0
+        let ticks = (status["hosted_ticks"] as? NSNumber)?.intValue ?? 0
+        let taps = (status["hosted_taps"] as? NSNumber)?.intValue ?? 0
+        let csopsKey =
+            (status["csops_has_hosting_key"] as? NSNumber)?.boolValue ?? false
+        let platform =
+            (status["platform_granted"] as? NSNumber)?.boolValue ?? false
+        var parts: [String] = []
+        if patched {
+            parts.append("Entitlements: BORROWED from \(donor) (pid \(donorPid))")
+            if !alias.isEmpty { parts.append("R=\(alias)") }
+        } else {
+            parts.append("Entitlements: original")
+        }
+        parts.append("csops hostingKey=\(csopsKey ? "YES" : "NO")")
+        if visible {
+            parts.append(
+                "Window: VISIBLE ctx=\(context) ticks=\(ticks) taps=\(taps)")
+        } else {
+            parts.append("Window: hidden")
+        }
+        parts.append("P_PLATFORM=\(platform ? "YES" : "NO")")
+        parts.append("interactive=\(hostedInteractive ? "YES" : "NO")")
+        hostedStateText = parts.joined(separator: " | ")
+        hostedLogPath = KREHostedLogPath()
+    }
+
     private static func prettyJSON(_ object: Any) -> String {
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(
@@ -794,7 +852,7 @@ final class EngineModel: ObservableObject {
         workQueue.async { [weak self] in
             var probeError: NSString? = nil
             let result = KREEntitlementProbe(
-                { line in KRELogWrite(line) }, &probeError)
+                { _ in }, &probeError)
             var status = ""
             var summary = ""
             if let result {
@@ -805,7 +863,26 @@ final class EngineModel: ObservableObject {
                 let csopsKey =
                     (result["csops_xml"] as? String)?.contains(
                         "accessibility-window-hosting") ?? false
-                status = "PROBE done: self OSEntitlements=\(hasH ? "YES" : "NO"), csops hostingKey=\(csopsKey ? "YES" : "NO")"
+                var donorParts: [String] = []
+                if let donors = result["donor_probes"] as? [[String: Any]] {
+                    for donor in donors {
+                        guard let name = donor["name"] as? String else {
+                            continue
+                        }
+                        let running =
+                            (donor["running"] as? NSNumber)?.boolValue ?? false
+                        if running {
+                            let key =
+                                (donor["has_hosting_key"] as? NSNumber)?.boolValue
+                                ?? false
+                            donorParts.append(
+                                "\(name):\(key ? "KEY" : "no-key")")
+                        } else {
+                            donorParts.append("\(name):not-running")
+                        }
+                    }
+                }
+                status = "PROBE done: self OSEntitlements=\(hasH ? "YES" : "NO"), csops hostingKey=\(csopsKey ? "YES" : "NO"); donors: \(donorParts.joined(separator: ", "))"
                 summary = EngineModel.prettyJSON(result)
             } else {
                 let message = probeError.map { $0 as String } ?? "unknown error"
@@ -819,6 +896,62 @@ final class EngineModel: ObservableObject {
                 self.hostedStatus = status
                 self.hostedSummary = summary
                 self.refreshRuntimeDiagnostics()
+                self.refreshHostedStatus()
+                self.refreshLogs()
+            }
+        }
+    }
+
+    func borrowHostedEntitlements() {
+        guard ready, !busy else { return }
+        busy = true
+        busyLabel = "borrow entitlements"
+        let donor = hostedDonorName.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        hostedStatus = "Borrowing entitlements from \(donor.isEmpty ? "auto donor" : donor)…"
+        workQueue.async { [weak self] in
+            var borrowError: NSString? = nil
+            let donorArg: String? = donor.isEmpty ? nil : donor
+            let result = KREBorrowEntitlements(
+                donorArg, { _ in }, &borrowError)
+            var status = ""
+            var summary = ""
+            if let result {
+                let success =
+                    (result["success"] as? NSNumber)?.boolValue ?? false
+                let donorUsed = result["donor"] as? String ?? ""
+                let donorPid =
+                    (result["donor_pid"] as? NSNumber)?.intValue ?? 0
+                let xmlKey =
+                    (result["xml_has_hosting_key"] as? NSNumber)?.boolValue
+                    ?? false
+                let alias = result["fake_readonly_alias"] as? String ?? ""
+                let donorKeys = result["donor_keys"] as? String ?? ""
+                if success {
+                    status = "BORROW OK: donor=\(donorUsed) pid=\(donorPid), H+0x10 -> \(alias), csops hostingKey=YES \(donorKeys)"
+                } else {
+                    let message = result["error"] as? String
+                        ?? (borrowError.map { $0 as String }
+                            ?? "unknown error")
+                    let patched =
+                        (result["entitlements_patched"] as? NSNumber)?.boolValue
+                        ?? false
+                    status = "BORROW: \(message) (patched=\(patched ? "YES" : "NO"), csops hostingKey=\(xmlKey ? "YES" : "NO"))"
+                }
+                summary = EngineModel.prettyJSON(result)
+            } else {
+                let message = borrowError.map { $0 as String } ?? "unknown error"
+                status = "BORROW failed: \(message)"
+                summary = "error: \(message)"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.busyLabel = ""
+                self.hostedStatus = status
+                self.hostedSummary = summary
+                self.refreshRuntimeDiagnostics()
+                self.refreshHostedStatus()
                 self.refreshLogs()
             }
         }
@@ -829,14 +962,18 @@ final class EngineModel: ObservableObject {
         busy = true
         busyLabel = "hosted overlay"
         hostedSummary = ""
-        hostedStatus = "Testing hosted overlay (borrow=\(hostedBorrowEntitlements), P_PLATFORM=\(hostedGrantPlatform))…"
-        let borrow = hostedBorrowEntitlements
+        let donor = hostedDonorName.trimmingCharacters(
+            in: .whitespacesAndNewlines)
         let platform = hostedGrantPlatform
+        let interactive = hostedInteractive
+        KREHostedOverlaySetInteractive(interactive)
+        hostedStatus = "Hosting overlay (donor=\(donor.isEmpty ? "auto" : donor), P_PLATFORM=\(platform), interactive=\(interactive))…"
         workQueue.async { [weak self] in
             var testError: NSString? = nil
+            let donorArg: String? = donor.isEmpty ? nil : donor
             let result = KREHostedOverlayTest(
-                borrow, nil, platform,
-                { line in KRELogWrite(line) }, &testError)
+                true, donorArg, platform,
+                { _ in }, &testError)
             var status = ""
             var summary = ""
             if let result {
@@ -848,13 +985,16 @@ final class EngineModel: ObservableObject {
                 let csopsKey =
                     (result["csops_has_hosting_key"] as? NSNumber)?.boolValue
                     ?? false
+                let context =
+                    (result["window_context_id"] as? NSNumber)?.uint32Value
+                    ?? 0
                 if shown {
-                    status = "SUCCESS: hosted window registered (patched=\(patched ? "YES" : "NO"), csopsKey=\(csopsKey ? "YES" : "NO")) — Home に戻って表示を確認"
+                    status = "SUCCESS: hosted window registered ctx=\(context) (patched=\(patched ? "YES" : "NO"), csopsKey=\(csopsKey ? "YES" : "NO")) — Home に戻って 56×56 パネルを確認"
                 } else {
                     let message = result["window_error"] as? String
                         ?? result["borrow_error"] as? String
                         ?? "unknown error"
-                    status = "FAILED: \(message)"
+                    status = "FAILED: \(message) (patched=\(patched ? "YES" : "NO"), csopsKey=\(csopsKey ? "YES" : "NO"))"
                 }
                 summary = EngineModel.prettyJSON(result)
             } else {
@@ -869,6 +1009,7 @@ final class EngineModel: ObservableObject {
                 self.hostedStatus = status
                 self.hostedSummary = summary
                 self.refreshRuntimeDiagnostics()
+                self.refreshHostedStatus()
                 self.refreshLogs()
             }
         }
@@ -876,9 +1017,38 @@ final class EngineModel: ObservableObject {
 
     func stopHostedOverlay() {
         KREHostedOverlayStop()
-        hostedStatus = "Hosted overlay stopped (entitlement patch kept until Stop / cleanup)"
+        hostedStatus = "STOP: hosted window hidden/unregistered (borrowed entitlements kept; use Restore Entitlements to revert)"
         KRELogWrite("[hosted] stop requested from UI")
+        refreshHostedStatus()
         refreshLogs()
+    }
+
+    func restoreHostedEntitlements() {
+        guard ready, !busy else { return }
+        busy = true
+        busyLabel = "restore entitlements"
+        hostedStatus = "Restoring original OSEntitlements->readOnly (H+0x10)…"
+        workQueue.async { [weak self] in
+            var restoreError: NSString? = nil
+            let ok = KRERestoreEntitlements({ _ in }, &restoreError)
+            var status = ""
+            if ok {
+                status = "RESTORE OK: H+0x10 restored to original, fake ReadOnly page unmapped"
+            } else {
+                let message = restoreError.map { $0 as String }
+                    ?? "unknown error"
+                status = "RESTORE failed: \(message)"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.busyLabel = ""
+                self.hostedStatus = status
+                self.hostedSummary = status
+                self.refreshHostedStatus()
+                self.refreshLogs()
+            }
+        }
     }
 
     func injectTweak() {
@@ -1085,6 +1255,7 @@ final class EngineModel: ObservableObject {
         } else if phase == .active {
             refreshLogs()
             refreshAttach()
+            refreshHostedStatus()
             exploitSummary = KREExploitSummary()
             deviceSummary = KREDeviceSummary()
             if ready {
@@ -1114,8 +1285,13 @@ final class EngineModel: ObservableObject {
                 player.play()
             }
             let server = KREMCPServer.shared()
+            let hosted = KREHostedOverlayStatus()
+            let hostedVisible =
+                (hosted["hosted_visible"] as? NSNumber)?.boolValue ?? false
+            let hostedContext =
+                (hosted["hosted_context_id"] as? NSNumber)?.uint32Value ?? 0
             KRELogWrite(
-                "[keepalive] background: keeping KRW/overlay server/WebView menu+icon alive; audioPlaying=\(audioPlayer?.isPlaying == true ? 1 : 0) category=\(AVAudioSession.sharedInstance().category.rawValue) server=\(server.isRunning ? 1 : 0) port=\(server.port) krw=\(KREExploitReady() ? 1 : 0) hudReady=\(KREHudReady() ? 1 : 0) hudMenuVisible=\(KREHudMenuVisible() ? 1 : 0)")
+                "[keepalive] background: keeping KRW/overlay server/WebView menu+icon alive; audioPlaying=\(audioPlayer?.isPlaying == true ? 1 : 0) category=\(AVAudioSession.sharedInstance().category.rawValue) server=\(server.isRunning ? 1 : 0) port=\(server.port) krw=\(KREExploitReady() ? 1 : 0) hostedVisible=\(hostedVisible ? 1 : 0) hostedCtx=\(hostedContext) hudReady=\(KREHudReady() ? 1 : 0) hudMenuVisible=\(KREHudMenuVisible() ? 1 : 0)")
             return
         }
         KRELogWrite(

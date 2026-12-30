@@ -32,15 +32,27 @@ if ! command -v xcrun >/dev/null 2>&1; then
   echo "xcrun not found; this script must run on macOS with Xcode" >&2
   exit 1
 fi
-if ! command -v ldid >/dev/null 2>&1; then
-  if command -v brew >/dev/null 2>&1; then
-    echo "== installing ldid via brew =="
-    brew install ldid
+HAVE_LDID=0
+if command -v ldid >/dev/null 2>&1; then
+  HAVE_LDID=1
+elif command -v brew >/dev/null 2>&1; then
+  echo "== installing ldid via brew =="
+  if brew install ldid; then
+    HAVE_LDID=1
   else
-    echo "ldid not found (install with: brew install ldid)" >&2
-    exit 1
+    echo "== WARNING: brew install ldid failed; falling back to codesign for adhoc/entitled variants =="
   fi
 fi
+# Minimal M1 builds do not inject the dylib yet. Keep the CI packaging contract
+# working on runners where brew cannot install ldid (e.g. Intel macOS 15) by
+# signing those variants with Xcode's codesign instead.
+sign_adhoc_fallback() {
+  codesign --force --sign - --timestamp=none "$1" >/dev/null 2>&1
+}
+sign_entitled_fallback() {
+  codesign --force --sign - --timestamp=none \
+    --entitlements "$ROOT/tweak/entitlements.plist" "$1" >/dev/null 2>&1
+}
 
 SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/krwtweak.XXXXXX")"
@@ -60,7 +72,11 @@ codesign --remove-signature "$STAGE/Krwtweak-unsigned.dylib" >/dev/null 2>&1 || 
 
 # 2) Ad-hoc (ldid -S).
 cp "$STAGE/Krwtweak-raw.dylib" "$STAGE/Krwtweak-adhoc.dylib"
-ldid -S "$STAGE/Krwtweak-adhoc.dylib"
+if [[ "$HAVE_LDID" == "1" ]]; then
+  ldid -S "$STAGE/Krwtweak-adhoc.dylib"
+else
+  sign_adhoc_fallback "$STAGE/Krwtweak-adhoc.dylib"
+fi
 
 # 3) True ad-hoc via codesign (sets CodeDirectory flag CS_ADHOC = 0x2).
 cp "$STAGE/Krwtweak-raw.dylib" "$STAGE/Krwtweak-codesign-adhoc.dylib"
@@ -69,7 +85,11 @@ codesign --force --sign - --timestamp=none \
 
 # 4) Ad-hoc + entitlements (platform-application, get-task-allow, ...).
 cp "$STAGE/Krwtweak-raw.dylib" "$STAGE/Krwtweak-entitled.dylib"
-ldid -S"$ROOT/tweak/entitlements.plist" "$STAGE/Krwtweak-entitled.dylib"
+if [[ "$HAVE_LDID" == "1" ]]; then
+  ldid -S"$ROOT/tweak/entitlements.plist" "$STAGE/Krwtweak-entitled.dylib"
+else
+  sign_entitled_fallback "$STAGE/Krwtweak-entitled.dylib"
+fi
 
 for variant in unsigned adhoc codesign-adhoc entitled; do
   src="$STAGE/Krwtweak-$variant.dylib"
@@ -81,7 +101,11 @@ for variant in unsigned adhoc codesign-adhoc entitled; do
     echo "  LC_CODE_SIGNATURE: present"
     codesign -dvvv "$OUT/Krwtweak-$variant.dylib" 2>&1 | sed 's/^/  /' || true
     echo "  entitlements:"
-    ldid -e "$OUT/Krwtweak-$variant.dylib" 2>/dev/null | sed 's/^/    /' || true
+    if [[ "$HAVE_LDID" == "1" ]]; then
+      ldid -e "$OUT/Krwtweak-$variant.dylib" 2>/dev/null | sed 's/^/    /' || true
+    else
+      codesign -d --entitlements :- "$OUT/Krwtweak-$variant.dylib" 2>/dev/null | sed 's/^/    /' || true
+    fi
   else
     echo "  LC_CODE_SIGNATURE: absent (unsigned)"
   fi

@@ -495,20 +495,40 @@ RO ゾーンを書かずに自プロセスの entitlement を差し替える方�
 4. ドナーの ReadOnly 0xF0 bytes を、`mmap` したユーザページ
    （`KREPMApertureAliasForUserAddress` で page table walk → physical aperture の kernel VA
    alias を取得）へコピーし、owner を自プロセスの H に書き換えた fake ReadOnly を作る。
-5. 自プロセスの `H+0x10` を fake ReadOnly の aperture alias に書き換え、readback と
-   `csops(CS_OPS_ENTITLEMENTS_BLOB)` の XML に hosting entitlement が現れることを検証。
+5. 自プロセスの `H+0x10` を fake ReadOnly の aperture alias に書き換える。書き込み前に
+   `kwrite #1: addr/old/new`、書き込み後に readback をログし、万一 readback 不一致なら
+   fake ページを munmap する前に `H+0x10` を元の値へ rollback する（rollback 不成立時は
+   ページを残す）。その後 `csops(CS_OPS_ENTITLEMENTS_BLOB)` の XML に hosting entitlement が
+   現れることを検証。
 6. メインスレッドで `KRWHostedWindow`（`_isSystemWindow=YES`, `_isWindowServerHostingManaged=NO`,
-   `_ignoresHitTest=YES`, `_isSecure=YES` 等）を windowLevel `10000010` で作り、`_contextId` を
-   NSInvocation で取得、`SBSAccessibilityWindowHostingController`
+   `_isSecure=YES`, `_ignoresHitTest = !interactive`）を windowLevel `10000010` で作り、
+   `_contextId` を NSInvocation で取得、`SBSAccessibilityWindowHostingController`
    `registerWindowWithContextID:atLevel:` を NSInvocation（`v@:Id`）で呼ぶ。
-   300×92 の HUD パネル（緑枠・1 秒カウンタ）を root view に載せ、Home/他アプリ上での表示を確認。
-7. `KRERestoreEntitlements` / `KREHostedOverlayShutdown` で `H+0x10` を元に戻し fake ページを
-   munmap（`KREStopExploit`・アプリ終了時に自動実行）。
+   root view に目立つ 56×56 パネル（明るい緑背景・黒文字の `KRW / #N / T0`、1 秒カウンタ）を
+   載せ、Home/他アプリ上での表示・軽さ・背景維持を確認する。Interactive ON のときだけ
+   `_ignoresHitTest=NO` にしてパネルのタップカウンタ（T）を有効化する（default OFF は
+   TrollSpeed と同じパススルー）。
+7. `Stop` は `unregisterWindowWithContextID:` と window 非表示のみを行い、entitlement patch は
+   保持。`KRERestoreEntitlements` は `kwrite #2` で `H+0x10` を元に戻し、readback 成功後に
+   fake ページを munmap して `csops` XML を再確認する。`KREHostedOverlayShutdown` は
+   window 停止 → entitlement 復元の順で実行（`KREStopExploit`・アプリ終了時に自動実行）。
+
+ログは `Documents/krw-hosted.log` に 1 行ごとに `O_APPEND` + `write` + `fsync` で追記し、
+同時にアプリ内 Log（`KRELogWrite`）へミラーする。Probe/Borrow/Restore は cs_blob 探索
+オフセット、H/R/H+0x10 raw、R owner、DER/XML 抽出、ドナーごとの
+`accessibility-window-hosting` / `QuartzCore.displayable-context` / `backboard.client` /
+`no-sandbox` / `platform-application` 等のキー有無、`kwrite` の address/old/new/readback、
+`csops` XML（前後）を記録する。
 
 API: `KREEntitlementProbe`（読み取り専用診断）、`KREBorrowEntitlements`、
-`KREHostedOverlayTest`、`KREHostedOverlayStop`、`KREHostedOverlayStatus`。
-UI（Ready 画面の「ZContainer / non-PAC: Hosted Overlay (SBS)」セクション）と MCP
-（`entitlement_probe` / `hosted_overlay_test` / `hosted_overlay_stop` / `hosted_overlay_status`）から実行可能。
+`KRERestoreEntitlements`、`KREHostedOverlayTest`、`KREHostedOverlayStop`、
+`KREHostedOverlaySetInteractive`、`KREHostedOverlayStatus`、`KREHostedLogPath`。
+UI（Ready 画面の「C route: Hosted Overlay (SBS)」セクション:
+1. Entitlement Probe / 2. Borrow Entitlements（Donor 入力可、空欄=自動）/
+3. Hosted Overlay Test / Stop / Restore Entitlements）と MCP
+（`entitlement_probe` / `entitlement_borrow` / `entitlement_restore` /
+`hosted_overlay_test` / `hosted_overlay_stop` / `hosted_overlay_status`）から実行可能。
+旧 Inject Tweak / H5GG オーバーレイは折りたたみ "Legacy" 扱いで、C ルートでは自動起動しない。
 
 ### 12.3 未検証事項
 
@@ -521,3 +541,21 @@ UI（Ready 画面の「ZContainer / non-PAC: Hosted Overlay (SBS)」セクショ
   非 root (uid=501) のまま安定するか（TrollSpeed は root 必須と記載。ucred は RO ゾーン保護の
   可能性が高く本 PoC では uid 変更を試みていない。必要なら P_PLATFORM / ドナー側の追加
   entitlement（QuartzCore/backboard/jetsam 等）を確認）。
+- 実機での表示負荷（60fps 描画や端末の重さ）、背景オーディオ keep-alive 中の窓維持、
+  Interactive ON 時のタッチ反応と他領域への影響、`Stop` / `Restore` 後の完全復元。
+
+### 12.4 `hosted-overlay` ブランチ検証ビルド（cceb10c ベース）
+
+- ブランチ: `hosted-overlay`（`cceb10c` 基点、`main` は触らない）。CI は `hosted-overlay` push と
+  `workflow_dispatch`（`runner=macos-15-intel` fallback 可）で unsigned IPA を作り、
+  tag `hosted-overlay-latest` の Release と `KRWTweakPOC-ipa` artifact を更新する。
+- 変更点:
+  - `Documents/krw-hosted.log` の 1 行 fsync ログを追加（`KREHostedLogPath`）。
+  - UI を C ルート優先に整理（Probe/Borrow/Test/Stop/Restore を明示ボタン化、Donor 入力、
+    Interactive/P_PLATFORM トグル、状態サマリ）。旧 RemoteCall 系は折りたたみ Legacy へ。
+  - `KREHostedOverlayTest` は既存 borrow を再利用し、H+0x10 readback 不一致時の rollback を追加。
+  - ドナーの関連 entitlement キー有無をログ/結果へ追加。
+  - 旧 300×92 パネルを 56×56 の明るい緑パネル（`KRW / #N / T0`）+ タップテストへ変更。
+  - バージョン `1.1 (2)`。`_tools/build_tweak.sh` に ldid 不在時の codesign fallback を移植。
+- 実機手順は README の「Device test procedure (owner, C route only)」を参照。実機結果は未検証
+  （上記 12.3 の項目はオーナー実機テスト待ち）。

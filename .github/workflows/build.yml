@@ -4,8 +4,14 @@ on:
   push:
     branches:
       - main
+      - hosted-overlay
   pull_request:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner label (default macos-latest; macos-15-intel is the fallback when arm64 capacity is queued)'
+        required: false
+        default: 'macos-latest'
 
 permissions:
   contents: write
@@ -16,7 +22,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 45
 
     steps:
@@ -129,16 +135,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish or update latest main Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Publish or update latest Release (main / hosted-overlay)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/hosted-overlay')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="main-latest"
-          title="Latest main build"
           sha256="$(cut -d' ' -f1 KRWTweakPOC.ipa.sha256)"
-          notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$GITHUB_REF" = "refs/heads/hosted-overlay" ]; then
+            tag="hosted-overlay-latest"
+            title="Latest hosted-overlay build (C route)"
+            notes="Unsigned KRWTweakPOC.ipa built from hosted-overlay commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. C route PoC only: Run Exploit -> Entitlement Probe -> Borrow Entitlements -> Hosted Overlay Test (in-process UIWindow, level 10000010, bright 56x56 panel, SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:). Stop hides the window; Restore Entitlements reverts H+0x10. Prerequisite: AssistiveTouch ON so assistivetouchd is running (or enter a donor name). Logs: Documents/krw-hosted.log (fsync per line) and Documents/krw-engine.log. Legacy Inject Tweak / RemoteCall overlay is not used. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          else
+            tag="main-latest"
+            title="Latest main build"
+            notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-codesign-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh api --method PATCH \

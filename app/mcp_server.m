@@ -803,16 +803,26 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"Return the last inject_tweak result (attempts, dlopen ret, dlerror, sandbox/P_PLATFORM state).",
             @{}, @[]),
         KREMCPTool(@"entitlement_probe",
-            @"Read-only kernel inspection of this process's code-signing chain (proc->p_textvp->vnode->ubc_info->cs_blob->OSEntitlements H/R), signature XML/DER, csops XML, and donor processes that carry com.apple.springboard.accessibility-window-hosting.",
+            @"Read-only kernel inspection of this process's code-signing chain (proc->p_textvp->vnode->ubc_info->cs_blob->OSEntitlements H/R), signature XML/DER, csops XML, and donor processes that carry com.apple.springboard.accessibility-window-hosting. Every line is fsynced to Documents/krw-hosted.log.",
+            @{}, @[]),
+        KREMCPTool(@"entitlement_borrow",
+            @"Borrow a donor process's OSEntitlementsReadOnly into an aperture-mapped user page (rewrite owner back-reference to self H, then H+0x10 redirect) and verify with csops XML. Donor blank = auto (assistivetouchd, AccessibilityUIServer, SpringBoard, ...).",
+            @{@"donor": @{@"type": @"string",
+                  @"description": @"Optional donor process name (default: auto-probe)"}},
+            @[]),
+        KREMCPTool(@"entitlement_restore",
+            @"Restore this process's original OSEntitlements->readOnly pointer (H+0x10) and unmap the fake aperture-backed ReadOnly page.",
             @{}, @[]),
         KREMCPTool(@"hosted_overlay_test",
-            @"ZContainer/non-PAC alternative overlay: optionally borrow a donor's OSEntitlementsReadOnly via an aperture-mapped copy (H+0x10 redirect), then create an in-process UIWindow (level 10000010) and register its _contextId with SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel: on the main thread.",
+            @"ZContainer/non-PAC alternative overlay: optionally borrow a donor's OSEntitlementsReadOnly via an aperture-mapped copy (H+0x10 redirect; reuses an existing borrow), then create an in-process UIWindow (level 10000010, bright 56x56 panel with tick/tap counters) and register its _contextId with SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel: on the main thread.",
             @{@"borrow_entitlements": @{@"type": @"boolean",
                   @"description": @"Borrow donor entitlements first (default true)"},
               @"donor": @{@"type": @"string",
                   @"description": @"Optional donor process name (default: auto-probe assistivetouchd, AccessibilityUIServer, SpringBoard, backboardd)"},
               @"grant_platform": @{@"type": @"boolean",
-                  @"description": @"Grant P_PLATFORM to this app first (experimental, default false)"}},
+                  @"description": @"Grant P_PLATFORM to this app first (experimental, default false)"},
+              @"interactive": @{@"type": @"boolean",
+                  @"description": @"Let the hosted panel receive taps (_ignoresHitTest=NO, default false = pass-through)"}},
             @[]),
         KREMCPTool(@"hosted_overlay_stop",
             @"Hide/stop the hosted overlay window (entitlement patch stays until restore/cleanup).",
@@ -1429,6 +1439,36 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
         }
         return KREMCPText(KREMCPJSONStringPretty(result) ?: @"{}", NO);
     }
+    if ([toolName isEqualToString:@"entitlement_borrow"]) {
+        NSString *donor = KREMCPHasArg(arguments, @"donor") ?
+            KREMCPStringArg(arguments, @"donor") : nil;
+        NSString *error = nil;
+        NSDictionary *result = KREBorrowEntitlements(donor,
+            ^(NSString *line) { (void)line; }, &error);
+        if (!result) {
+            NSDictionary *reply = @{@"ok": @NO,
+                @"error": error ?: @"entitlement borrow failed"};
+            *isErrorOut = YES;
+            return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", YES);
+        }
+        BOOL ok = [result[@"success"] boolValue];
+        NSMutableDictionary *reply = [result mutableCopy];
+        reply[@"ok"] = @(ok);
+        if (error) reply[@"error"] = error;
+        if (!ok) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !ok);
+    }
+    if ([toolName isEqualToString:@"entitlement_restore"]) {
+        NSString *error = nil;
+        BOOL ok = KRERestoreEntitlements(
+            ^(NSString *line) { (void)line; }, &error);
+        NSMutableDictionary *reply =
+            [KREHostedOverlayStatus() mutableCopy] ?: [NSMutableDictionary dictionary];
+        reply[@"ok"] = @(ok);
+        if (error) reply[@"error"] = error;
+        if (!ok) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !ok);
+    }
     if ([toolName isEqualToString:@"hosted_overlay_test"]) {
         BOOL borrow = YES;
         if (KREMCPHasArg(arguments, @"borrow_entitlements") &&
@@ -1442,6 +1482,12 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
             [arguments[@"grant_platform"] isKindOfClass:NSNumber.class]) {
             platform = [arguments[@"grant_platform"] boolValue];
         }
+        BOOL interactive = NO;
+        if (KREMCPHasArg(arguments, @"interactive") &&
+            [arguments[@"interactive"] isKindOfClass:NSNumber.class]) {
+            interactive = [arguments[@"interactive"] boolValue];
+        }
+        KREHostedOverlaySetInteractive(interactive);
         NSString *error = nil;
         NSDictionary *result = KREHostedOverlayTest(borrow, donor, platform,
             ^(NSString *line) { (void)line; }, &error);
