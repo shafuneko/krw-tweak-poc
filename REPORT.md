@@ -188,6 +188,10 @@ CI は各バリアントの `lipo -info`、`LC_CODE_SIGNATURE` の有無、`code
   `tick #` を確認。SpringBoard 復帰後にタイマーが進むか、`connectedScenes` が取れているかを切り分ける。
   general session 中は SpringBoard のメインスレッドを park しているため、ウィンドウ表示と
   タイマーはセッション stop → SpringBoard 復帰後に反映される点に注意。
+- general session は実行中 SpringBoard のメインスレッドを park する。候補パスが多いと park 時間が
+  延びるため、watchdog による respring が起きる可能性がある。また `dlopen` した dylib の
+  コンストラクタがクラッシュして SpringBoard が respring した場合、Duo セッションは復旧できない
+  ことがある（アプリの再起動または端末再起動で復帰）。まず `adhoc` 1 バリアントで試すのが安全。
 
 ---
 
