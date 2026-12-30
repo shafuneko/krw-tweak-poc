@@ -466,7 +466,7 @@ final class CyanideMinimalModel: ObservableObject {
         let entitlementSummary = Self.value("entitlement_summary", in: result) as? String ?? "?"
         let hostingEnt = Self.value("hosting_entitlement", in: result) as? String ?? "?"
         let displayableEnt = Self.value("displayable_entitlement", in: result) as? String ?? "?"
-        let caProbeAny: Any = Self.value("ca_probe", in: result) ?? [:]
+        let caProbeAny: Any = Self.value("ca_probe", in: result) ?? [String: Any]()
         let caCreated = (Self.value("created", in: caProbeAny) as? NSNumber)?.boolValue ?? false
         let caValid = (Self.value("valid", in: caProbeAny) as? NSNumber)?.intValue ?? -1
         let caContextId = (Self.value("context_id", in: caProbeAny) as? NSNumber)?.uint32Value ?? 0
