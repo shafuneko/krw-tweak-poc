@@ -674,7 +674,7 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
         launch[@"ok"] = @([result[@"ok"] boolValue] ? YES : NO);
         KREMCPLogFormat(
             @"hosted_window_start ctx=%@ keep_session=%d variant=%d register_ok=%d session_held=%d",
-            ctxText, keepSession ? 1 : 0, variant,
+            ctxText, keepSession ? 1 : 0, (int)variant,
             [result[@"ok"] boolValue] ? 1 : 0,
             [result[@"session_held"] boolValue] ? 1 : 0);
         NSDictionary *out = KREMCPResultWithLogTail(launch, 100);

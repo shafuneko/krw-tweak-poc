@@ -849,11 +849,13 @@ static JSValueRef KREJSAppClassListCallback(JSContextRef ctx,
         if (count <= 0) return array;
         int capacity = count > (int)kKREJSEvalMaxClasses
             ? (int)kKREJSEvalMaxClasses : count;
-        Class *classes = calloc((size_t)capacity, sizeof(Class));
-        if (!classes) {
+        void *rawClasses = calloc((size_t)capacity, sizeof(Class));
+        if (!rawClasses) {
             return KREJSError(ctx, exception,
                               @"app.classList: allocation failed");
         }
+        Class __unsafe_unretained *classes =
+            (Class __unsafe_unretained *)rawClasses;
         int actual = objc_getClassList(classes, capacity);
         unsigned matched = 0;
         for (int i = 0; i < actual && i < capacity; i++) {
@@ -869,7 +871,7 @@ static JSValueRef KREJSAppClassListCallback(JSContextRef ctx,
             JSObjectSetPropertyAtIndex(ctx, array, matched++,
                                        KREJSStringValue(ctx, name), NULL);
         }
-        free(classes);
+        free(rawClasses);
         KREJSEvalAuditLog([NSString stringWithFormat:
             @"app.classList total=%d returned=%d matched=%u filter=%@",
             count, actual, matched, filter], NO);
