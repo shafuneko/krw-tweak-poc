@@ -181,7 +181,7 @@ static void KRWTweakSetupUI(void) {
     }
 
     CGRect screen = scene.screen.bounds;
-    if (CGRectIsEmpty(screen)) {
+    if (screen.size.width <= 0.0 || screen.size.height <= 0.0) {
         screen = UIScreen.mainScreen.bounds;
     }
     const CGFloat width = 56.0;

@@ -48,7 +48,7 @@ trap 'rm -rf "$STAGE"' EXIT
 echo "== compiling Krwtweak =="
 xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 \
   -isysroot "$SDKROOT" -dynamiclib -fobjc-arc -O2 \
-  -framework Foundation -framework UIKit \
+  -framework Foundation -framework UIKit -framework CoreGraphics \
   -install_name /usr/lib/Krwtweak.dylib \
   "$ROOT/tweak/Krwtweak.m" \
   -o "$STAGE/Krwtweak-raw.dylib"
