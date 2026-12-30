@@ -17,6 +17,8 @@ Target device: iPhone18,3 / iOS 27.2.1 (24B156) / ZContainer (LiveContainer).
 
 **Owner result on 2eb0bfa + iOS 26 API discovery:** **Stop / Cleanup now works** (`kernel_session_shutdown ok=1`, `requires_reboot=0`, `safe_to_close_app=1`; relaunch → Run Exploit works without a device reboot). Hosted Window Test is still app-only: Test B showed `dlopen(SpringBoardServices)` succeeds but `SBSAccessibilityWindowHostingController class=0x0`; all app entitlements are missing; `CAContext remoteContextWithOptions(displayable)` returns `valid=1 contextId=… displayId=0` (the QuartzCore displayable-context gate). Test A's `A1` context was non-zero but registration failed and our failure path hid the window immediately, so it was never actually seen. Source research (ipsw-diffs 18.5→26.0 + iOS 26.1 restore dump) confirms **`SBSAccessibilityWindowHostingController` / `SBSAccessibilityWindowHostingSpecification` were removed from SpringBoardServices in iOS 26** and `SBAccessibilityWindowHostingControllerServer` is gone from SpringBoard; AccessibilityUIService only gained SwiftUI `AXUIHostingController` for its own alerts. This build therefore adds: **class/method discovery** (`app/krw_hosting_scan.{h,m}`; SpringBoard loaded-image scan via `_dyld_*` + dlopen + `objc_copyClassNamesForImage`, method/selector probes; app-side scan in Test B), **Test A display fix** (legacy overlay-poc v11 full-screen `AXUIPassiveWindow` + KVC level + CIColor background + UILabel + click-through, no raw setFrame; window kept visible even if registration fails, session held until Stop), **Test C: SpringBoard WKWebView HTML fallback** (full-screen SpringBoard window + `WKWebView` + `loadHTMLString:` self-contained HTML HUD with JS counter + canvas animation, session held until Stop cleans up), and the **optional experimental entitlement borrow** (`app/krw_entitlement.{h,m}` + `app/pm_walk.c`, Cyanide KRW port of cetacean's `OSEntitlementsReadOnly` redirect; Probe/Borrow/Restore buttons + donor field; Stop / Cleanup auto-restores). See `REPORT.md` §21.
 
+**MCP server + `eval_js` (branch `mcp-eval`, Release `hosted-cyanide-mcp`):** the app now starts a LAN MCP server on launch (`POST http://<LAN-IP>:8765/mcp`, bind `0.0.0.0`; falls back to an ephemeral port when 8765 is busy) with a random per-launch token. The **POST URL and token are shown in a cyan “LAN MCP SERVER” card at the top of the app UI** and logged to `Documents/krw-engine.log` (`[mcp] server listening on 0.0.0.0:… endpoint=… token=…`). Auth is `Authorization: Bearer <token>` or `X-API-Key: <token>`. Tools: `engine_status`, `get_logs`, `run_exploit`, `stop_exploit`, `duo_init_hold`, `duo_stop`, `duo_status`, `hosted_window_start`, `hosted_window_stop`, `test_a`, `test_b`, and **`eval_js`** (JavaScriptCore with synchronous `krw.*` kernel R/W, `app.*` local runtime/msg-send, `sb.*` SpringBoard via a held Duo session). Silent-audio keep-alive auto-starts at launch so MCP answers in foreground and background. See the **MCP server + eval_js** section below and `REPORT.md` §22.
+
 ## What's in the box
 
 | Piece | Path | Notes |
@@ -26,12 +28,14 @@ Target device: iPhone18,3 / iOS 27.2.1 (24B156) / ZContainer (LiveContainer).
 | Hosted test window (local) | `app/krw_hosted_window.{h,m}` | `KRWHostedTestWindow : UIWindow` with TrollSpeed's private overrides (`+_isSystemWindow YES`, `-_isWindowServerHostingManaged NO`, `-_ignoresHitTest YES` passthrough; variant 1 `KRWHostedSecureTestWindow` also `-_isSecure YES` / `-_shouldCreateContextAsSecure YES` like TrollSpeed/SkydiveiOS), `initWithWindowScene:` on the foreground `UIWindowScene`, full-screen clear window at `windowLevel=10000010.0`, bright green 140×140 panel at top-left (12,96) with `UILabel "KRW HOSTED #N"` (1 s `NSTimer`, common modes; each tick updates a yellow/blue 14×14 indicator, runs an explicit `CATransaction` commit + `flush`, and fsync-logs app state / dt_ms / ca_flush) + small status label, `hidden=NO` + `makeKeyAndVisible`, `_contextId` read before/after ordering via `respondsToSelector:` + IMP (guarded; logged as hex). Also logs the actual return values of `_isSystemWindow`, `_isWindowServerHostingManaged`, `_ignoresHitTest`, `_isSecure`, `_shouldCreateContextAsSecure`, `_hasContext`, `_hostingHandle` description and layer description. Stop hides (`hidden=YES`), stops the timer and restores the previous key window without destroying the window object. |
 | Hosted diagnostics (app process) | `app/krw_hosted_diag.{h,m}` | Own entitlements via `csops(CS_OPS_ENTITLEMENTS_BLOB)` + `SecTaskCopyValueForEntitlement` (hosting, QuartzCore displayable-context/secure-mode/global-capture/system-layers, backboard.client, platform-application, jetsam, no-sandbox). **CAContext probe**: `+[CAContext remoteContextWithOptions:{kCAContextDisplayable:YES, kCAContextIgnoresHitTest:YES, kCAContextDisplayId:1}]` logging created/valid/contextId/displayId/commitId. **Test B**: `dlopen(SpringBoardServices)`, `SBSAccessibilityWindowHostingController` alloc/init, `NSInvocation` `registerWindowWithContextID:atLevel:10000010.0` from the app process inside `@try/@catch`, logs signature arg types, client ivars (`_connection`, `_registeredWindowContextIDsToLevel`) before invoke / after invoke / after 1.2 s (`connection_cleared`), no Duo session. |
 | App bridge | `app/cyanide_minimal_bridge.{h,m}` | Step 1: Cyanide's `kernel_session_start()`. Step 2 one-shot functions: open session (Duo general session on this target, TaskRop `init_remote_call("SpringBoard", false)` fallback), **immediately enable `remote_call_set_live_main_loop_pump(true, 25)`**, run ≤1 operation, **disable pump and immediately stop**, log hold time / lifecycle / result; automatic same-process re-init refusal probe; +30 s/+60 s `POST_STOP_CHECK` for SpringBoard pid liveness. Hosted Window Test: `KRECyanideMinimalHostedWindowRegister(contextId, keepSessionAlive)` / `KRECyanideMinimalHostedWindowStopSession()` — class lookup, `alloc`/`init` controller, `methodSignatureForSelector:` (fallback `"v@:Id"`), logs `numberOfArguments` / `methodReturnLength` / return & argument type encodings (via remote `strcmp` against expected `v`, `@`, `:`, `I`/`Q`/`L`, `d`), `NSInvocation` with two `calloc`'d SpringBoard buffers holding uint32 contextId and double level bits (`remote_write` + `remote_read`), `setTarget:`/`setSelector:`/`setArgument:atIndex:` 2/3, `r_msg2_main(inv,"invoke")` (off-main fallback). After invoke it waits 300 ms (live pump runs SpringBoard's main queue) and logs `[hosted] VERIFY`: client ivars `_connection` and `_registeredWindowContextIDsToLevel` (count / `objectForKey:contextId` / description), SpringBoard's server ivar `_accessibilityWindowHostingController` on `[UIApplication sharedApplication]` (class, `_activeConnections`, `_connectionToHostedContextIDs`, `_contextIDToScene` count / dict / `objectForKey:contextId`, scene `isActive`/`isValid`/`identifier`/description). **Test A** `KRECyanideMinimalSpringBoardWindowTest()`: creates A1 `AXUIPassiveWindow`/`UIWindow` green 140×140 at (170,140) attached to SpringBoard's UIWindowScene and A2 plain `UIWindow initWithFrame:` cyan 140×140 at (170,300) with no windowScene, registers both contexts from SpringBoard, keeps the session + live pump held until Stop (which unregisters both, hides/releases both windows on SpringBoard's main thread, then pump OFF + stop); failure path hides/releases the windows immediately and stops. |
-| Durable log layer | `app/cyanide_minimal_log.m` | Implements Cyanide's `LogTextView.h` surface. Every line is `open(O_APPEND)` + `write(2)` + `fsync(2)` immediately to `Documents/krw-engine.log` and `Documents/krw-tweak-inject.log`, mirrored to stderr and the on-screen view. Survives panic/reboot. |
+| LAN MCP server | `app/mcp_server.{h,m}` | Streamable-HTTP-style JSON-RPC 2.0 server (`POST /mcp`, JSON responses, 204 for notifications, `initialize` / `ping` / `tools/list` / `tools/call`, Bearer / X-API-Key auth, one detached pthread per client, state-changing tools serialized on the Swift `workQueue`, `engine_status` / `get_logs` always responsive). Auto-started from `CyanideMinimalModel.init()`. Also exports `KREMCPBridgeSetWorkQueue`, `KREMCPServerAutoStart`, `KREHandleMCPJSONRPC`, `KREMCPHandleTool`. |
+| eval_js bridge | `app/mcp_eval_js.{h,m}`, `app/mcp_eval_prelude.js` | Per-call JavaScriptCore `JSGlobalContext`; installs native `krw.*` (Terminus `krw_kreadbuf` / `krw_kwritebuf`), `app.*` (local `objc_getClassList` / `dlopen` / `dlsym` / `objc_msgSend` / `sel_registerName` / NSString), and `sb.*` (Cyanide `remote_objc` `r_class` / `r_sel` / `r_msg2` / `r_msg2_main` / `r_dlsym_call` / `remote_read` / `remote_write` / `r_nsstr_retained` / `r_main_window_scene` / `NSValue valueWithBytes:objCType:` workaround). Pure-JS loops are bounded by `JSContextGroupSetExecutionTimeLimit` (dlsym) and native loops by `KREMCPEvalRemainingMs()`; every call is logged as `[mcp][js] …`. |
+| Durable log layer | `app/cyanide_minimal_log.m` | Implements Cyanide's `LogTextView.h` surface. Every line is `open(O_APPEND)` + `write(2)` + `fsync(2)` immediately to `Documents/krw-engine.log` and `Documents/krw-tweak-inject.log`, mirrored to stderr and the on-screen view. Lines tagged `[hosted]`, `[keepalive]`, `[duo]`, `[apiscan]`, `[HUD]` are also fsynced to `Documents/krw-hosted.log` (`get_logs file=hosted`). Survives panic/reboot. |
 | Kernel templates | `resources/*.hwx` | 11 Cyanide templates + extra legacy `zero_s9_template.hwx` (unused by Cyanide's `target.m`). |
 | Tweak dylib builder | `_tools/build_tweak.sh`, `tweak/Krwtweak.m`, `tweak/entitlements.plist` | Kept for a later stage; **not used by the M1.5 UI**, nothing is injected. |
-| CI | `.github/workflows/build.yml` | `macos-latest` (Xcode 26.6 / iOS 26.5 SDK), unsigned `KRWTweakPOC.ipa`, 4 `Krwtweak-*.dylib` variants, SHA256 files, artifact `KRWTweakPOC-ipa`, Release `main-latest`; pushes to `shafuneko/bobtail` also publish the test tag Release `hosted-cyanide-latest`. |
-| Xcode project generator | `_tools/gen_xcodeproj.py` | Generates `KRWEngine.xcodeproj` with only `app/cyanide_minimal*` + `CyanideMinimalApp.swift` + vendored Cyanide stack + resources. |
-| Legacy krw-tweak-poc sources (kept, **not compiled**) | `sources/{kaslr,krw}`, old `app/*` (ContentView, EngineModel, cyanide_bridge, engine_*, hosted_overlay, inject_engine, mcp_server, …), `app/remotecall/`, `third_party/H5GG` | Not in the Xcode target; not linked. See `REPORT.md` §14.3. |
+| CI | `.github/workflows/build.yml` | `macos-latest` (Xcode 26.6 / iOS 26.5 SDK; overridable via `workflow_dispatch` `runner=macos-15-intel`), unsigned `KRWTweakPOC.ipa`, 4 `Krwtweak-*.dylib` variants, SHA256 files, artifact `KRWTweakPOC-ipa`, Release `main-latest`; pushes to `shafuneko/bobtail` publish `hosted-cyanide-latest`; pushes to `mcp-eval` publish `hosted-cyanide-mcp`. |
+| Xcode project generator | `_tools/gen_xcodeproj.py` | Generates `KRWEngine.xcodeproj` with `app/cyanide_minimal*` + `CyanideMinimalApp.swift` + `app/mcp_server.*` + `app/mcp_eval_js.*` + bundled `app/mcp_eval_prelude.js` resource + vendored Cyanide stack + resources. |
+| Legacy krw-tweak-poc sources (kept, **not compiled**) | `sources/{kaslr,krw}`, old `app/*` (ContentView, EngineModel, cyanide_bridge, engine_*, hosted_overlay, inject_engine, …), `app/remotecall/`, `third_party/H5GG` | Not in the Xcode target; not linked. The old krw-engine `app/mcp_server.{h,m}` was replaced by the Cyanide MCP server in this branch. See `REPORT.md` §14.3. |
 
 ## Why the live pump, and why one session per app launch
 
@@ -83,6 +87,158 @@ Button **M2. Inject Tweak (4 variants, one session)** does:
 On success the dylib constructor runs in SpringBoard: look for the **56×56 translucent green `KRW-TWEAK` window with a 1-second counter** at the right edge (y=130) over Home/other apps; its log goes to `/private/var/tmp/krw-tweak.log` (fallbacks `/var/mobile/krw-tweak.log`, `/var/mobile/Media/krw-tweak.log`, SpringBoard tmp). Every `dlopen` return, tried path, and full `dlerror` text is in `Documents/krw-engine.log` / `Documents/krw-tweak-inject.log`.
 
 Each button runs on a background queue: right after init it calls `remote_call_set_live_main_loop_pump(true, 25)` (logged as `[M1] live_main_loop_pump=on slice_ms=25`), then runs the single operation, then calls `remote_call_set_live_main_loop_pump(false, 25)` (`[M1] live_main_loop_pump=off requested`) and `TerminusDuoGeneralSessionStop()` in the same function, on both success and failure. `hold_ms` is the time from `TerminusDuoGeneralSessionStart` returning to the stop call; it is logged and shown on screen. No session is left open after the result.
+
+## MCP server + `eval_js` (branch `mcp-eval`, Release `hosted-cyanide-mcp`)
+
+Purpose: let an agent on the PC investigate continuously over LAN without rebuilding/reinstalling the IPA for each experiment. The PoC app hosts its own MCP server, keeps the Duo session open while `eval_js` drives kernel R/W (`krw.*`), the app process (`app.*`), and SpringBoard (`sb.*`), and returns durable logs.
+
+### Startup, URL and token
+
+- **Auto-start:** `CyanideMinimalModel.init()` calls `KREMCPBridgeSetWorkQueue(workQueue)`, `startAudioKeepAlive()` (silent-audio background keep-alive, auto-started at launch), then `KREMCPServerAutoStart()`. The server binds **`0.0.0.0:8765`**; if 8765 is busy it falls back to an ephemeral port and logs it.
+- **UI:** a cyan-bordered **“LAN MCP SERVER — Streamable HTTP (JSON-RPC 2.0, POST /mcp)”** card at the top of the app screen shows `POST http://<LAN-IP>:<port>/mcp` and `Token: <32 hex chars>` (selectable text), plus the tool list summary. `mcpRunning/mcpEndpoint/mcpToken` are refreshed every 0.6 s from `KREMCPSharedServer()`.
+- **Log:** at startup `[mcp] server listening on 0.0.0.0:<port> endpoint=http://<LAN-IP>:<port>/mcp bind=8765 token=<token> auth="Authorization: Bearer <token>" or "X-API-Key: <token>"` and `[mcp] tools: …` are fsynced to `Documents/krw-engine.log` (and mirrored to stderr). The token is random per app launch (16 random bytes → 32 hex chars).
+- **Auth:** every request except `OPTIONS` requires `Authorization: Bearer <token>` or `X-API-Key: <token>` (constant-time compare). Wrong/missing token → HTTP 401 and a `[mcp] http 401 … from <peer>` log line (never logs the token).
+- **Protocol:** `POST /mcp` accepts JSON-RPC 2.0 (`initialize`, `notifications/initialized` → HTTP 204, `ping`, `tools/list`, `tools/call`); responses are `application/json; charset=utf-8`. Unknown methods → JSON-RPC `-32601`; parse/invalid request errors as usual. `GET /` (authenticated) returns a short text description, `GET /mcp` → 405, `OPTIONS` → 204.
+- **Concurrency:** the accept loop spawns one detached pthread per client. State-changing tools (`run_exploit`, `stop_exploit`, `duo_init_hold`, `duo_stop`, `hosted_window_start`, `hosted_window_stop`, `test_a`, `test_b`, `eval_js`) are serialized by a tool lock and run on the Swift model's serial `workQueue` so they cannot race UI button actions; `engine_status`, `get_logs`, `duo_status` bypass that lock and answer while a long tool is running.
+- **Background:** the auto-started silent-audio keep-alive keeps the process alive after pressing Home; MCP keeps answering in background. `stop_exploit` intentionally stops the audio keep-alive (as the UI Stop does); after `stop_exploit`, relaunch the app (or call `hosted_window_start` / `test_b`, which restart audio) before relying on background operation again.
+
+### MCP tools (`tools/list`)
+
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `engine_status` | — | Kernel session (`kernel_ready`, `kernel_active`, `backend_active`, `backend`, `krw_ready`, `kernel_base`, `kernel_slide`, `profile`, `ksafe_available`, `needs_restart`/`needs_reopen`), Duo state (`duo_active`, `duo_manager_active`, `duo_pid`, `duo_generation`, `duo_loss`, `remote_call_duo_active`, `remote_call_local_state`, `used_up`, `requires_reboot`, `reopen_suffices`, `pump_supported`, `can_reexploit_kernel_same_process`, `can_reexploit_same_process`, `kernel_stopped`), hosted window (`hosted.window_visible/context_id/ticks/summary/session_held`), `audio_keepalive`, `mcp` info (running/port/endpoint/token/version/tool count), cached `last_run_exploit` / `last_duo_init` / `last_stop` results. JSON text. |
+| `get_logs` | `tail?: int` (alias `count`, default 200, max 5000), `file?: "engine"\|"hosted"\|"inject"` | Tail of `Documents/krw-engine.log` (default, same content as the UI log view), `Documents/krw-hosted.log` (`[hosted]`/`[keepalive]`/`[duo]`/`[apiscan]`/`[HUD]` lines; falls back to filtering `krw-engine.log`), or `Documents/krw-tweak-inject.log`. Plain text lines. Every line is written with `write(2)` + `fsync(2)` before returning. |
+| `run_exploit` | — | Runs Cyanide `kernel_session_start()` when not already ready (`already_ready:1` no-op when ready). Returns `{ok, already_ready, result:{…}, log_tail:[…]}`. Blocks until the exploit finishes (use a client timeout ≥ 120 s if needed). |
+| `stop_exploit` | — | Stop / Cleanup: hides local hosted window (main), stops audio keep-alive (main), stops any held Duo session (unregister/cleanup via `KRECyanideMinimalHostedWindowStopSession`), calls `kernel_session_shutdown()` → `terminus_backend_shutdown` → `krw_deinit` (`KRECyanideMinimalStopExploit`). Returns `ok`, `safe_to_close_app`, `stop_ok`, `ready_after`, `needs_restart`, `needs_reopen`, `requires_reboot`, `reopen_suffices`, `can_reexploit_kernel_same_process`, `can_reexploit_same_process`, `entitlement_restore_ok`, `log_tail`. |
+| `duo_init_hold` | `pump_ms?: int` (default 25, clamped 5..200) | Opens Cyanide's Duo general session to SpringBoard and **keeps it held with the live main-loop pump ON** (`KRECyanideMinimalDuoInitHold`). Result: `ok`, `path`, `duo_active`, `duo_pid`, `used_up`, `requires_reboot`, `reopen_suffices`, `pump_ms`, `error`, `log_tail`. Clear errors: kernel not ready (call `run_exploit`), usedUp=1 (force-quit + reopen), requires reboot/reopen. After this, `eval_js` `sb.*` calls run in this session. |
+| `duo_stop` | — | Pump OFF → `TerminusDuoGeneralSessionStop()` (also unregisters hosted contexts / cleans Test A/C windows through `KRECyanideMinimalHostedWindowStopSession`). Returns `stop_ok`, `session_was_active`, `used_up`, `requires_reboot`, `reopen_suffices`, `log_tail`. Safe no-op when no session is active. |
+| `duo_status` | — | Status only: `kernel_ready`, `krw_ready`, `duo_active`, `duo_manager_active`, `duo_pid`, `duo_generation`, `duo_loss`, `remote_call_duo_active`, `remote_call_local_state`, `used_up`, `requires_reboot`, `reopen_suffices`, `pump_supported`, `can_reexploit_*`, `session_held`. |
+| `hosted_window_start` | `keep_session?: bool=false`, `variant?: int=0` | Same as UI **Hosted Window Test**: starts silent-audio keep-alive, creates the local `KRWHostedTestWindow` (variant 0) or secure override `KRWHostedSecureTestWindow` (variant 1) on the main thread, reads `_contextId`, then registers from SpringBoard over one Duo session (`KRECyanideMinimalHostedWindowRegister(ctx, keep_session)`). `keep_session=1` leaves the Duo session + pump held until `hosted_window_stop`; default 0 stops the session immediately after register. Returns `hosted_context_id`, `result`, `hosted_window`, `log_tail`. Refuses while another Duo session is active/held, usedUp=1, or a hosted window is already visible. |
+| `hosted_window_stop` | — | Hides the local hosted window; if a Duo session is active/held, unregisters + cleans SpringBoard state, turns pump OFF and stops the session (`KRECyanideMinimalHostedWindowStopSession`). Safe when the session was already one-shot stopped (just hides). Returns `hidden`, `session_was_active`, `stop`, `hosted_window`, `log_tail`. |
+| `test_a` | — | Same as UI **Test A** (`KRECyanideMinimalSpringBoardWindowTest`): SpringBoard-owned A1 `AXUIPassiveWindow` + A2 sceneless `UIWindow`, both registered from SpringBoard; the Duo session + live pump stay held until `hosted_window_stop` / `duo_stop` / `stop_exploit`. |
+| `test_b` | — | Same as UI **Test B** (`KRWHostedSelfCallDiagnostics`): app-side entitlement / CAContext displayable probe / SBSAccessibilityWindowHostingController self-call / app hosting-class scan (no Duo session). Creates the local hosted window + audio keep-alive if not visible. Refuses while a Duo session is active/held. |
+| `eval_js` | `code: string` (required), `timeout_ms?: int` (default 15000, 100..120000) | Evaluates `code` in a fresh JavaScriptCore `JSGlobalContext` on the workQueue with the synchronous bridge below. Returns JSON (compact): `{ok, result, result_type, result_json, logs:[…], console:"…", error, timed_out, timeout_ms, elapsed_ms}` (also logged as `[mcp][js] eval_js done …`). JS exceptions, timeouts and bridge errors are returned with `isError:true`; malformed/unknown tool calls are tool errors, not crashes. |
+
+### `eval_js` bridge reference
+
+Pointers are passed/returned as `0x…` hex **strings** (64-bit safe); integer arguments accept numbers, hex strings, or BigInt. `hex(v)` converts to `0x…`. `console.log/info/warn/error/debug`, `log(...)`, `print(...)` append to the result `logs` array and are mirrored to `krw-engine.log` (capped: 500 console lines in the response, 200 in the log; 400 audit lines + all writes per eval).
+
+**Global:** `log(str)`, `print(str)`, `console.*`, `sleep_ms(ms)` (max 5000 ms per call and must fit the remaining `timeout_ms`), `hex(v)`, `toHex(v)`, `unhex(hex)`, `bytesToHex(bytes)`.
+
+**`krw.*` (Cyanide Terminus kernel R/W via `krw_kreadbuf` / `krw_kwritebuf`; requires `run_exploit`; fails clearly after `stop_exploit`):**
+
+| Function | Description |
+| --- | --- |
+| `krw.ready()`, `krw.base()`, `krw.slide()`, `krw.lastError()`, `krw.info()` | Status / `krw_info()` (`base`/`slide` hex strings). |
+| `krw.read(addr, len, opts?)` | Reads 1..65536 bytes → lowercase hex string; with `opts='array'` or `{array:true}` returns a byte array. Logged `[mcp][js] krw.read addr=… len=… rc=…`. |
+| `krw.readBytes(addr, len)` | Same as `read(...,'array')`. |
+| `krw.read8/16/32/64(addr)` | Little-endian read via `krw_kreadbuf` → `0x…` hex string. |
+| `krw.write(addr, data)` | Writes hex string / byte array / ArrayBuffer / TypedArray (max 4096 bytes) via `krw_kwritebuf`; logged as a forced `[mcp][js] krw.write addr=… len=… data=… rc=…`. Returns `true` or throws. |
+| `krw.write8/16/32/64(addr, val)` | Little-endian write; logged as forced `krw.writeN …`. |
+
+**`app.*` (this app process, local Objective-C runtime):**
+
+| Function | Description |
+| --- | --- |
+| `app.class(name)` | `objc_getClass` → pointer hex (`0x0` if missing). |
+| `app.classList(filter?)` | `objc_getClassList` + `class_getName` over all local classes (max 20000), optional case-insensitive substring filter → array of names. |
+| `app.sel(name)` | `sel_registerName` → selector pointer hex. |
+| `app.nsstr(str)` / `app.nsstring(str)` | Local `NSString` (kept alive for the duration of this `eval_js` call) → pointer hex. |
+| `app.responds(obj, sel)` | `-[obj respondsToSelector:]` (accepts selector name; `@try/@catch`). |
+| `app.dlopen(path, flags?)` | Local `dlopen` (default `RTLD_NOW=2`) → `{ok, handle, error}` (`dlerror` text). |
+| `app.dlsym(name)` | Local `dlsym(RTLD_DEFAULT, name)` → `{ok, addr, error}`. |
+| `app.msg(obj, sel, a1?, a2?, a3?, a4?)` | Local `objc_msgSend` with up to 4 integer/pointer args → return value hex string. `sel` may be a selector name or `0x…` selector pointer. NSException → JS exception. Integer/pointer return only (no struct/float returns). |
+
+**`sb.*` (SpringBoard process, synchronous over Cyanide's Duo general session; **requires active held session from `duo_init_hold`**):**
+
+| Function | Description |
+| --- | --- |
+| `sb.sessionActive()` | True when kernel ready + Duo general session active. |
+| `sb.class(name)` | `r_class` (`objc_getClass` in SpringBoard) → pointer hex. |
+| `sb.sel(name)` | `r_sel` (`sel_registerName`) → selector pointer hex. |
+| `sb.responds(obj, sel)` | `r_responds` → boolean. |
+| `sb.nsstr(str)` / `sb.nsstring(str)` | `r_nsstr_retained` → retained remote NSString pointer hex (`sb.release` when done). |
+| `sb.msg(obj, sel, a0?, a1?, a2?, a3?)` | `r_msg2` / `r_msg` (worker thread) with 4 integer/pointer args → hex return; throws if `r_last_call_ok()` is false. `sel` may be name or `0x…` pointer. |
+| `sb.msgMain(obj, sel, a0?, a1?, a2?, a3?)` | `r_msg2_main` / `r_msg_main` (SpringBoard main thread via NSInvocation) → hex return; throws unless `r_last_main_ok()`. |
+| `sb.callName(name, argsArray?, timeout?)` | `r_dlsym_call` (up to 8 integer/hex args, timeout default 5 s, max 60 s) → hex return; throws if the remote call did not complete. |
+| `sb.dlopen(path, flags?)` | `r_alloc_str` path + `r_dlsym_call("dlopen")` + `dlerror` → `{ok, handle, call_ok, dlerror}` (default `RTLD_NOW=2`). |
+| `sb.malloc(size)` / `sb.free(addr)` | Remote `malloc` (1..16 MiB) / `free`. |
+| `sb.read(addr, len, opts?)` / `sb.readBytes(addr, len)` | `remote_read` 1..65536 bytes → hex string / byte array. Throws on failure. |
+| `sb.write(addr, data)` | `remote_write` hex/bytes (max 65536 bytes); logged as forced `[mcp][js] sb.write …`. |
+| `sb.read8/16/32/64(addr)` | `remote_read` little-endian → `0x…` hex string. |
+| `sb.classList(filter?, max?)` | Enumerates SpringBoard's `objc_getClassList` in a remote `malloc` buffer, reads the class pointer array via `remote_read`, resolves each name with remote `class_getName` + NUL-terminated read (max 20000 classes; optional case-insensitive filter and `max`), returns name array. Respects `timeout_ms` (throws on timeout with scanned/total counts; logged `sb.classList total=… scanned=… matched=… failures=… elapsed_ms=…`). `sb.findClasses(filter?, max?)` is an alias. One class name costs one RemoteCall; allow a generous `timeout_ms` for a full unfiltered scan. |
+| `sb.nsvalueRect(x,y,w,h)` | Builds a retained `NSValue` for a `CGRect` in SpringBoard: remote `malloc(16)` + `remote_write` of 4 doubles + `+[NSValue valueWithBytes:objCType:]` with `"{CGRect={CGPoint=dd}{CGSize=dd}}"` (RemoteCall cannot pass structs by value). Returns retained pointer hex (`sb.release` when done). |
+| `sb.makeWindow({className?, x?, y?, w?, h?, level?, scene?, show?, backgroundColor?})` | Experimental window helper: remote `alloc` + `initWithWindowScene:` (default `r_main_window_scene()`) or `init`; sets `frame` via KVC + `sb.nsvalueRect`, `windowLevel` via KVC + `NSNumber numberWithLongLong:`, optional `backgroundColor` via CIColor string; `show` (default true) calls `setHidden:NO` + `makeKeyAndVisible` on main. `className` defaults to `UIWindow`; `AXUIPassiveWindow` falls back to `UIWindow` if missing. Returns `{window, className, scene, x,y,w,h, level, shown, …}`. The window is a +1 SpringBoard object: release it with `sb.release(window)` before stopping the session if you do not want it left behind. |
+| `sb.retain(obj)` / `sb.release(obj)` | Main-thread `retain` / `release` on a SpringBoard object. |
+| `sb.lastOk()` / `sb.lastMainOk()` | `r_last_call_ok()` / `r_last_main_ok()` for the last `sb.*` remote call. |
+
+`sb.*` gating: if the kernel session is stopped/not started, or no Duo session is active, or the process already used its one Duo session (`usedUp=1`), or cleanup requires reboot/reopen, every `sb.*` call throws a clear JS `Error` (e.g. `sb.* unavailable: no active Duo session (call duo_init_hold first…)`, `…usedUp=1. Force-quit and reopen the app…`). Calls that fail mid-flight (`r_last_call_ok()`/`r_last_main_ok()` false) also throw instead of returning a bogus `0x0`.
+
+### Logging and audit
+
+- Every tool call logs `[mcp] tools/call name=<tool> args=<preview> -> ok|error elapsed_ms=<ms> result="<preview>"` (fsync) to `Documents/krw-engine.log`; `eval_js` code preview is part of `args`.
+- Every HTTP request logs `[mcp] http 200 POST /mcp from <ip>:<port> bytes=… response_bytes=… elapsed_ms=…` (or 204/401).
+- `eval_js` logs `[mcp][js] eval_js done ok=… timed_out=… elapsed_ms=… code="…" result_type=… result="…" error="…"` plus capped bridge audit lines (`krw.read …`, `app.msg(…) -> …`, `sb.class(…) -> …`, forced `krw.write` / `sb.write` lines) and `console.*` lines. Use `get_logs` to pull them from the PC.
+- `Documents/krw-hosted.log` receives mirrored `[hosted]` / `[keepalive]` / `[duo]` / `[apiscan]` / `[HUD]` lines for `get_logs file=hosted`.
+
+### Client usage from the PC
+
+Copy the URL and token from the app's cyan MCP card (or from `[mcp] server listening … token=…` in the log). Example with the bundled smoke client:
+
+```sh
+python _tools/mcp_client.py http://192.168.10.102:8765/mcp <token>
+```
+
+With the grampus `scripts/mcp_engine_driver.py` (Streamable HTTP, JSON or SSE, Bearer):
+
+```sh
+python scripts/mcp_engine_driver.py --url http://192.168.10.102:8765/mcp --token <token> tools
+python scripts/mcp_engine_driver.py --url http://192.168.10.102:8765/mcp --token <token> call engine_status '{}'
+python scripts/mcp_engine_driver.py --url http://192.168.10.102:8765/mcp --token <token> call get_logs '{"tail":200}'
+python scripts/mcp_engine_driver.py --url http://192.168.10.102:8765/mcp --token <token> call run_exploit '{}'
+python scripts/mcp_engine_driver.py --url http://192.168.10.102:8765/mcp --token <token> call duo_init_hold '{"pump_ms":25}'
+python scripts/mcp_engine_driver.py --url http://192.168.10.102:8765/mcp --token <token> call eval_js '{"code":"JSON.stringify({pid: sb.callName(\"getpid\", []), cls: sb.class(\"UIApplication\")})"}'
+python scripts/mcp_engine_driver.py --url http://192.168.10.102:8765/mcp --token <token> call duo_stop '{}'
+python scripts/mcp_engine_driver.py --url http://192.168.10.102:8765/mcp --token <token> call stop_exploit '{}'
+```
+
+Or raw curl (JSON response; `<token>` from the UI card):
+
+```sh
+curl -sS -X POST http://192.168.10.102:8765/mcp \
+  -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Example `eval_js` experiments:
+
+```js
+// app process: class enumeration + ObjC msg send
+app.classList('UIApplication');
+app.msg(app.class('UIApplication'), 'sharedApplication');
+
+// kernel R/W (after run_exploit)
+krw.ready(); krw.base(); krw.slide();
+krw.read64(addr); krw.write32(addr, 0x1234);
+
+// SpringBoard (after duo_init_hold; sb.* throws otherwise)
+sb.class('UIApplication');
+sb.classList('Hosting');                 // remote objc_getClassList
+sb.callName('getpid', []);              // r_dlsym_call("getpid")
+sb.dlopen('/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices', 0x101);
+var v = sb.nsvalueRect(170, 140, 140, 140);   // retained NSValue (CGRect)
+sb.makeWindow({ className: 'AXUIPassiveWindow', x: 170, y: 140, w: 140, h: 140, level: 10000010, backgroundColor: '0.0 1.0 0.0 0.5' });
+sb.findClasses('AXUIHost');
+```
+
+### Notes, limits and safety
+
+- **One Duo session per app process:** `duo_init_hold` uses the single Cyanide Duo worker session. `duo_stop` / `stop_exploit` ends it; to use `sb.*` again, force-quit and reopen the app, then `run_exploit` → `duo_init_hold`. `stop_exploit` cleans the kernel carrier so app relaunch (no device reboot) suffices when `safe_to_close_app=1` / `requires_reboot=0`.
+- **Limits:** `eval_js` code ≤ 256 KiB; `krw.read`/`sb.read` ≤ 65536 bytes; `krw.write` ≤ 4096 bytes; `sb.write` ≤ 65536 bytes; `sb.malloc` ≤ 16 MiB; `sb.classList` ≤ 20000 classes; `sleep_ms` ≤ 5000 ms per call; `eval_js` timeout 100..120000 ms (default 15000). RemoteCall `msg`/`msgMain`/`app.msg` take at most 4 integer/pointer arguments and float/struct arguments/returns are not supported (use `sb.nsvalueRect` + KVC / `sb.makeWindow`).
+- **Invalid pointers** cannot be fully validated by `sb.read`/`sb.write`/`app.msg` (a bad address may fault SpringBoard/app); the bridge bounds sizes, checks `r_is_objc_ptr` for object calls, wraps local ObjC calls in `@try/@catch`, and checks `r_last_call_ok()` / `r_last_main_ok()` for remote calls. `krw.*` uses `krw_kreadbuf`/`krw_kwritebuf` (checked return codes).
+- **Performance:** `r_msg2` / `r_msg2_main` include Cyanide's default 50 ms settle sleep before non-pure-query selectors (`remote_objc.m`); a script doing many `sb.msg` calls can take seconds, so raise `timeout_ms` (e.g. 60000). `sb.class` / `sb.sel` / `sb.callName` / `sb.dlopen` / `sb.classList` use `r_class` / `r_sel` / `r_dlsym_call` / `remote_read` and do not pay the settle.
+- **Not yet verified on the real device** (see `REPORT.md` §22.6): MCP startup/bind on iOS 27.2.1 + LiveContainer, LAN reachability with the app backgrounded, JSON-RPC/tools through `mcp_engine_driver.py`, real `duo_init_hold` + `sb.*` calls (including `sb.classList` timing, `sb.dlopen`, `sb.makeWindow`, `sb.nsvalueRect`), `krw.*` read/write, `eval_js` timeout termination via `JSContextGroupSetExecutionTimeLimit`, **the app-side `JSContextGroupSetExecutionTimeLimit` symbol availability**, and the full `run_exploit → duo_init_hold → eval_js → duo_stop → stop_exploit` cycle.
 
 ## Device test (owner) — iOS 26/27 API scan + Test A display fix + Test C WKWebView HTML + optional entitlement borrow
 
@@ -170,9 +326,9 @@ Use the new build from Release `main-latest` (commit containing this README). Ne
 
 ## Build
 
-CI runs on `macos-latest` by default (Xcode 26.6 / iOS 26.5 SDK) and produces `KRWTweakPOC.ipa` + `KRWTweakPOC.ipa.sha256`, four `Krwtweak-*.dylib` variants + `tweak-dylibs.sha256`, artifact `KRWTweakPOC-ipa` (30 days), and updates Release `main-latest`. When the arm64 `macos-latest` queue is saturated, a manual `workflow_dispatch` can pass `runner=macos-15-intel` (same workflow, same Release update); on Intel the dylib variants use the existing codesign fallback because `brew install ldid` would build OpenSSL from source (skipped by `_tools/build_tweak.sh` on non-arm64). Local build commands are unchanged (`python3 _tools/gen_xcodeproj.py`, `bash _tools/build_tweak.sh build/Krwtweak`, `xcodebuild …`).
+CI runs on `macos-latest` by default (Xcode 26.6 / iOS 26.5 SDK) and produces `KRWTweakPOC.ipa` + `KRWTweakPOC.ipa.sha256`, four `Krwtweak-*.dylib` variants + `tweak-dylibs.sha256`, artifact `KRWTweakPOC-ipa` (30 days), and updates the Release for the branch: `main` → `main-latest`, `shafuneko/bobtail` → `hosted-cyanide-latest`, **`mcp-eval` → `hosted-cyanide-mcp`** (latest MCP + eval_js build). When the arm64 `macos-latest` queue is saturated, a manual `workflow_dispatch` can pass `runner=macos-15-intel` (same workflow, same Release update); on Intel the dylib variants use the existing codesign fallback because `brew install ldid` would build OpenSSL from source (skipped by `_tools/build_tweak.sh` on non-arm64). Local build commands are unchanged (`python3 _tools/gen_xcodeproj.py`, `bash _tools/build_tweak.sh build/Krwtweak`, `xcodebuild …`).
 
 ## Documentation
 
-- `REPORT.md` **§18** — Hosted Window Test: local `UIWindow` + `_contextId`, SpringBoard-side `SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:10000010.0` via `NSInvocation` over one Duo session, same-process entitlement-check bypass analysis, keep-session mode / Stop unregister, owner steps and unverified items; **§17** — M1.5c (2c–2f one-session batch) and M2 Inject Tweak via Cyanide Duo general session (placement with `terminus_sbx_escape`, 4-variant dlopen, dlerror classification); **§16** — the live main-loop pump fix; **§15** — the 37de8ae device log analysis, Cyanide source findings on hold/release and `usedUp`, and the one-shot design; **§14** — 「Cyanide beta-7 から取り込んだ範囲」「krw-tweak-poc 側に残したもの」「未検証項目」「次段の手順」. (§1–§13 are historical; §13's `cyanide_compat.m` design is deleted.)
+- `REPORT.md` **§22** — MCP server + `eval_js` bridge (tools, `krw.*`/`app.*`/`sb.*`, auth, threading, limits/timeout, audit logs, CI/Release, device test and unverified items); **§21** — iOS 26/27 hosting API scan, Test A/C, entitlement borrow; **§18** — Hosted Window Test: local `UIWindow` + `_contextId`, SpringBoard-side `SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:10000010.0` via `NSInvocation` over one Duo session, same-process entitlement-check bypass analysis, keep-session mode / Stop unregister, owner steps and unverified items; **§17** — M1.5c (2c–2f one-session batch) and M2 Inject Tweak via Cyanide Duo general session (placement with `terminus_sbx_escape`, 4-variant dlopen, dlerror classification); **§16** — the live main-loop pump fix; **§15** — the 37de8ae device log analysis, Cyanide source findings on hold/release and `usedUp`, and the one-shot design; **§14** — 「Cyanide beta-7 から取り込んだ範囲」「krw-tweak-poc 側に残したもの」「未検証項目」「次段の手順」. (§1–§13 are historical; §13's `cyanide_compat.m` design is deleted.)
 - `vendor/cyanide/README.md` — exact vendored file list, licenses (Cyanide AGPL-3.0; Terminus parts GPL-3.0), verification against `beta-7` commit `43efef8`.

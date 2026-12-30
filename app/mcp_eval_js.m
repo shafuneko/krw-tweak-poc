@@ -262,7 +262,9 @@ static JSValueRef KREJSStringValue(JSContextRef ctx, NSString *string) {
 static JSValueRef KREJSError(JSContextRef ctx, JSValueRef *exception,
                              NSString *message) {
     if (exception) {
-        *exception = KREJSStringValue(ctx, message ?: @"error");
+        JSValueRef messageValue = KREJSStringValue(ctx, message ?: @"error");
+        JSObjectRef errorObject = JSObjectMakeError(ctx, 1, &messageValue, NULL);
+        *exception = errorObject ? (JSValueRef)errorObject : messageValue;
     }
     return JSValueMakeUndefined(ctx);
 }
@@ -409,8 +411,20 @@ static BOOL KREMCPRemoteReadCString(uint64_t address, char *out,
     return out[0] != '\0';
 }
 
+// Retains an autoreleased SpringBoard object immediately without the
+// r_msg2 settle sleep (50 ms) in between: selectors resolved with r_sel and
+// dispatched with r_msg, matching remote_objc's own r_retain_checked pattern.
+static uint64_t KREMCPRemoteRetainNow(uint64_t object) {
+    if (!r_is_objc_ptr(object)) return 0;
+    uint64_t retainSel = r_sel("retain");
+    if (!retainSel) return 0;
+    uint64_t retained = r_msg(object, retainSel, 0, 0, 0, 0);
+    if (!r_last_call_ok() || !r_is_objc_ptr(retained)) return 0;
+    return retained;
+}
+
 static BOOL KREJSRequireKrw(JSContextRef ctx, JSValueRef *exception) {
-    if (krw_is_ready() && kernel_session_ready()) return YES;
+    if (terminus_backend_is_active() && g_kernel_base != 0) return YES;
     KREJSEvalLog(@"krw.* refused: kernel session is not ready/stopped");
     KREJSError(ctx, exception,
         @"krw is not ready: kernel session is stopped or not started (call run_exploit first; after stop_exploit run run_exploit again)");
@@ -418,7 +432,7 @@ static BOOL KREJSRequireKrw(JSContextRef ctx, JSValueRef *exception) {
 }
 
 static BOOL KREJSRequireDuo(JSContextRef ctx, JSValueRef *exception) {
-    if (!krw_is_ready() || !kernel_session_ready()) {
+    if (!terminus_backend_is_active() || g_kernel_base == 0) {
         KREJSEvalLog(@"sb.* refused: kernel session is not ready/stopped");
         KREJSError(ctx, exception,
             @"sb.* unavailable: kernel session is stopped or not started (call run_exploit first)");
@@ -482,16 +496,17 @@ static uint64_t KREMCPCreateRemoteNSValueRect(double x, double y, double w,
     if (typeOK) {
         uint64_t nsValueClass = r_class("NSValue");
         if (nsValueClass) {
-            value = r_msg2(nsValueClass, "valueWithBytes:objCType:",
-                           buffer, typePtr, 0, 0);
+            uint64_t valueSel = r_sel("valueWithBytes:objCType:");
+            if (valueSel) {
+                value = r_msg(nsValueClass, valueSel, buffer, typePtr, 0, 0);
+            }
         }
     }
     BOOL made = value != 0 && r_last_call_ok();
     uint64_t retained = 0;
     if (made) {
-        uint64_t again = r_msg2(value, "retain", 0, 0, 0, 0);
-        if (r_last_call_ok() && again) retained = again;
-        else retained = value;
+        retained = KREMCPRemoteRetainNow(value);
+        if (!retained) made = NO;
     }
     (void)r_dlsym_call(R_TIMEOUT, "free", buffer, 0, 0, 0, 0, 0, 0, 0);
     (void)r_msg2(typeString, "release", 0, 0, 0, 0);
@@ -600,7 +615,8 @@ static JSValueRef KREJSKrwReadyCallback(JSContextRef ctx, JSObjectRef function,
                                         JSValueRef *exception) {
     (void)function; (void)thisObject; (void)argumentCount;
     (void)arguments; (void)exception;
-    return JSValueMakeBoolean(ctx, krw_is_ready() && kernel_session_ready());
+    return JSValueMakeBoolean(ctx,
+        (terminus_backend_is_active() && g_kernel_base != 0) ? true : false);
 }
 
 static JSValueRef KREJSKrwBaseCallback(JSContextRef ctx, JSObjectRef function,
@@ -1851,9 +1867,12 @@ static JSValueRef KREJSSBMakeWindowCallback(JSContextRef ctx,
                 rectError ?: @"?"], YES);
         }
         if (level != 0) {
-            uint64_t number = r_msg2(r_class("NSNumber"),
-                                     "numberWithLongLong:",
-                                     (uint64_t)level, 0, 0, 0);
+            uint64_t numberClass = r_class("NSNumber");
+            uint64_t numberAlloc = numberClass
+                ? r_msg2(numberClass, "alloc", 0, 0, 0, 0) : 0;
+            uint64_t number = numberAlloc
+                ? r_msg2(numberAlloc, "initWithLongLong:",
+                         (uint64_t)level, 0, 0, 0) : 0;
             uint64_t levelKey = r_nsstr_retained("windowLevel");
             if (number && levelKey) {
                 (void)r_msg2_main(window, "setValue:forKey:",
@@ -1863,6 +1882,7 @@ static JSValueRef KREJSSBMakeWindowCallback(JSContextRef ctx,
                     @"sb.makeWindow setValue:forKey:windowLevel(%lld) kvc_ok=%d",
                     level, kvcOK ? 1 : 0], NO);
             }
+            if (number) (void)r_msg(number, r_sel("release"), 0, 0, 0, 0);
             if (levelKey) (void)r_msg2(levelKey, "release", 0, 0, 0, 0);
         }
         NSString *background = [opts[@"backgroundColor"] isKindOfClass:NSString.class]
@@ -1873,14 +1893,26 @@ static JSValueRef KREJSSBMakeWindowCallback(JSContextRef ctx,
                 uint64_t ciColor = r_msg2(r_class("CIColor"),
                                           "colorWithString:",
                                           ciString, 0, 0, 0);
+                uint64_t retainedCIColor =
+                    ciColor ? KREMCPRemoteRetainNow(ciColor) : 0;
+                ciColor = retainedCIColor;
                 if (ciColor) {
                     uint64_t uiColor = r_msg2(r_class("UIColor"),
                                                "colorWithCIColor:",
                                                ciColor, 0, 0, 0);
+                    uint64_t retainedUIColor =
+                        uiColor ? KREMCPRemoteRetainNow(uiColor) : 0;
+                    uiColor = retainedUIColor;
                     if (uiColor) {
                         (void)r_msg2_main(window, "setBackgroundColor:",
                                           uiColor, 0, 0, 0);
                     }
+                    if (uiColor) {
+                        (void)r_msg(uiColor, r_sel("release"), 0, 0, 0, 0);
+                    }
+                }
+                if (ciColor) {
+                    (void)r_msg(ciColor, r_sel("release"), 0, 0, 0, 0);
                 }
                 (void)r_msg2(ciString, "release", 0, 0, 0, 0);
             }
@@ -1966,8 +1998,8 @@ static JSValueRef KREJSSBRetainCallback(JSContextRef ctx, JSObjectRef function,
             return KREJSError(ctx, exception,
                               @"sb.retain: invalid object pointer");
         }
-        uint64_t result = r_msg2_main(objectPointer, "retain", 0, 0, 0, 0);
-        if (!r_last_main_ok() || !r_is_objc_ptr(result)) {
+        uint64_t result = KREMCPRemoteRetainNow(objectPointer);
+        if (!r_is_objc_ptr(result)) {
             return KREJSErrorFormat(ctx, exception,
                 @"sb.retain(0x%llx) failed: remote call did not complete",
                 (unsigned long long)objectPointer);
@@ -2013,7 +2045,7 @@ static JSValueRef KREJSSBSessionActiveCallback(JSContextRef ctx,
                                                JSValueRef *exception) {
     (void)function; (void)thisObject; (void)argumentCount;
     (void)arguments; (void)exception;
-    BOOL active = krw_is_ready() && kernel_session_ready() &&
+    BOOL active = terminus_backend_is_active() && g_kernel_base != 0 &&
                   remote_call_duo_session_active() &&
                   TerminusDuoGeneralSessionActive() &&
                   krw_duo_general_session_active();

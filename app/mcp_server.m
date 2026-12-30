@@ -461,6 +461,12 @@ static BOOL KREMCPDuoSessionActive(void) {
            remote_call_has_local_state();
 }
 
+// Cheap readiness probe (no kernel read): safe from HTTP threads while
+// eval_js / RemoteCall is running.
+static BOOL KREMCPKernelReadyCheap(void) {
+    return (terminus_backend_is_active() && g_kernel_base != 0) ? YES : NO;
+}
+
 #pragma mark - Tool implementations
 
 static NSDictionary *KREMCPExecuteTool(NSString *toolName,
@@ -534,7 +540,7 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
     }
 
     if ([toolName isEqualToString:@"run_exploit"]) {
-        if (kernel_session_ready()) {
+        if (KREMCPKernelReadyCheap()) {
             NSMutableDictionary *out =
                 [NSMutableDictionary dictionaryWithDictionary:
                     KRECyanideMinimalStatus()];
@@ -623,7 +629,7 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
     if ([toolName isEqualToString:@"hosted_window_start"]) {
         BOOL keepSession = KREMCPBoolArg(arguments, @"keep_session", NO);
         NSInteger variant = KREMCPIntegerArg(arguments, @"variant", 0) ? 1 : 0;
-        if (!kernel_session_ready() || !krw_is_ready()) {
+        if (!KREMCPKernelReadyCheap()) {
             return KREMCPText(
                 @"hosted_window_start: kernel session is not ready; call run_exploit first (after stop_exploit re-run run_exploit)",
                 YES);
@@ -708,7 +714,7 @@ static NSDictionary *KREMCPExecuteTool(NSString *toolName,
     }
 
     if ([toolName isEqualToString:@"test_a"]) {
-        if (!kernel_session_ready() || !krw_is_ready()) {
+        if (!KREMCPKernelReadyCheap()) {
             return KREMCPText(
                 @"test_a: kernel session is not ready; call run_exploit first",
                 YES);

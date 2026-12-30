@@ -122,6 +122,17 @@ static NSString *KRECyanideHex(uint64_t value) {
     return [NSString stringWithFormat:@"0x%016llx", value];
 }
 
+// Cheap readiness probe (no kernel round-trip): backend active + KRW
+// primitive flagged ready. kernel_session_ready() additionally performs a
+// validation kernel read, so it must not be polled from the UI timer or
+// called per eval_js bridge call.
+static BOOL KRECyanideKernelReadyCheap(void) {
+    // g_kernel_base is written after a successful start and cleared by
+    // kernel_session_shutdown; reading it takes no lock (unlike krw_is_ready,
+    // whose lock is held for the whole kernel_session_start/shutdown).
+    return (terminus_backend_is_active() && g_kernel_base != 0) ? YES : NO;
+}
+
 static uint64_t KRECyanideNowNs(void) {
     return (uint64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
@@ -3733,15 +3744,11 @@ NSDictionary<NSString *, id> *KRECyanideMinimalStopExploit(void) {
 }
 
 NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void) {
-    BOOL ready = kernel_session_ready() ? YES : NO;
+    BOOL ready = KRECyanideKernelReadyCheap();
     BOOL active = terminus_backend_is_active() ? YES : NO;
-    BOOL krwReady = krw_is_ready() ? YES : NO;
-    uint64_t base = 0, slide = 0;
-    if (ready) {
-        KRWInfo info = krw_info();
-        base = info.kernelBase;
-        slide = info.kernelSlide;
-    }
+    BOOL krwReady = ready;
+    uint64_t base = ready ? g_kernel_base : 0;
+    uint64_t slide = ready ? g_kernel_slide : 0;
     BOOL usedUp = TerminusDuoSessionUsedUp() ? YES : NO;
     BOOL requiresReboot = TerminusDuoCleanupRequiresReboot() ? YES : NO;
     BOOL reopenSuffices = TerminusDuoCleanupReopenSuffices() ? YES : NO;
@@ -3752,7 +3759,7 @@ NSDictionary<NSString *, id> *KRECyanideMinimalStatus(void) {
     return @{
         @"version": @"mcp-eval-1",
         @"kernel_ready": @(ready),
-        @"kernel_active": @(kernel_session_active() ? YES : NO),
+        @"kernel_active": @(ready),
         @"backend_active": @(active),
         @"backend": @"cyanide-beta7-terminus-krw",
         @"krw_ready": @(krwReady),
@@ -3793,11 +3800,11 @@ NSDictionary<NSString *, id> *KRECyanideMinimalDuoInitHold(int pumpMs) {
     if (pumpMs > 200) pumpMs = 200;
     KRECyanideMinimalLogLine([NSString stringWithFormat:
         @"[mcp] duo_init_hold begin pump_ms=%d kernel_ready=%d krw_ready=%d duo_active=%d usedUp=%d requiresReboot=%d",
-        pumpMs, kernel_session_ready() ? 1 : 0, krw_is_ready() ? 1 : 0,
+        pumpMs, KRECyanideKernelReadyCheap() ? 1 : 0, krw_is_ready() ? 1 : 0,
         TerminusDuoGeneralSessionActive() ? 1 : 0,
         TerminusDuoSessionUsedUp() ? 1 : 0,
         TerminusDuoCleanupRequiresReboot() ? 1 : 0]);
-    if (!kernel_session_ready() || !krw_is_ready()) {
+    if (!KRECyanideKernelReadyCheap()) {
         NSString *message =
             @"kernel session is not ready; run run_exploit first";
         KRECyanideMinimalLogLine([NSString stringWithFormat:
@@ -3909,21 +3916,21 @@ NSDictionary<NSString *, id> *KRECyanideMinimalDuoInitHold(int pumpMs) {
         @"requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
         @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
         @"pump_ms": @(pumpMs),
-        @"kernel_ready": @(kernel_session_ready() ? YES : NO),
+        @"kernel_ready": @(KRECyanideKernelReadyCheap()),
         @"error": started ? @"" : (errorText ?: @"duo session start failed"),
     };
 }
 
 NSDictionary<NSString *, id> *KRECyanideMinimalRuntimeState(void) {
-    BOOL ready = kernel_session_ready() ? YES : NO;
+    BOOL ready = KRECyanideKernelReadyCheap();
     BOOL duoActive = TerminusDuoGeneralSessionActive() ? YES : NO;
     BOOL remoteDuo = remote_call_duo_session_active() ? YES : NO;
     BOOL windowVisible = KRWHostedWindowIsVisible() ? YES : NO;
     return @{
         @"kernel_ready": @(ready),
-        @"kernel_active": @(kernel_session_active() ? YES : NO),
+        @"kernel_active": @(ready),
         @"backend_active": @(terminus_backend_is_active() ? YES : NO),
-        @"krw_ready": @(krw_is_ready() ? YES : NO),
+        @"krw_ready": @(ready),
         @"kernel_stopped": @(gKRECyanideStoppedCleanly && !ready),
         @"duo_active": @(duoActive),
         @"session_held": @(duoActive && remoteDuo),
@@ -3931,8 +3938,6 @@ NSDictionary<NSString *, id> *KRECyanideMinimalRuntimeState(void) {
         @"remote_duo_active": @(remoteDuo),
         @"remote_local_state": @(remote_call_has_local_state() ? YES : NO),
         @"used_up": @(TerminusDuoSessionUsedUp() ? YES : NO),
-        @"requires_reboot": @(TerminusDuoCleanupRequiresReboot() ? YES : NO),
-        @"reopen_suffices": @(TerminusDuoCleanupReopenSuffices() ? YES : NO),
         @"hosted_window_visible": @(windowVisible),
         @"hosted_context_id": @(KRWHostedWindowContextId()),
         @"hosted_ticks": @(KRWHostedWindowTickCount()),

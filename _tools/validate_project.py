@@ -12,7 +12,9 @@ print('sources', len(re.findall(r'in Sources \*/ = \{isa = PBXBuildFile', s)),
 print('hwx refs', len(re.findall(r'\.hwx', s)))
 for f in ['CyanideMinimalApp.swift', 'cyanide_minimal_bridge.m',
           'cyanide_minimal_log.m', 'RemoteCall.m', 'duo_milestone.m',
-          'terminus_backend.m', 'kutils.m', 'UIKit.framework']:
+          'terminus_backend.m', 'kutils.m', 'UIKit.framework',
+          'mcp_server.m', 'mcp_eval_js.m', 'mcp_eval_prelude.js',
+          'mcp_server.h', 'mcp_eval_js.h']:
     if ('%s"' % f) not in s:
         print('MISSING', f)
 for f in ['cyanide_compat.m', 'ContentView.swift', 'EngineModel.swift']:

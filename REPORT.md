@@ -1481,3 +1481,71 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - Test C の WKWebView 生成・`loadHTMLString:`・HTML 描画が SpringBoard 内で成功するか（WebKit dlopen、WKWebViewConfiguration、`initWithFrame:configuration:`、`loadHTMLString:baseURL:`、WebContent プロセスの描画・JS 更新、Home/他アプリ表示、Stop cleanup の webview release）。成功後の本格フォールバック（アプリ HTTP サーバ配信、JS→アプリ sync XHR、HUD/メニュー HTML、session stop 後の永続表示）は次段。
 - entitlement 借用ポートの実機検証: Cyanide KRW の `socketAperture*` グローバル取得、PM walk（42-bit/16KiB）、aperture range テーブル、fake ReadOnly alias readback、H+0x10 write/readback、csops after のキー反映、Restore、Stop/Cleanup 自動 Restore。ドナー選定（assistivetouchd/AccessibilityUIServer が常駐するか、SpringBoard フォールバックで displayable+secure-mode が借りられるか）。**kernel write を含むため初回は注意**。test B の CAContext displayId が 1 になるか（succeed しない場合の `audit_token_cache_lookup` キャッシュ対処: 新規 CA クライアント登録の強制 / WindowServer 側キャッシュ書換等）は未検証。
 - セキュリティ/制約: 旧 08e136c の TaskRop 経路・krw-engine RemoteCall は不使用、vendored Cyanide 無改変、対象は SpringBoard と自アプリのみ（ゲームプロセス不使用）。
+
+## 22. MCP サーバ + eval_js（任意コード実行ブリッジ）+ ログ取得 — PC からの連続調査（branch `mcp-eval` / Release `hosted-cyanide-mcp`）
+
+### 22.1 目的とブランチ
+
+- 従来はテストのたびに IPA をビルド・インストールする必要があり反復が遅かった。PoC アプリ自身に LAN MCP サーバを載せ、`eval_js` でアプリ内 JavaScriptCore から kernel R/W (`krw.*`)、自アプリ (`app.*`)、SpringBoard (`sb.*`) を同期的に操作し、`get_logs` で fsync 済みログを PC に返せるようにした。
+- ブランチ `mcp-eval` は `origin/shafuneko/bobtail`（`4393d0c` 以降）から作成。`bobtail` ブランチ自体は変更していない。CI（`.github/workflows/build.yml`）は `mcp-eval` push でビルドし、Release **`hosted-cyanide-mcp`** を更新する（artifact `KRWTweakPOC-ipa` も従来どおり）。`macos-latest` 混雑時は `workflow_dispatch` の `runner=macos-15-intel` を使用（今回の初回緑ビルドは `macos-latest`、Xcode 26.6 / iOS 26.5 SDK）。
+- 対象は従来どおり iPhone18,3 / iOS 27.2.1 (24B156) / ZContainer (LiveContainer)。ゲームプロセスは対象にしない。
+
+### 22.2 実装ファイル
+
+| File | 内容 |
+| --- | --- |
+| `app/mcp_server.h` / `app/mcp_server.m` | 旧 krw-engine ベースの MCP を置き換え。POSIX socket の LAN MCP（`POST /mcp`、JSON-RPC 2.0、Bearer / X-API-Key、1 接続 1 detached pthread、ツール実装・スレッド直列化・HTTP ログ）。`KREMCPServerAutoStart` / `KREMCPBridgeSetWorkQueue` / `KREMCPServer` / `KREHandleMCPJSONRPC` / `KREMCPHandleTool` を公開。 |
+| `app/mcp_eval_js.h` / `app/mcp_eval_js.m` | `eval_js` 本体。JavaScriptCore の `JSGlobalContext` を毎回生成し、`krw.*` / `app.*` / `sb.*` の C コールバックを登録。タイムアウト（`JSContextGroupSetExecutionTimeLimit` を `dlsym`、ネイティブ側は `KREMCPEvalRemainingMs()`）、例外処理、サイズ上限、`[mcp][js]` 監査ログ、`KREMCPEvalJavaScript` 結果辞書。 |
+| `app/mcp_eval_prelude.js` | JS 側 prelude（bundle resource、`mcp_eval_prelude` としてコピー）。`hex` / `toHex` / `unhex` / `bytesToHex` / `console` / `log` / `sleep_ms` / `krw` / `app` / `sb` の JS ラッパーと `__kreDescribe`。 |
+| `app/cyanide_minimal.h` / `app/cyanide_minimal_bridge.m` | `KRECyanideMinimalDuoInitHold(pump_ms)`、`KRECyanideMinimalRuntimeState()`、`KRECyanideMinimalStatus()` の拡張（Duo 状態・can_reexploit・kernel_stopped 等）、`KRECyanideMinimalHostedLogPath()`、clean Stop フラグ。 |
+| `app/cyanide_minimal_log.m` | `krw-hosted.log` ミラー（`[hosted]` / `[keepalive]` / `[duo]` / `[apiscan]` / `[HUD]` 行を fsync）と `KRECyanideMinimalHostedLogPath`。 |
+| `app/CyanideMinimalApp.swift` | 起動時に workQueue 登録・silent-audio keep-alive 自動開始・MCP 自動開始。UI 上部にシアンの MCP カード（URL・token・ツール概要）を追加。`refreshLogs()` で MCP 状態と `KRECyanideMinimalRuntimeState()`（exploitReady / usedUp / sessionHeld / stopped / hosted visible / ctx）を同期。`@_cdecl` の audio hook（`KREMinimalAudioKeepAliveStart` / `Stop` / `Active`）を追加。 |
+| `app/cyanide_minimal_bridging.h` | `mcp_server.h` を Swift に公開。 |
+| `_tools/gen_xcodeproj.py` | `mcp_server.m`, `mcp_eval_js.m`, ヘッダ、`mcp_eval_prelude.js`（Resources）を追加。 |
+| `_tools/mcp_client.py` | 新ツール一覧（12 ツール）向けのスモークテストに更新（401、initialize、ping、tools/list、eval_js の krw/app ブリッジと sb.* セッションゲート、get_logs engine/hosted）。 |
+| `.github/workflows/build.yml` | `mcp-eval` を push トリガに追加。`refs/heads/mcp-eval` では Release `hosted-cyanide-mcp` を publish（notes に MCP/eval_js 説明）。 |
+
+### 22.3 MCP サーバ
+
+- **起動:** `CyanideMinimalModel.init()` が `KREMCPBridgeSetWorkQueue(workQueue)` → `startAudioKeepAlive()` → `KREMCPServerAutoStart()` を呼ぶ。`0.0.0.0:8765` に bind、失敗（EADDRINUSE/EACCES）時は ephemeral port にフォールバックし、実ポートを `getsockname` で取得。トークンは起動ごとに `arc4random_buf` 16 バイト → 32 hex 文字。URL (`http://<LAN-IP>:<port>/mcp`, en0 優先) と token は UI の MCP カードに表示し、`[mcp] server listening on 0.0.0.0:<port> endpoint=… token=…` と `[mcp] tools: …` を `krw-engine.log` に fsync 出力する。
+- **認証:** `Authorization: Bearer <token>` または `X-API-Key: <token>`（定数時間比較）。未認証は 401 + `WWW-Authenticate: Bearer`、`[mcp] http 401 … from <peer>` を記録（token はログに出さない）。`OPTIONS` は認証不要で 204。
+- **プロトコル:** `initialize`（protocolVersion をクライアント値または `2025-06-18` で返し、capabilities.tools / serverInfo `{krw-tweak-poc-cyanide-mcp, mcp-eval-1}` / instructions を返す。client 名を `[mcp] rpc initialize client=…` に記録）、`notifications/initialized` 等の通知は HTTP 204、`ping` → `{}`、`tools/list` → 12 ツール（説明 + inputSchema）、`tools/call` → `{content:[{type:text,text}], isError}`。未知メソッドは `-32601`、不正 params は `-32602`、parse error は `-32700`。JSON 応答（`application/json; charset=utf-8`）で、`scripts/mcp_engine_driver.py` の JSON / SSE 両対応クライアントで利用可能。`GET /` は説明テキスト、`GET /mcp` は 405、`OPTIONS` は 204。
+- **ツール一覧（12）:** `engine_status`, `get_logs`, `run_exploit`, `stop_exploit`, `duo_init_hold`, `duo_stop`, `duo_status`, `hosted_window_start`, `hosted_window_stop`, `test_a`, `test_b`, `eval_js`。仕様は README の表を参照。
+- **スレッド:** accept loop は接続ごとに detached pthread を生成。状態変更ツールは `gMcpToolLock` で直列化し、さらに Swift の serial `workQueue` 上で実行（`KREMCPBridgeSetWorkQueue` で登録; `dispatch_sync`、workQueue 上なら直接実行）。`engine_status` / `get_logs` / `duo_status` はロックを取らず HTTP スレッドで応答するため、長時間の `run_exploit` / `eval_js` 中でもログや状態を取得できる。UIKit 操作（ローカル hosted window / audio）は `dispatch_sync(main)`。MCP からの `run_exploit` / `stop_exploit` / `duo_init_hold` / `hosted_window_start` / `test_a` / `test_b` の結果は `KRECyanideMinimalRuntimeState()` 経由で 0.6 s ごとに SwiftUI 状態へ反映される。
+- **内部状態の注意:** `kernel_session_ready()` は Terminus カーネル検証 read を行い、`krw_is_ready()` は `KRWAPILock` を取る（このロックは `kernel_session_start`/`shutdown` の間ずっと保持される）。そのため UI タイマー（メインスレッド）や `eval_js` ブリッジの毎回チェックには使わず、ロック不要な `terminus_backend_is_active() && g_kernel_base != 0` を使う（`KRECyanideMinimalRuntimeState`, `KRECyanideMinimalStatus`, `KREJSRequireKrw/Duo`, MCP ガード）。`KRECyanideMinimalDuoInitHold` も開始時の安価チェック + `KRECyanideStartRemoteSession` 内の `kernel_session_ready()` のみ。カーネル R/W 自体（`krw_kreadbuf`/`krw_kwritebuf`）は workQueue 上で実行され、HTTP の `engine_status`/`get_logs` はロックを取らず応答できる。
+- **音声 keep-alive:** 起動時に `startAudioKeepAlive()` を自動実行（従来は Hosted Window Test 時のみ）。これにより foreground/background どちらでも MCP が応答する。`stop_exploit` は UI の Stop と同じく audio を停止する（background 継続が必要なら再起動、または `hosted_window_start` / `test_b` で再開）。
+
+### 22.4 eval_js
+
+- **実行:** `KREMCPEvalJavaScript(code, timeout_ms, &isError)` が `NSRecursiveLock` で単一実行を保証し、`JSGlobalContextCreate(NULL)` で毎回新しい JS コンテキストを作成。prelude（bundle の `mcp_eval_prelude.js`）を評価後、ユーザーコードを `JSEvaluateScript`。結果は prelude の `__kreDescribe` で `{type, text, json}` に整形し、`{ok, result, result_type, result_json, logs, console, error, timed_out, timeout_ms, elapsed_ms}` を返す。コンテキストは終了時に解放（`gKREJSEvalRetainedObjects` の app 側 NSString も解放）。
+- **ブリッジ（すべて同期 C コールバック）:**
+  - `krw.*`: `ready/info/base/slide/lastError`, `read`（`krw_kreadbuf`, 1..65536B）, `readBytes`, `read8/16/32/64`, `write`（`krw_kwritebuf`, ≤4096B）, `write8/16/32/64`。`krw_is_ready()` が false なら明確なエラー。read/write は `[mcp][js] krw.read/write …` を記録。
+  - `app.*`: `class`（`objc_getClass`）, `classList`（`objc_getClassList` + `class_getName`, ≤20000、filter）, `sel`（`sel_registerName`）, `nsstr`/`nsstring`（NSString を eval 中保持）, `responds`, `dlopen`（dlerror 返却）, `dlsym`, `msg`（`objc_msgSend`、4 引数まで、`@try/@catch` で NSException → JS 例外）。
+  - `sb.*`: `class`（`r_class`）, `sel`（`r_sel`）, `responds`（`r_responds`）, `nsstr`（`r_nsstr_retained`）, `msg`（`r_msg2`/`r_msg`）, `msgMain`（`r_msg2_main`/`r_msg_main`）, `callName`（`r_dlsym_call`, 8 引数・timeout）, `dlopen`（`r_alloc_str` + `r_dlsym_call("dlopen")` + `dlerror` → `{ok, handle, call_ok, dlerror}`）, `malloc/free`, `read/write/read8/16/32/64`（`remote_read`/`remote_write`）, `classList/findClasses`（SpringBoard 内 `objc_getClassList` を remote malloc バッファに取得 → pointer 配列を `remote_read` バッチ読み → 各クラス名を remote `class_getName` + NUL 終端 read で回収。≤20000、filter は大文字小文字無視、`max` 指定可、`timeout_ms` を超えたら scanned/total 付きエラー）, `nsvalueRect`（remote `malloc(16)` + `remote_write` 4 doubles + `+[NSValue valueWithBytes:objCType:]`、CGRect 型文字列、retain して返す）, `makeWindow`（remote `alloc` + `initWithWindowScene:`/`init`、KVC frame/windowLevel、CIColor 背景、`setHidden:NO` + `makeKeyAndVisible`、`AXUIPassiveWindow` 不在時 `UIWindow` fallback）, `retain/release`, `lastOk/lastMainOk`, `sessionActive`。
+- **RemoteCall 制約:** `msg`/`msgMain`/`app.msg` は整数/ポインタ引数 4 個まで（浮動小数・構造体の引数/戻り値は不可）。CGRect は既存の `NSValue valueWithBytes:objCType:` 回避策（16B を remote malloc に置き `bytes` ポインタを渡す）を踏襲。`makeWindow` は frame/windowLevel を KVC で設定する。
+- **sb.* セッションゲート:** `terminus_backend_is_active() && krw_is_ready()` でない場合、`remote_call_duo_session_active() && TerminusDuoGeneralSessionActive() && krw_duo_general_session_active()` でない場合は明確な JS 例外。usedUp=1 / `terminus_backend_needs_reopen()` は「force-quit and reopen the app, run run_exploit, then duo_init_hold」、`TerminusDuoCleanupRequiresReboot()` は relaunch/reboot の案内。Stop / Cleanup 後は「kernel session is stopped or not started」。
+- **タイムアウト:** `JSContextGroupSetExecutionTimeLimit`（`dlsym(RTLD_DEFAULT, ...)`、`JSContextGroupSetExecutionTimeLimit(group, seconds, callback, NULL)` を評価前後に設定/解除）で純粋 JS ループを中断。コールバックは `gKREJSEvalTimedOut` を立て、終了後 `timedOut=YES`・`ok=NO`・エラー文字列を返す。ネイティブブリッジ（`sb.classList`、`sleep_ms`）は `KREMCPEvalRemainingMs()` で残り時間を確認し、超えたら JS 例外を返す。`sleep_ms` は 1 回 ≤5000 ms かつ残り時間以内。`eval_js` の timeout は 100..120000 ms（既定 15000）。
+- **監査ログ:** `[mcp] tools/call name=eval_js args={"code":"…"}`（MCP 層）と `[mcp][js] eval_js done ... code="…" result="…" error="…"`、ブリッジ監査（1 eval あたり 400 行上限、`krw.write`/`sb.write` は常に記録）、console（ログは 200 行・応答は 500 行上限）。すべて `KRECyanideMinimalLogLine` で fsync。
+- **上限:** code 256KiB、`krw.read`/`sb.read` 65536B、`krw.write` 4096B、`sb.write` 65536B、`sb.malloc` 16MiB、`sb.classList` 20000 classes。`app.classList` 30000 ではなく 20000 上限。`log` 1 行 4000 文字まで。
+
+### 22.5 ログと UI
+
+- `get_logs` は `krw-engine.log`（既定、UI のログ表示と同じ内容）と `krw-hosted.log`（`[hosted]`/`[keepalive]`/`[duo]`/`[apiscan]`/`[HUD]` 行のミラー。無い場合は engine ログを同タグでフィルタ）、`krw-tweak-inject.log` の末尾 N 行を返す。ファイルは最大 8MB の末尾を読み、`tail` は 1..5000 行（既定 200、`count` エイリアス対応）。ログ書き込みは既存どおり 1 行ごとに `write(2)` + `fsync(2)`。
+- UI の MCP カードは画面上部（タイトル説明の直下、Run Exploit ボタンの上）に常時表示。`POST <endpoint>` と `Token: <token>` を選択可能な等幅テキストで表示し、MCP 状態は `KREMCPSharedServer()` から 0.6 s ごとに更新。
+
+### 22.6 実機確認手順（オーナー向け）と未検証項目
+
+1. Release `hosted-cyanide-mcp` の unsigned IPA（SHA256 は Release notes / `KRWTweakPOC.ipa.sha256`）を ZContainer / LiveContainer にインストールして起動。
+2. 画面上部のシアンのカードに `POST http://<LAN-IP>:8765/mcp` と `Token: …` が出ることを確認（8765 が使用中なら ephemeral port の表示）。`Documents/krw-engine.log` に `[mcp] server listening … token=…` と `[mcp] tools: …` があること。
+3. PC から `python _tools/mcp_client.py http://<LAN-IP>:<port>/mcp <token>` を実行（401 / initialize / ping / tools/list / engine_status / duo_status / eval_js krw/app ブリッジ / sb.* ゲート / get_logs engine+hosted を確認）。grampus の `scripts/mcp_engine_driver.py --url … --token … tools` / `call engine_status '{}'` も確認。
+4. `run_exploit` → `READY`（UI の表示も READY に同期される）。`engine_status` で `kernel_ready=1`, `kernel_base/slide`, `profile` を確認。`eval_js` で `krw.ready()`, `krw.base()`, `krw.read64(...)`（読める範囲で）。
+5. `duo_init_hold {"pump_ms":25}` → `ok=1, duo_pid>0`。`eval_js` で `sb.class('UIApplication')`, `sb.callName('getpid', [])` → SpringBoard pid、`sb.dlopen(...SpringBoardServices..., 0x101)`。続けて `sb.classList('Hosting')`（必要なら `timeout_ms` を 60000 等に上げる）、`sb.findClasses('AXUIHost')`。`sb.nsvalueRect` / `sb.makeWindow({className:'AXUIPassiveWindow', ...})` で窓作成実験。`get_logs` で `[mcp]` / `[mcp][js]` 行を確認。
+6. `hosted_window_start`（keep_session 0/1）/ `hosted_window_stop`、`test_a` / `hosted_window_stop`、`test_b` が UI ボタン相当の結果を返すことを確認。
+7. アプリを Home に送って（background）も MCP が応答し続けること（silent-audio keep-alive）。`get_logs file=hosted` で `[hosted] scene_phase=background` 等が見えること。
+8. `duo_stop` → `stop_exploit` → UI が `STOPPED — safe to close` に同期、`safe_to_close_app=1`, `requires_reboot=0` を確認。force-quit → 再起動 → `run_exploit` → `duo_init_hold` が再度通ること（デバイス再起動不要）。
+
+**未検証（実機）:** MCP サーバの起動・bind・LAN 到達性（iOS 27.2.1 / LiveContainer、NSLocalNetworkUsageDescription の許可プロンプト含む）、background での応答継続、`mcp_engine_driver.py` での initialize/tools/list/tools/call/get_logs/eval_js、`run_exploit`/`stop_exploit` の MCP 経由動作と UI 同期、`duo_init_hold` の held セッション + live pump の安定性と `duo_stop` クリーンアップ、`sb.*` 各ブリッジ（`r_msg2`/`r_msg2_main`/`r_dlsym_call`/`remote_read`/`remote_write`/`sb.nsstr`/`sb.nsvalueRect`/`sb.makeWindow`）、`sb.classList` の実機でのクラス数・所要時間・文字列 read 成否（`remote_read` の共有キャッシュ文字列制限の影響）、`sb.dlopen` の dlerror 読み取り、`krw.read/write` の実機動作、`eval_js` のタイムアウト（純粋 JS ループでの `JSContextGroupSetExecutionTimeLimit` の中断、ネイティブブリッジの残り時間チェック）、JavaScriptCore における `JSContextGroupSetExecutionTimeLimit` シンボルの存在（`dlsym` 不可時はログに警告が出てブリッジ側チェックのみになる）、`get_logs file=hosted` のミラー、`app.msg` の実機呼び出し。
+
+### 22.7 CI / Release
+
+- 初回実装 commit `fc4bef9` で ARC の `Class *classes = calloc(...)` エラーを CI が検出 → `9b62df9` で `Class __unsafe_unretained *` キャストに修正し、`macos-latest` で **CI 緑**（run `52800065821`）。`KRWTweakPOC.ipa` の SHA256 は `8d17908732096fb5da2dd58052cd14e1fcc2e08b26d21a4ec1b8f96b9430ca0a`（commit `9b62df9` 時点）。Release **`hosted-cyanide-mcp`** が作成され、`KRWTweakPOC.ipa`, `KRWTweakPOC.ipa.sha256`, `tweak-dylibs.sha256`, 4 つの `Krwtweak-*.dylib` を添付。最終ドキュメント更新コミット後の最新 SHA256 は Release notes / `KRWTweakPOC.ipa.sha256` を参照。
