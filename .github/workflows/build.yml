@@ -1,0 +1,164 @@
+name: Build KRW Tweak PoC IPA
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: krw-tweak-poc-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Show Xcode and SDK versions
+        run: |
+          set -euo pipefail
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+          xcodebuild -project KRWEngine.xcodeproj -list
+
+      - name: Host unit test (pm page-table walk)
+        run: |
+          set -euo pipefail
+          clang -std=c11 -Wall -Wextra -Iapp app/pm_walk.c _tools/pm_walk_test.c -o "$RUNNER_TEMP/pm_walk_test"
+          "$RUNNER_TEMP/pm_walk_test"
+
+      - name: Host unit test (HUD staging + line geometry)
+        run: |
+          set -euo pipefail
+          clang -std=c11 -Wall -Wextra -Iapp app/hud_stage.c _tools/hud_stage_test.c -o "$RUNNER_TEMP/hud_stage_test"
+          "$RUNNER_TEMP/hud_stage_test"
+
+      - name: Build Krwtweak.dylib variants (unsigned / adhoc / entitled)
+        run: |
+          set -euo pipefail
+          bash _tools/build_tweak.sh build/Krwtweak
+          ls -l build/Krwtweak
+
+      - name: Build KRWEngine (Release, unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project KRWEngine.xcodeproj \
+            -scheme KRWEngine \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/KRWEngine" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package unsigned IPA and SHA256
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/KRWEngine/Build/Products/Release-iphoneos/KRWEngine.app"
+          test -f "$APP/KRWEngine"
+          mkdir -p "$APP/Krwtweak"
+          cp build/Krwtweak/Krwtweak-unsigned.dylib "$APP/Krwtweak/"
+          cp build/Krwtweak/Krwtweak-adhoc.dylib "$APP/Krwtweak/"
+          cp build/Krwtweak/Krwtweak-entitled.dylib "$APP/Krwtweak/"
+          echo "== app bundle =="
+          find "$APP" -maxdepth 2 -type f | sort
+          echo "== architectures =="
+          lipo -info "$APP/KRWEngine"
+          for variant in unsigned adhoc entitled; do
+            test -f "$APP/Krwtweak/Krwtweak-$variant.dylib"
+            lipo -info "$APP/Krwtweak/Krwtweak-$variant.dylib"
+            if otool -l "$APP/Krwtweak/Krwtweak-$variant.dylib" | grep -q LC_CODE_SIGNATURE; then
+              echo "Krwtweak-$variant.dylib: LC_CODE_SIGNATURE present"
+            else
+              echo "Krwtweak-$variant.dylib: LC_CODE_SIGNATURE absent (unsigned)"
+            fi
+          done
+          echo "== hwx templates =="
+          test "$(ls "$APP"/*.hwx | wc -l | tr -d ' ')" = "12"
+
+          rm -rf "$RUNNER_TEMP/ipa"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          (
+            cd "$RUNNER_TEMP/ipa"
+            ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/KRWTweakPOC.ipa"
+          )
+          cd "$GITHUB_WORKSPACE"
+          shasum -a 256 KRWTweakPOC.ipa | tee KRWTweakPOC.ipa.sha256
+          shasum -a 256 build/Krwtweak/Krwtweak-*.dylib | tee tweak-dylibs.sha256
+          unzip -l KRWTweakPOC.ipa | head -60
+          {
+            echo "### KRWTweakPOC.ipa"
+            echo ""
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- IPA SHA256: \`$(cut -d' ' -f1 KRWTweakPOC.ipa.sha256)\`"
+            echo ""
+            echo "### Krwtweak.dylib variants"
+            echo ""
+            echo '```'
+            cat tweak-dylibs.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: KRWTweakPOC-ipa
+          path: |
+            KRWTweakPOC.ipa
+            KRWTweakPOC.ipa.sha256
+            tweak-dylibs.sha256
+            build/Krwtweak/Krwtweak-unsigned.dylib
+            build/Krwtweak/Krwtweak-adhoc.dylib
+            build/Krwtweak/Krwtweak-entitled.dylib
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish or update latest main Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="main-latest"
+          title="Latest main build"
+          sha256="$(cut -d' ' -f1 KRWTweakPOC.ipa.sha256)"
+          notes="Unsigned KRWTweakPOC.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). IPA SHA256: \`$sha256\`. Bundled Krwtweak.dylib variants: Krwtweak-adhoc.dylib, Krwtweak-entitled.dylib, Krwtweak-unsigned.dylib (see tweak-dylibs.sha256). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh api --method PATCH \
+              "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release upload "$tag" \
+              KRWTweakPOC.ipa KRWTweakPOC.ipa.sha256 tweak-dylibs.sha256 \
+              build/Krwtweak/Krwtweak-unsigned.dylib \
+              build/Krwtweak/Krwtweak-adhoc.dylib \
+              build/Krwtweak/Krwtweak-entitled.dylib --clobber
+            # Drop stale assets from the old KRWEngine name, if present.
+            for old_asset in KRWEngine.ipa KRWEngine.ipa.sha256; do
+              gh release delete-asset "$tag" "$old_asset" -y >/dev/null 2>&1 || true
+            done
+            gh release edit "$tag" --target "$GITHUB_SHA" \
+              --title "$title" --notes "$notes" --latest
+          else
+            gh release create "$tag" \
+              KRWTweakPOC.ipa KRWTweakPOC.ipa.sha256 tweak-dylibs.sha256 \
+              build/Krwtweak/Krwtweak-unsigned.dylib \
+              build/Krwtweak/Krwtweak-adhoc.dylib \
+              build/Krwtweak/Krwtweak-entitled.dylib \
+              --target "$GITHUB_SHA" --title "$title" \
+              --notes "$notes" --latest
+          fi
