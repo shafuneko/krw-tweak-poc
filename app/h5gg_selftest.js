@@ -187,7 +187,10 @@
           addr = candAddr;
           value = String(v);
           low = candRg.start;
-          high = candRg.end;
+          // Limit the auto scan window to 64 KiB from the region start so the
+          // page-table walk stays fast; the known value sits at region start.
+          var scanEnd = Math.min(Number(candRg.end), candAddr + 0x10000);
+          high = hex(scanEnd);
           break;
         }
       }

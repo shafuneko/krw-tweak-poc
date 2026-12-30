@@ -80,7 +80,8 @@
         if (a < 0x1000 || Number(rg.end) - a < 4) continue;
         var v = readValue(a, type);
         if (v !== '' && v !== null && v !== undefined) {
-          addr = a; low = rg.start; high = rg.end; value = String(v);
+          addr = a; low = rg.start; value = String(v);
+          high = hex(Math.min(Number(rg.end), a + 0x10000));
         }
       }
     }
@@ -88,10 +89,12 @@
       var mr = mainRange();
       if (!mr) return 'モジュール範囲を取得できませんでした: ' + (h5ggBridge.lastError() || '');
       low = mr.start; high = mr.end; addr = Number(low);
+      var mainEnd = Math.min(Number(mr.end), addr + 0x10000);
       value = readValue(addr, type);
       if (value === '' || value === null || value === undefined) {
         return '読み取りに失敗しました: ' + (h5ggBridge.lastError() || '');
       }
+      high = hex(mainEnd);
     }
     h5gg.clearResults();
     h5gg.setFloatTolerance('0');
