@@ -31,6 +31,9 @@ final class CyanideMinimalModel: ObservableObject {
     @Published var keepAliveStatus: String = "off (starts with Hosted Window Test)"
     @Published var hostedVariant: UInt = 0
     @Published var selfCallBusy: Bool = false
+    @Published var donorName: String = ""
+    @Published var entitlementsBorrowed: Bool = false
+    @Published var entitlementsStatus: String = "Entitlements not probed (Borrow requires Step 1 READY; in-memory only for this app process)."
 
     private var timer: Timer?
     private var audioPlayer: AVAudioPlayer?
@@ -362,6 +365,8 @@ final class CyanideMinimalModel: ObservableObject {
             let duoUsedUp = (Self.value("duo_used_up", in: result) as? NSNumber)?.boolValue ?? true
             let heldStopped = (Self.value("held_session_stopped", in: result) as? NSNumber)?.boolValue ?? false
             let canSame = (Self.value("can_reexploit_same_process", in: result) as? NSNumber)?.boolValue ?? false
+            let entWerePatched = (Self.value("entitlements_were_patched", in: result) as? NSNumber)?.boolValue ?? false
+            let entRestoreOK = (Self.value("entitlement_restore_ok", in: result) as? NSNumber)?.boolValue ?? true
             let errorText = Self.value("error", in: result) as? String ?? ""
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -371,6 +376,10 @@ final class CyanideMinimalModel: ObservableObject {
                 self.hostedSessionHeld = false
                 self.hostedWindowVisible = false
                 self.sessionConsumed = duoUsedUp
+                if entWerePatched && entRestoreOK {
+                    self.entitlementsBorrowed = false
+                    self.entitlementsStatus = "Restored by Stop / Cleanup Exploit."
+                }
                 var summary: String
                 if stopOK && !needsRestart {
                     summary = "EXPLOIT STOPPED — kernel_session_shutdown ok=1 (krw_deinit / carrier restore), ready_after=\(readyAfter ? 1 : 0) active_after=\(activeAfter ? 1 : 0) krw_ready_after=\(krwReadyAfter ? 1 : 0), needs_restart=0, requiresReboot=\(requiresReboot ? 1 : 0). Safe to force-quit / relaunch the app without a device reboot."
@@ -388,6 +397,11 @@ final class CyanideMinimalModel: ObservableObject {
                 }
                 if heldStopped {
                     summary += " Held Duo session was stopped and cleaned up first."
+                }
+                if entWerePatched {
+                    summary += entRestoreOK ?
+                        " Borrowed entitlements restored (H+0x10 back to original)." :
+                        " WARNING: borrowed entitlements restore FAILED — press Restore Entitlements or reboot before next launch."
                 }
                 self.status = summary
                 KRECyanideMinimalLogLine("[ui] Stop / Cleanup Exploit result: \(summary)")
@@ -442,6 +456,8 @@ final class CyanideMinimalModel: ObservableObject {
         let reinitError = Self.value("reinit_error", in: result) as? String ?? ""
         let ctx1 = (Self.value("sb_ctx1", in: result) as? NSNumber)?.uint32Value ?? 0
         let ctx2 = (Self.value("sb_ctx2", in: result) as? NSNumber)?.uint32Value ?? 0
+        let win1Shown = (Self.value("sb_win1_shown", in: result) as? NSNumber)?.boolValue ?? false
+        let win2Shown = (Self.value("sb_win2_shown", in: result) as? NSNumber)?.boolValue ?? false
         let reg1 = (Self.value("sb_reg1_ok", in: result) as? NSNumber)?.boolValue ?? false
         let reg2 = (Self.value("sb_reg2_ok", in: result) as? NSNumber)?.boolValue ?? false
         let client1Has = (Self.value("sb_client1_has_ctx", in: result) as? NSNumber)?.boolValue ?? false
@@ -465,15 +481,15 @@ final class CyanideMinimalModel: ObservableObject {
 
         let c1 = String(format: "0x%08x", ctx1)
         let c2 = String(format: "0x%08x", ctx2)
-        let a1 = "A1(green@170,140 scene) ctx=\(c1) reg=\(reg1 ? 1 : 0) client_has=\(client1Has ? 1 : 0)/count=\(client1Count) server_has=\(server1Has ? 1 : 0) scenes=\(scene1Count) scene=0x\(String(scene1Ptr, radix: 16))(active=\(scene1Active ? 1 : 0),valid=\(scene1Valid ? 1 : 0))"
-        let a2 = "A2(cyan@170,300 sceneless UIWindow) ctx=\(c2) reg=\(reg2 ? 1 : 0) client_has=\(client2Has ? 1 : 0)/count=\(client2Count) server_has=\(server2Has ? 1 : 0) scenes=\(scene2Count) scene=0x\(String(scene2Ptr, radix: 16))(active=\(scene2Active ? 1 : 0),valid=\(scene2Valid ? 1 : 0))"
+        let a1 = "A1(full-screen AXUIPassiveWindow) win_shown=\(win1Shown ? 1 : 0) ctx=\(c1) reg=\(reg1 ? 1 : 0) client_has=\(client1Has ? 1 : 0)/count=\(client1Count) server_has=\(server1Has ? 1 : 0) scenes=\(scene1Count) scene=0x\(String(scene1Ptr, radix: 16))(active=\(scene1Active ? 1 : 0),valid=\(scene1Valid ? 1 : 0))"
+        let a2 = "A2(cyan@170,300 sceneless UIWindow) win_shown=\(win2Shown ? 1 : 0) ctx=\(c2) reg=\(reg2 ? 1 : 0) client_has=\(client2Has ? 1 : 0)/count=\(client2Count) server_has=\(server2Has ? 1 : 0) scenes=\(scene2Count) scene=0x\(String(scene2Ptr, radix: 16))(active=\(scene2Active ? 1 : 0),valid=\(scene2Valid ? 1 : 0))"
         var summary: String
         if !initOK {
             summary = "TEST A INIT FAILED (path=\(path)): \(errorText.isEmpty ? "see log" : errorText). Local hosted window: \(KRWHostedWindowSummary())."
         } else if !opOK {
             summary = "TEST A INIT PASS, OP FAILED: \(detail). Test windows were hidden/released on failure; session STOPPED (alive=\(alive ? 1 : 0))."
         } else if sessionHeld {
-            summary = "TEST A DONE — SESSION HELD (live pump ON; press Stop to clean up). \(a1); \(a2). Look over Home/other apps: green square at (170,140) is the SpringBoard AXUIPassiveWindow attached to SpringBoard's scene; cyan square at (170,300) is a plain UIWindow initWithFrame: with NO windowScene — if the cyan square also shows, SpringBoard hosting rendered a sceneless SpringBoard context. Check log [hosted] VERIFY lines for client/server dict & scene details."
+            summary = "TEST A DONE — SESSION HELD (live pump ON; press Stop / Cleanup to hide/release the window and stop the session). \(a1); \(a2). Look over Home/other apps: the full-screen translucent-green SpringBoard AXUIPassiveWindow with the 'KRW TEST A' label should now be visible above Home/apps (it stays visible even if registration failed; see [apiscan] api scan and [hosted] VERIFY for hosting API results)."
         } else if stopOK {
             summary = "TEST A DONE — \(a1); \(a2). Session stopped (hold \(String(format: "%.1f", holdMs)) ms, springboard_pid=\(sessionPID) alive=\(alive ? 1 : 0))."
         } else {
@@ -492,6 +508,86 @@ final class CyanideMinimalModel: ObservableObject {
         }
         status = summary
         KRECyanideMinimalLogLine("[ui] Test A result: \(summary)")
+        refreshLogs()
+    }
+
+    // MARK: - Test B: app-process self-call + entitlement/CAContext probe (no Duo)
+
+    func runSpringBoardWebViewTest() {
+        guard !busy else { return }
+        guard exploitReady else {
+            status = "Run Step 1 (kernel_session_start) first."
+            return
+        }
+        guard !sessionConsumed else {
+            status = "Duo session already consumed in this app launch (usedUp=1). Force-quit and reopen the app, run Step 1 again, then press Test C."
+            return
+        }
+        guard !hostedSessionHeld else {
+            status = "The Duo session is currently held. Press Stop / Cleanup first."
+            return
+        }
+        busy = true
+        status = "Test C: creating SpringBoard AXUIPassiveWindow + WKWebView loading self-contained HTML HUD (session stays HELD; press Stop to clean up)…"
+        KRECyanideMinimalLogLine("[ui] Test C SpringBoard WKWebView pressed: AXUIPassiveWindow full-screen + WKWebView loadHTMLString HTML HUD (canvas + counter); session held until Stop")
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRECyanideMinimalSpringBoardWebViewTest()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.finishSpringBoardWebViewTest(result: result)
+            }
+        }
+    }
+
+    private func finishSpringBoardWebViewTest(result: Any) {
+        let initOK = (Self.value("init_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let opOK = (Self.value("op_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let sessionHeld = (Self.value("session_held", in: result) as? NSNumber)?.boolValue ?? false
+        let stopOK = (Self.value("stop_ok", in: result) as? NSNumber)?.boolValue ?? false
+        let path = Self.value("path", in: result) as? String ?? "?"
+        let detail = Self.value("op_detail", in: result) as? String ?? ""
+        let errorText = Self.value("error", in: result) as? String ?? ""
+        let holdMs = (Self.value("hold_ms", in: result) as? NSNumber)?.doubleValue ?? -1
+        let usedUp = (Self.value("used_up", in: result) as? NSNumber)?.boolValue ?? false
+        let requiresReboot = (Self.value("requires_reboot", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitAttempted = (Self.value("reinit_attempted", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitStarted = (Self.value("reinit_started", in: result) as? NSNumber)?.boolValue ?? false
+        let reinitError = Self.value("reinit_error", in: result) as? String ?? ""
+        let webviewShown = (Self.value("sb_c_webview_shown", in: result) as? NSNumber)?.boolValue ?? false
+        let webview = (Self.value("sb_c_webview", in: result) as? NSNumber)?.uint64Value ?? 0
+        let window = (Self.value("sb_c_window", in: result) as? NSNumber)?.uint64Value ?? 0
+
+        self.hostedSessionHeld = sessionHeld
+        if usedUp { self.sessionConsumed = true }
+        self.hostedWindowVisible = KRWHostedWindowIsVisible()
+
+        var summary: String
+        if !initOK {
+            summary = "TEST C INIT FAILED (path=\(path)): \(errorText.isEmpty ? "see log" : errorText)."
+        } else if !opOK {
+            summary = "TEST C INIT PASS, WEBVIEW FALLBACK FAILED: \(detail). Window/webview cleaned up; session STOPPED."
+        } else if sessionHeld {
+            summary = "TEST C DONE — SESSION HELD (live pump ON; press Stop / Cleanup to hide/release). SpringBoard AXUIPassiveWindow win=0x\(String(window, radix: 16)) win+WKWebView shown=\(webviewShown ? 1 : 0) webview=0x\(String(webview, radix: 16)). Look over Home/other apps for the dark full-screen HTML HUD: green card 'KRW WEBVIEW #N' (1 s counter) + animated green circle from canvas (WebContent process). Detail: \(detail)"
+        } else if stopOK {
+            summary = "TEST C DONE — detail=\(detail). Session stopped (hold \(String(format: "%.1f", holdMs)) ms)."
+        } else {
+            summary = "TEST C DONE but STOP/CLEANUP ISSUE: stop_ok=0 requiresReboot=\(requiresReboot ? 1 : 0). detail=\(detail)"
+        }
+        if reinitAttempted && !reinitStarted {
+            summary += " Same-process re-init refused as expected (\(reinitError.isEmpty ? "usedUp" : reinitError))."
+        } else if reinitAttempted && reinitStarted {
+            summary += " Unexpected same-process re-init succeeded; stopped again."
+        }
+        if usedUp {
+            summary += " Duo session consumed — force-quit & reopen for the next test."
+        }
+        if requiresReboot {
+            summary += " cleanup requires reboot."
+        }
+        status = summary
+        KRECyanideMinimalLogLine("[ui] Test C result: \(summary)")
         refreshLogs()
     }
 
@@ -545,12 +641,133 @@ final class CyanideMinimalModel: ObservableObject {
         let dictWaitCount = (Self.value("client_dict_after_wait_count", in: result) as? NSNumber)?.intValue ?? -1
         let dictInvokeDesc = Self.value("client_dict_after_invoke_desc", in: result) as? String ?? ""
         let sigArgs = Self.value("signature_args", in: result) as? String ?? "?"
+        let classScan = Self.value("class_scan", in: result) as? String ?? ""
 
         let ctxText = String(format: "0x%08x", ctx)
-        let summary = "TEST B DONE (ctx=\(ctxText), no Duo session). Entitlements: hosting=\(hostingEnt) displayable-context=\(displayableEnt) [\(entitlementSummary)]. CAContext remoteContextWithOptions(displayable): created=\(caCreated ? 1 : 0) valid=\(caValid) contextId=0x\(String(caContextId, radix: 16)) displayId=\(caDisplayId)\(caException.isEmpty ? "" : " exception=\(caException)"). App-side SBSAccessibilityWindowHostingController: class_found=\(classFound ? 1 : 0) invoked=\(invoked ? 1 : 0) exception=\(exceptionText.isEmpty ? "none" : exceptionText) connection_cleared_after_1.2s=\(connectionCleared ? 1 : 0) client_dict_count after_invoke=\(dictInvokeCount) after_wait=\(dictWaitCount) dict=\(dictInvokeDesc) sig_args=[\(sigArgs)]. Expected: rejected by SpringBoard server because this app lacks com.apple.springboard.accessibility-window-hosting (server authenticates non-self pid); local window remains \(KRWHostedWindowSummary())."
+        let summary = "TEST B DONE (ctx=\(ctxText), no Duo session). Entitlements: hosting=\(hostingEnt) displayable-context=\(displayableEnt) [\(entitlementSummary)]. CAContext remoteContextWithOptions(displayable): created=\(caCreated ? 1 : 0) valid=\(caValid) contextId=0x\(String(caContextId, radix: 16)) displayId=\(caDisplayId)\(caException.isEmpty ? "" : " exception=\(caException)"). App-side SBSAccessibilityWindowHostingController: class_found=\(classFound ? 1 : 0) invoked=\(invoked ? 1 : 0) exception=\(exceptionText.isEmpty ? "none" : exceptionText) connection_cleared_after_1.2s=\(connectionCleared ? 1 : 0) client_dict_count after_invoke=\(dictInvokeCount) after_wait=\(dictWaitCount) dict=\(dictInvokeDesc) sig_args=[\(sigArgs)]. App hosting-class scan: [\(classScan)]. Local window remains \(KRWHostedWindowSummary())."
         status = summary
         KRECyanideMinimalLogLine("[ui] Test B result: \(summary)")
         refreshLogs()
+    }
+
+    // MARK: - Entitlements (Cyanide KRW port of cetacean hosted_overlay borrow)
+
+    func probeEntitlements() {
+        guard !busy else { return }
+        busy = true
+        status = "Entitlement Probe: resolving self cs_blob → OSEntitlements H/R → ReadOnly keys (Cyanide KRW)…"
+        KRECyanideMinimalLogLine("[ui] Probe Entitlements pressed")
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRECyanideMinimalEntitlementProbe()
+            let ok = (Self.value("ok", in: result) as? NSNumber)?.boolValue ?? false
+            let errorText = Self.value("error", in: result) as? String ?? ""
+            let xmlLen = (Self.value("csops_xml_length", in: result) as? NSNumber)?.intValue ?? 0
+            let xmlHosting = (Self.value("csops_xml_has_hosting", in: result) as? NSNumber)?.boolValue ?? false
+            let xmlDisp = (Self.value("csops_xml_has_displayable", in: result) as? NSNumber)?.boolValue ?? false
+            let xmlSecure = (Self.value("csops_xml_has_secure_mode", in: result) as? NSNumber)?.boolValue ?? false
+            let H = Self.value("H", in: result) as? String ?? "-"
+            let R = Self.value("R", in: result) as? String ?? "-"
+            let hasHosting = (Self.value("has_hosting_key", in: result) as? NSNumber)?.boolValue ?? false
+            let hasDisp = (Self.value("has_displayable_key", in: result) as? NSNumber)?.boolValue ?? false
+            let hasSecure = (Self.value("has_secure_mode_key", in: result) as? NSNumber)?.boolValue ?? false
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                let summary: String
+                if ok {
+                    summary = "ENTITLEMENT PROBE OK — self H=\(H) R=\(R); ReadOnly keys: displayable=\(hasDisp ? 1 : 0) secure_mode=\(hasSecure ? 1 : 0) hosting=\(hasHosting ? 1 : 0); csops xml_len=\(xmlLen) hosting=\(xmlHosting ? 1 : 0) displayable=\(xmlDisp ? 1 : 0) secure_mode=\(xmlSecure ? 1 : 0)."
+                } else {
+                    summary = "ENTITLEMENT PROBE FAILED — \(errorText.isEmpty ? "see [ent] log" : errorText) (csops xml_len=\(xmlLen) displayable=\(xmlDisp ? 1 : 0))"
+                }
+                self.entitlementsStatus = summary
+                self.status = summary
+                KRECyanideMinimalLogLine("[ui] Entitlement probe result: \(summary)")
+                self.refreshLogs()
+            }
+        }
+    }
+
+    func borrowEntitlements() {
+        guard !busy else { return }
+        guard exploitReady else {
+            status = "Run Step 1 (kernel_session_start) first."
+            return
+        }
+        guard !hostedSessionHeld else {
+            status = "A Duo session is currently held (Test A or keep-session). Press Stop / Cleanup first; borrow uses Cyanide KRW."
+            return
+        }
+        busy = true
+        let donor = donorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        status = "Borrow Entitlements: donor=\(donor.isEmpty ? "auto" : donor) → self OSEntitlements H/R → aperture-mapped fake OSEntitlementsReadOnly → patch H+0x10 → verify csops…"
+        KRECyanideMinimalLogLine("[ui] Borrow Entitlements pressed: donor=\(donor.isEmpty ? "(auto)" : donor)")
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRECyanideMinimalBorrowEntitlements(donor.isEmpty ? nil : donor)
+            let ok = (Self.value("ok", in: result) as? NSNumber)?.boolValue ?? false
+            let already = (Self.value("already_borrowed", in: result) as? NSNumber)?.boolValue ?? false
+            let donorUsed = Self.value("donor", in: result) as? String ?? "?"
+            let donorPID = (Self.value("donor_pid", in: result) as? NSNumber)?.intValue ?? 0
+            let donorHosting = (Self.value("donor_has_hosting", in: result) as? NSNumber)?.boolValue ?? false
+            let afterHosting = (Self.value("csops_after_has_hosting", in: result) as? NSNumber)?.boolValue ?? false
+            let afterDisp = (Self.value("csops_after_has_displayable", in: result) as? NSNumber)?.boolValue ?? false
+            let afterSecure = (Self.value("csops_after_has_secure_mode", in: result) as? NSNumber)?.boolValue ?? false
+            let alias = Self.value("fake_readonly_alias", in: result) as? String ?? "-"
+            let xmlLen = (Self.value("csops_after_length", in: result) as? NSNumber)?.intValue ?? 0
+            let errorText = Self.value("error", in: result) as? String ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                if ok { self.entitlementsBorrowed = true }
+                let summary: String
+                if ok {
+                    let reuse = already ? " (existing patch reused)" : ""
+                    summary = "ENTITLEMENTS BORROWED\(reuse) — donor=\(donorUsed) pid=\(donorPID) donor_has_hosting=\(donorHosting ? 1 : 0); fake ReadOnly alias=\(alias); csops after: hosting=\(afterHosting ? 1 : 0) displayable=\(afterDisp ? 1 : 0) secure_mode=\(afterSecure ? 1 : 0) xml_len=\(xmlLen). Next: Test B (no Duo) to check CAContext displayId, or Hosted Window Test (one Duo session) then Home/other apps. In-memory only: press Restore or Stop / Cleanup before quitting."
+                } else {
+                    summary = "ENTITLEMENTS BORROW FAILED — \(errorText.isEmpty ? "see [ent] log" : errorText). Self entitlements unchanged/rolled back; borrowed_state=\(self.entitlementsBorrowed ? 1 : 0)."
+                }
+                self.entitlementsStatus = summary
+                self.status = summary
+                KRECyanideMinimalLogLine("[ui] Borrow entitlements result: \(summary)")
+                self.refreshLogs()
+            }
+        }
+    }
+
+    func restoreEntitlements() {
+        guard !busy else { return }
+        guard !hostedSessionHeld else {
+            status = "Stop the held Duo session first; Restore uses Cyanide KRW."
+            return
+        }
+        busy = true
+        status = "Restore Entitlements: writing back self OSEntitlements H+0x10 and unmapping the aperture-backed fake ReadOnly page…"
+        KRECyanideMinimalLogLine("[ui] Restore Entitlements pressed")
+        refreshLogs()
+        workQueue.async { [weak self] in
+            let result = KRECyanideMinimalRestoreEntitlements()
+            let ok = (Self.value("ok", in: result) as? NSNumber)?.boolValue ?? false
+            let wasPatched = (Self.value("was_patched", in: result) as? NSNumber)?.boolValue ?? false
+            let restoredRaw = Self.value("restored_raw", in: result) as? String ?? "-"
+            let afterDisp = (Self.value("csops_after_has_displayable", in: result) as? NSNumber)?.boolValue ?? false
+            let errorText = Self.value("error", in: result) as? String ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                if ok { self.entitlementsBorrowed = false }
+                let summary: String
+                if ok {
+                    summary = "ENTITLEMENTS RESTORED — was_patched=\(wasPatched ? 1 : 0) restored_raw=\(restoredRaw) csops_after_displayable=\(afterDisp ? 1 : 0)."
+                } else {
+                    summary = "ENTITLEMENTS RESTORE FAILED — \(errorText.isEmpty ? "see [ent] log" : errorText). Fake ReadOnly page kept mapped; retry Restore before quitting."
+                }
+                self.entitlementsStatus = summary
+                self.status = summary
+                KRECyanideMinimalLogLine("[ui] Restore entitlements result: \(summary)")
+                self.refreshLogs()
+            }
+        }
     }
 
     // MARK: - Background keep-alive (silent audio, UIBackgroundModes audio)
@@ -757,6 +974,7 @@ struct CyanideMinimalView: View {
             Text("Full vendored Cyanide beta-7 Terminus/KRW + TaskRop/RemoteCall stack (krw-engine not linked). Step 1 runs Cyanide's kernel_session_start(). Hosted Window Test creates a local UIWindow (bright green 140×140 \"KRW HOSTED #N\" panel + 1 s timer, silent-audio background keep-alive) and registers its _contextId from SpringBoard via one Duo session (live pump 25 ms) with SBSAccessibilityWindowHostingController registerWindowWithContextID:atLevel:10000010.0; Stop hides it locally (and in keep-session mode unregisters + stops the held session). Legacy one-shot tests are below (one session per app launch). Logs are write()+fsync()'d per line to Documents/krw-engine.log and Documents/krw-tweak-inject.log.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
+                .lineLimit(4)
 
             Button {
                 model.runExploit()
@@ -791,6 +1009,52 @@ struct CyanideMinimalView: View {
                 .lineLimit(3)
 
             if model.exploitReady {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("ENTITLEMENTS — Cyanide KRW port of hosted_overlay (OSEntitlementsReadOnly redirect; in-memory only)")
+                        .font(.caption2.bold())
+                        .foregroundColor(.yellow)
+                    TextField("Donor (blank = auto: assistivetouchd / AccessibilityUIServer / SpringBoard)", text: $model.donorName)
+                        .font(.caption2.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(model.busy || model.hostedSessionHeld || model.entitlementsBorrowed)
+                    HStack(spacing: 8) {
+                        Button {
+                            model.probeEntitlements()
+                        } label: {
+                            Label("Probe", systemImage: "magnifyingglass")
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.blue)
+                        .disabled(model.busy || model.hostedSessionHeld)
+                        Button {
+                            model.borrowEntitlements()
+                        } label: {
+                            Label("Borrow Entitlements", systemImage: "key.fill")
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(model.busy || model.hostedSessionHeld || model.entitlementsBorrowed)
+                        Button {
+                            model.restoreEntitlements()
+                        } label: {
+                            Label("Restore", systemImage: "arrow.uturn.backward")
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .disabled(model.busy || model.hostedSessionHeld || !model.entitlementsBorrowed)
+                    }
+                    Text(model.entitlementsStatus)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(4)
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("HOSTED WINDOW TEST — local UIWindow (green KRW HOSTED #N panel, 1 s timer) registered in SpringBoard (one Duo session, level 10000010.0)")
                         .font(.caption2.bold())
@@ -853,7 +1117,17 @@ struct CyanideMinimalView: View {
                         .tint(.blue)
                         .disabled(model.busy || model.hostedSessionHeld)
                     }
-                    Text("Test A: SpringBoard AXUIPassiveWindow green@(170,140) + sceneless UIWindow cyan@(170,300), both registered from SpringBoard; session stays HELD → press Stop to clean up. Test B: app-side direct call + entitlement/CAContext probe (no Duo session).")
+                    Button {
+                        model.runSpringBoardWebViewTest()
+                    } label: {
+                        Label("Test C: SpringBoard WKWebView HTML fallback (holds session; Stop cleans up)", systemImage: "globe")
+                            .font(.caption.bold())
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+                    .disabled(model.busy || !model.exploitReady || model.sessionConsumed || model.hostedSessionHeld)
+                    Text("Test A: SpringBoard full-screen AXUIPassiveWindow (translucent green + label) + sceneless cyan UIWindow, hosting API scan/registration; session stays HELD → press Stop to clean up. Test B: app-side entitlement/CAContext probe + app class scan (no Duo). Test C: SpringBoard AXUIPassiveWindow + WKWebView HTML fallback (holds session → Stop cleans up).")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(3)

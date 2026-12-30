@@ -84,6 +84,13 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalHostedWindowSto
 // hides/releases the windows on SpringBoard's main thread, then stops.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWindowTest(void);
 
+// Test C (fallback): SpringBoard-owned AXUIPassiveWindow/UIWindow (legacy
+// overlay-poc v11 recipe) with a WKWebView subview loading a self-contained
+// HTML HUD (JS counter + canvas animation) via loadHTMLString:baseURL:.
+// Duo session + live pump stay held until Stop (which hides/releases window
+// and webview, then stops the session).
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *KRECyanideMinimalSpringBoardWebViewTest(void);
+
 // Stop / Cleanup: stops any held Duo/RemoteCall session (pump OFF + cleanup),
 // then calls Cyanide's kernel_session_shutdown() (terminus_backend_shutdown →
 // krw_deinit), which restores the socket carrier. Logs before/after state,

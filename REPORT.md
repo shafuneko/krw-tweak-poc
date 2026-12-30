@@ -1,6 +1,6 @@
 # SpringBoard dylib injection PoC — 実装・調査レポート
 
-> **現行構成（2026-12-30 のクラス dlopen + direct-server fallback + Stop/Cleanup 追加後）は §20 を参照。§19 は診断ビルド、§18 は Hosted Window Test 初版（c979bac）。**
+> **現行構成（2026-12-30 の iOS 26/27 API scan + Test A 表示修正 + Test C WKWebView HTML + entitlement borrow 追加後）は §21 を参照。§20 はクラス dlopen + direct-server fallback + Stop/Cleanup、§19 は診断ビルド、§18 は Hosted Window Test 初版（c979bac）。**
 > §17 は M1.5c（2c〜2f 一括）と M2 Inject Tweak、§16 は live pump 対応、§15 は M1.5 one-shot 化（pump 未設定）の記録、§14 は M1 init-only（37de8ae）の記録、§1〜§13 は以前の krw-engine ベース構成
 > （`cyanide_compat.m` 経由）の記録であり、§13 の混成構成は実機 panic を受けて廃止・
 > `cyanide_compat.m` は削除済み。
@@ -1386,3 +1386,98 @@ Duo worker は 1 プロセス 1 セッションのため、失敗後の再試行
 - Stop / Cleanup の実機検証: `kernel_session_shutdown` の carrier restore 成否（needs_restart=0 / requires_reboot=0）、Stop 後の force-quit / アプリ再起動で panic しないこと、同プロセスでの Run Exploit 再実行可否、Duo usedUp 後のアプリ再起動での再実行、Stop せず force-quit した場合のリスク（未検証・非推奨）。
 - Stop / Test A cleanup の direct end + client unregister + hide/release が症状なく完走し、+30/+60 秒 POST_STOP_CHECK alive=1 であること。
 - Test B（entitlements / CAContext displayable probe / app-side self-call）、Test A（A1/A2 の表示と server VERIFY）、secure override variant、tick ログの実機結果（前診断ビルドから継続）。
+
+---
+
+## 21. 2eb0bfa 実機結果と iOS 26/27 の窓ホスト API 消失 → クラス列挙 + Test A 表示修正 + Test C WKWebView HTML フォールバック + entitlement 借用ポート
+
+### 21.1 オーナー実機結果（2eb0bfa）とソース調査
+
+- **Stop / Cleanup は成功**: `kernel_session_shutdown ok=1 … requires_reboot=0 … safe_to_close_app=1`、その後アプリ再起動 → Run Exploit 成功（端末再起動不要、panic なし）。運用要件は満たした。
+- **Hosted Window Test は依然アプリ内のみ**。ログで判明:
+  - Test B: `dlopen(SpringBoardServices)` は成功（`dlerror=none`）だが `SBSAccessibilityWindowHostingController class=0x0`。自アプリ entitlements は hosting / displayable-context / secure-mode / global-capture / backboard / jetsam 等すべて missing。`CAContext remoteContextWithOptions` は `valid=1 contextId=0xf5c28c0e` を取得できるが **`displayId=0`** → QuartzCore の displayable-context 権限ゲート（§19.1）が実機で効いていることを示す。
+  - Test A: A1 `ctx1=0x2c4c6f6a` は非ゼロだが `reg1=0 invoke1=not-run client1=has:0/count:0 server1=has:0/scenes:0`、A2 ctx=0。**クライアント・サーバークラスとも SpringBoard に見つからない**。A1 窓が見えなかったのは、登録失敗時に失敗パスが即座に `setHidden:YES` + release していたため（可視化前に消えていた）で、窓表示の成否自体は未確認だった。
+- **ソース調査（重要）**: `blacktop/ipsw-diffs` の iOS 18.5→26.0 `DYLIBS/SpringBoardServices.md` で `SBSAccessibilityWindowHostingController` / `SBSAccessibilityWindowHostingSpecification` とその protocol・シンボルが **削除（-）**。`DYLIBS/AccessibilityUIService.md` でも `AXUIDisplayManager windowHostingController` / `setWindowHostingController:` と `SBSAccessibilityWindowHostingController` が削除され、代わりに SwiftUI の `AXUIHostingController`（`AccessibilityUIService/AXUIHostingController.swift`、`UIHostingController` サブクラス）が追加されたが、これは AccessibilityUIService 自身のアラート表示用で外部アプリの窓ホスト API ではない。iOS 26.1 restore dump（`EthanArbuckle/iPhone18-3_26.1_23B85_Restore`）のファイル一覧にも `SBAccessibilityWindowHosting*` は存在しない。
+- 結論: **TrollSpeed が使っていた accessibility-window-hosting API は iOS 26 で削除済み**（iOS 27.2.1 にも存在しない）。したがって旧クラス名の dlopen/direct-server fallback は原理的に成功しない。次に (1) 新しい置換 API/クラスが SpringBoard/Accessibility/FrontBoard/BackBoard に存在するか機械的に列挙して確認、(2) SpringBoard 所有の窓表示（overlay-poc v11 手順）を確実に復旧、(3) 窓ホスト API が無い場合の現実的フォールバックとして SpringBoard 内 WKWebView + HTML5 HUD を実装、(4) entitlement 借用（displayable-context 等）を Cyanide KRW に移植して後段の検証に備える、を行った。
+
+### 21.2 実装
+
+**1) クラス/メソッド列挙（`app/krw_hosting_scan.{h,m}` 新規）**
+
+- `KRWCyanideScanSpringBoardHostingAPI(tag)`（Duo session 内、remote_objc 使用）:
+  - 固定候補クラス probe: 旧 `SBSAccessibilityWindowHostingController` / `SBSAccessibilityWindowHostingSpecification` / `SBAccessibilityWindowHostingControllerServer` / `SBAccessibilityWindowHostingController` / `SBAccessibilityWindowHostingSpecification`、新候補 `AXUIHostingController` / `AXUIPassiveWindow` / `AXUIWindow` / `AXUIDisplayManager` / `AXUIServiceManager` / `AXUIServiceEntitlementChecker` / `SBHUDController` / `SBHUDHostViewController` / `SBSceneHostingDisplayController` / `FBSceneManager` / `FBSSceneDefinition` / `FBSSceneContext` / `FBScene` 等を `r_class` で存在確認しログ。
+  - `_dyld_image_count` / `_dyld_get_image_name` で SpringBoard プロセスのロード済みイメージを列挙し、`SpringBoard` / `Accessibility` / `FrontBoard` / `BackBoard` / `Assistive` / `axassets` / `HUD` / `WebKit` を含むイメージを抽出（`loaded dyld images=…`, `interesting images (...) : …`）。
+  - 各イメージを `dlopen(path, RTLD_LAZY|RTLD_GLOBAL)` した上で `objc_copyClassNamesForImage(path, &count)` を呼び、名前ポインタ配列を 256 個単位で `remote_read` バッチ読み。各クラス名は `remote_read`（1 回の 64B 読みから NUL まで）で取得し、keyword（hosting / accessibilitywindow / axuihost / hudwindow / windowhost / passivewindow / overlaywindow / displaycontext / cacontext / scenehost / contextid / hostwindow / windowcontext 等）でフィルタ。shared cache の文字列読みが連続失敗する場合は SpringBoard 内 `strstr` によるリモートフィルタへ自動切替。
+  - マッチしたクラス（最大 30）について `class_respondsToSelector` で候補セレクタ（`registerWindowWithContextID:atLevel:`, `unregisterWindowWithContextID:`, `_beginHostingWindowWithContextID:atLevel:`, `_endHostingWindowWithContextID:`, `windowHostingController`, `setWindowHostingController:`, `attachSceneContext:`, `initWithCAContextID:level:`, `createSceneWithDefinition:initialParameters:`, `hostWindow:`, `addContentView:` 等）を probe し、`class_copyMethodList` + `method_getName` + `sel_getName` で host/window/context/level/register/scene 系メソッド名をダンプ。全ログ `[apiscan]`（fsync）。
+  - Hosted Window Test / Test A で `SBSAccessibilityWindowHostingController` が見つからないとき自動実行（`lookup-miss` tag、1 プロセス 1 回）。結果は `[hosted] api-scan result: …` にも出力。
+- `KRWHostedScanAppHostingAPI()`（自アプリ内、ローカル runtime、Duo 不要）: 候補フレームワーク（AccessibilityUIService / AccessibilityUtilities / AccessibilityUIUtilities / SpringBoardServices / SpringBoardUIServices / BackBoardServices / FrontBoardServices）を dlopen して `objc_copyClassNamesForImage` で列挙し、さらに自アプリのロード済みイメージ（Accessibility / SpringBoard / FrontBoard / BackBoard / UIKitCore / SwiftUI / WebKit）を同じ keyword で走査。`instancesRespondToSelector:` もログ。Test B から呼ばれ、結果は `class_scan` として出力。
+
+**2) Test A の窓表示修正（`KRECyanideRunSpringBoardWindowOp`）**
+
+- 旧 overlay-poc v11 の実績ある手順に合わせて A1 を再実装:
+  - `AXUIPassiveWindow` を `initWithWindowScene:` でフルスクリーン生成（raw `setFrame:` は廃止）。
+  - `windowLevel` は `NSNumber numberWithInt:10000010` + KVC `setValue:forKey:@"windowLevel"`。
+  - 背景色は旧実装と同じ `CIColor colorWithString:` → `UIColor colorWithCIColor:` 経路（`"0.0 0.8 0.25 0.35"` の半透明緑フルスクリーン）。
+  - `UILabel`（`KRECyanideRemoteMakeLabel`: UILabel alloc/init, setText, whiteColor, preferredFontForTextStyle, CIColor 黒背景 0.6, center, translatesAutoresizingMaskIntoConstraints=NO, addSubview）を `KRECyanideRemotePinLabel`（`NSLayoutConstraint constraintsWithVisualFormat:` `H:|-20-[v]` / `V:|-100-[v]`）で配置。
+  - `KRECyanideRemoteClickThrough`（`setUserInteractionEnabled:NO`, `_setWindowIgnoresHitTest:` 等の respond するセレクタ）。
+  - `setHidden:NO` 後に `isHidden` を読み直して `win1_shown` を判定（`show_call_ok` / `isHidden` / `shown` をログ）。
+- **登録失敗でも窓を隠さず session を保持**するよう変更: `ok = win1Shown || registrationOK`。ただし窓が表示できなかった場合のみ失敗クリーンアップ（hide/release + 即 stop）。`sb_win1_shown` / `sb_win2_shown` を結果 dict と status に追加。Stop で `A1-stop` cleanup（hide/release）＋ session stop。
+- Test A の失敗理由が「登録 API が存在しない」でも、窓表示の検証結果をオーナーが目視できるようにした。結果 detail は `A1(green,scene,AXUIPassiveWindow) win1_shown=… ctx1=… reg1=… client1=… server1=…; A2(...) win2_shown=… … direct_used=…`。
+
+**3) Test C: SpringBoard WKWebView HTML フォールバック（`KRECyanideRunSpringBoardWebViewOp` / `KRECyanideMinimalSpringBoardWebViewTest`）**
+
+- 1 回の Duo session（live pump ON、Stop まで保持）で:
+  1. Test A と同じ手順で SpringBoard の `AXUIPassiveWindow` をフルスクリーン生成（KVC level 10000010、click-through）。
+  2. `/System/Library/Frameworks/WebKit.framework/WebKit` を `dlopen(path, RTLD_LAZY|RTLD_GLOBAL)` し handle / `dlerror` をログ。`WKWebView` / `WKWebViewConfiguration` を `r_class` / `objc_getClass` で取得。
+  3. `WKWebViewConfiguration alloc/init`、`WKWebView alloc` → `initWithFrame:configuration:` を main thread で `r_msg2_main_raw`（CGRect 402×874、config ポインタ）により生成。
+  4. `addSubview:` で窓に追加し、`loadHTMLString:baseURL:nil` で自己完結 HTML をロード。HTML はダーク全画面背景 + 緑カード `KRW WEBVIEW #N`（JS カウンタ + 現在時刻）+ canvas で動く円アニメーション（`requestAnimationFrame`）。画像/ローカル HTTP サーバ不要で、WebContent プロセス側の描画継続を確認できる。
+  5. `setHidden:NO` → `isHidden` 検証 → `win_shown` / `add_ok` / `load_html_ok` / webview description をログ。成功なら session 保持（Stop で `testC cleanup release(webView=…)` + `C-stop` hide/release + pump OFF + stop）。失敗時はその場で webview/window を release して stop。
+- 結果 dict: `sb_c_webview_shown`, `sb_c_webview`, `sb_c_window`。UI に **Test C: SpringBoard WKWebView HTML fallback** ボタン追加（Test A/B と同列、session held → Stop / Cleanup で掃除）。
+- ねらい: accessibility-window-hosting API が iOS 26 で消えても、SpringBoard 所有の窓（Test A で表示確認）に WKWebView/HTML5 HUD を載せれば Home/他アプリ上に表示できる可能性が高い（旧 v0.5/v11 方式の再挑戦）。描画は WebContent プロセス側なので軽い可能性。
+
+**4) entitlement 借用の Cyanide KRW ポート（`app/krw_entitlement.{h,m}` 新規 + `app/pm_walk.c` をターゲットに追加）**
+
+- 参照: cetacean の `hosted_overlay`（`app/hosted_overlay.{h,m}`、OSEntitlementsReadOnly 差し替え）。krw-engine 依存を Cyanide に置換:
+  - 読み書きは Cyanide `krw_kreadbuf` / `krw_kwritebuf`、プロセス解決は `proc_find` / `proc_find_by_name` / `proc_task` / `task_get_vm_map`、struct オフセットは 24B156 検証済み値（`p_textvp +0x538` fallback scan、`ubc_info +0x10/+0x50`、`cs_blob` 0x180、`OSEntitlements` 0x28、`ReadOnly` 0xF0）。
+  - 物理 aperture の count/table グローバルは Cyanide `KRWContext` の `_target.socketApertureCountPointer` / `socketApertureTablePointer` + `slide` を runtime ivar offset（`_target`）+ `KRWTarget` 構造体定義から取得（`KRWAPILock`/`KRWAPIContext` を使用、vendor 無改変）。
+  - 自プロセスの VM walk（`pm_walk.c` の `krewalk_translate`、42-bit、16KiB page）＋ physical aperture range テーブル（`physicalStart/virtualStart/pageCount`、最大 64 range）で、アプリ所有 mmap ページ（fake ReadOnly 0xF0 バイト）の kernel physical-aperture alias を計算。
+  - `KRECyanideMinimalEntitlementProbe()`: 自プロセスの `proc → p_textvp → vnode → ubc_info → cs_blob → OSEntitlements H/R`、R の DER/legacy DER/blob(`0xE0`) から keyword 抽出、`csops(CS_OPS_ENTITLEMENTS_BLOB)` XML の前後、キー（hosting / displayable-context / secure-mode / global-capture / system-layers / backboard / no-sandbox / platform / jetsam / memorystatus / hid）有無をログ。
+  - `KRECyanideMinimalBorrowEntitlements(donorName)`: donor 候補（指定 donor → assistivetouchd, AccessibilityUIServer, axassetsd, SpringBoard, backboardd, Preferences, assistivecontrolsd, VoiceOver, SwitchControl）を probe。hosting+displayable+secure-mode を全部持つ donor を優先し、無ければ displayable+secure-mode を持つ donor（SpringBoard）を採用。donor の OSEntitlementsReadOnly 0xF0 バイトを mmap ページへコピーし owner を自 OSEntitlements H に差し替え、aperture alias を検証、自 H+0x10 を alias に書いて readback、`csops` XML に displayable/secure（donor が hosting を持つ場合は hosting も）が現れることを確認。失敗時は元の H+0x10 に書き戻して rollback。成功時のみ state を保存。
+  - `KRECyanideMinimalRestoreEntitlements()`: H+0x10 を元の raw 値に戻し readback、fake ページを munmap、csops を再ログ。**Stop / Cleanup Exploit は borrowed 状態なら先に自動 Restore してから `kernel_session_shutdown`**（失敗時は stop_ok=NO + 警告表示）。
+  - UI: ENTITLEMENTS セクション（READY 時表示）に Donor TextField（空 = auto）、**Probe** / **Borrow Entitlements** / **Restore** ボタンと status 行を追加。Borrow は in-memory のみ（アプリ再起動で消える）、Stop / Cleanup で自動 restore、force-quit 前に Restore/Stop 必須を明記。コーディネータ指示どおり「後段」位置づけの実験的機能。
+
+**5) ビルド/ドキュメント**
+
+- `_tools/gen_xcodeproj.py` に `krw_entitlement.{h,m}`, `krw_hosting_scan.{h,m}`, `pm_walk.{c,h}` を追加し pbxproj 再生成。
+- README / REPORT §21 更新。vendored Cyanide は無改変。krw-engine の RemoteCall は不使用。
+
+### 21.3 実機確認手順（オーナー向け、詳細は README）
+
+1. 最新 `hosted-cyanide-latest` を署名・インストール。
+2. 起動 → Run Exploit → READY → **Test B**（Duo session 不使用）。`[apiscan] === App hosting API scan begin/end …` と entitlements / CAContext probe（displayId=0）/ SBSAccessibilityWindowHostingController class=0x0 を確認。ローカル窓を **Stop Hosted Window** で非表示。
+3. force-quit → 再起動 → Run Exploit → READY → **Test A**（1 session、Stop まで保持）。
+   - 画面: フルスクリーン半透明緑 + `KRW TEST A (SpringBoard AXUIPassiveWindow)` ラベルが Home/他アプリ上に出るか確認（旧 v11 手順）。出れば SpringBoard 窓表示ルートは健在。
+   - ログ: `testA step1 A1 configured … shown=1`、`[apiscan] …` のイメージ列挙 / class MATCH / responds / method / candidate classes / summary を確認。新 API らしきクラス・メソッドが見つかった場合は共有。
+   - アプリに戻り **Stop / Cleanup Exploit**（Test A 窓 hide/release + session stop + kernel shutdown、`requires_reboot=0`）。
+4. force-quit → 再起動 → Run Exploit → READY → **Test C**（1 session、Stop まで保持）。
+   - 画面: ダーク背景 + 緑カード `KRW WEBVIEW #N`（カウント増加）+ canvas の円アニメーションが Home/他アプリ上に出るか確認。出れば WKWebView/HTML5 HUD フォールバックが成立。
+   - ログ: `testC dlopen(WebKit) handle=… dlerror=…`, `step2 WKWebView=…`, `step4 webView=… ok=1`, `step5 … load_html_ok=1 win_shown=1`, `testC result ok=1 …`。失敗時は理由を共有（WKWebView unavailable / init failed / loadHTMLString failed）。
+   - アプリに戻り **Stop / Cleanup Exploit** で cleanup（`testC cleanup release(webView=…)`, `C-stop`）。
+5. 任意（実験）: 新 API が見つかった場合や displayable-context の効果確認用に、Run Exploit → READY → ENTITLEMENTS の **Probe** → **Borrow Entitlements**（donor 空で auto、必要なら `SpringBoard` など指定）。`[ent]` ログで donor / alias / csops after を確認し、**Test B** で CAContext probe の `displayId` が 1 になるか確認。もしなれば Hosted Window Test（1 Duo）で Home/他アプリ表示を確認。**Restore** または **Stop / Cleanup Exploit** で必ず元に戻してから終了（force-quit しない）。
+6. `Documents/krw-engine.log` を共有。
+
+### 21.4 結果の読み方
+
+- **Test A の緑フルスクリーン窓が見える**: SpringBoard 所有 `AXUIPassiveWindow` の表示経路は正常。`[apiscan]` で新 API クラス（例: `…Hosting…`, `…AXUIHost…`, `…WindowHost…`, `…SceneHost…`）と responds/methods が記録されていれば、それが iOS 27 の置換 API 候補。何も MATCH が無ければ、少なくとも SpringBoard/Accessibility/FrontBoard/BackBoard/WebKit のロード済みイメージには旧 hosting 系クラスは存在しない（＝Apple は外部アプリ向け窓ホスト API を削除した可能性が高い）。
+- **Test C の HTML HUD が Home/他アプリ上に出る**: accessibility-window-hosting に依存せず、SpringBoard 内 WKWebView + HTML5 で HUD を表示できる（WebContent プロセス描画）。今後の本命フォールバック: アプリ側ローカル HTTP サーバ（HTML5 HUD / メニュー、sync XHR でアプリへ JS→ネイティブ通信）を配信し、SpringBoard 側 WKWebView で読む旧 v0.5/v11 方式へ拡張。SpringBoard 内 window/webview を session stop 後も維持できるか、セッション消費/Stop 運用、タッチ透過、背景描画は次段。
+- **Test C が WKWebView unavailable / init failed**: SpringBoard に WebKit が無い/制限されている場合。ログの step2/4 と dlopen handle/dlerror を共有。UIWebView フォールバックや別プロセス（AccessibilityUIService 等）の検討へ。
+- **Test B の app class scan**: 自アプリがロードできる範囲のクラス（UIKitCore/SwiftUI/WebKit 等）に hosting 系新クラスがあるか確認。`AXUIHostingController` 等 SwiftUI の UIHostingController は無関係（AccessibilityUIService 内のアラート用）。アプリから直接呼べる新 API が見つかれば次段で実装。
+- **Borrow Entitlements**: `[ent]` ログで self H/R、donor 選択、fake ReadOnly alias、csops after の hosting/displayable/secure が 1 になるか確認。Test B の CAContext probe で `displayId` が 1 になれば QuartzCore の displayable ゲートを通過している；0 のままなら `audit_token_cache_lookup` が起動時の権限ビットをキャッシュしている可能性（§21.5）。エラー時は rollback 済み（`self entitlements unchanged/rolled back`）。
+
+### 21.5 未検証項目・次段
+
+- 実機での `[apiscan]` 結果（SpringBoard 内のクラス名/メソッド/responds、共有キャッシュ文字列の remote_read 成否、strstr fallback、イメージ列挙時間・負荷）。新 API が見つかった場合の呼び出し実装は次段。
+- Test A の緑フルスクリーン窓が実際に Home/他アプリ上で見えるか（旧 v11 手順の再現確認）。見えない場合は windowScene の選び方 / orderFront / makeKeyWindow / SpringBoard の UIWindow 一覧への登録等を追加検証。
+- Test C の WKWebView 生成・`loadHTMLString:`・HTML 描画が SpringBoard 内で成功するか（WebKit dlopen、WKWebViewConfiguration、`initWithFrame:configuration:`、`loadHTMLString:baseURL:`、WebContent プロセスの描画・JS 更新、Home/他アプリ表示、Stop cleanup の webview release）。成功後の本格フォールバック（アプリ HTTP サーバ配信、JS→アプリ sync XHR、HUD/メニュー HTML、session stop 後の永続表示）は次段。
+- entitlement 借用ポートの実機検証: Cyanide KRW の `socketAperture*` グローバル取得、PM walk（42-bit/16KiB）、aperture range テーブル、fake ReadOnly alias readback、H+0x10 write/readback、csops after のキー反映、Restore、Stop/Cleanup 自動 Restore。ドナー選定（assistivetouchd/AccessibilityUIServer が常駐するか、SpringBoard フォールバックで displayable+secure-mode が借りられるか）。**kernel write を含むため初回は注意**。test B の CAContext displayId が 1 になるか（succeed しない場合の `audit_token_cache_lookup` キャッシュ対処: 新規 CA クライアント登録の強制 / WindowServer 側キャッシュ書換等）は未検証。
+- セキュリティ/制約: 旧 08e136c の TaskRop 経路・krw-engine RemoteCall は不使用、vendored Cyanide 無改変、対象は SpringBoard と自アプリのみ（ゲームプロセス不使用）。

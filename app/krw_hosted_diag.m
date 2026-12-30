@@ -10,6 +10,7 @@
 
 #import "krw_hosted_diag.h"
 #import "cyanide_minimal.h"
+#import "krw_hosting_scan.h"
 
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
@@ -366,6 +367,9 @@ NSDictionary<NSString *, id> *KRWHostedSelfCallDiagnostics(unsigned int contextI
 
     NSDictionary<NSString *, id> *caProbe = KRWHostedCAContextDisplayableProbe();
     result[@"ca_probe"] = caProbe;
+
+    NSString *classScan = KRWHostedScanAppHostingAPI();
+    result[@"class_scan"] = classScan ?: @"";
 
     void *sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",
                        RTLD_NOW);
